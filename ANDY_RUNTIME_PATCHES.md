@@ -8,12 +8,12 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v0.23.4` (NousResearch/hermes-agent), annotated `3ac54e1012be`, peeled `8fc0374447313e276f6b9a2764bfc750190c966a` |
-| Before (previous main) | `607472c055f4f5a1558981b43a87ef5a3acbb40d` (merge of #108, 2026-11-24; includes #106 v0.23.3 overlay, #107, #108) |
-| After (rebase merge) | `36ec386728e9e034899547e20aa1d4184b644d45` — first parent the peeled tag, second parent the before SHA. The PR head is that merge plus the ledger stamp and the v0.23.4 CI lint adaptations. |
-| Previous overlay | `v0.23.3` peeled `caafe5389ae585ef77387a962aee05b1bcf17029` (PR #106). It is an ancestor of the before SHA. |
-| Method | checkout the peeled tag, branch `overlay/v0.23.4`, then `git merge --no-ff` of the before SHA. A linear `rebase --onto` would replay fork-only history or drop the overlay. Do not squash: the tag must stay an ancestor. |
-| Recorded before state | HEAD `607472c055f4f5a1558981b43a87ef5a3acbb40d`; dirty list empty on this run. |
+| Destination tag | official `v0.23.5` (NousResearch/hermes-agent), annotated `bdd68e2233fe0c62552221558be6aab7b72f1e71`, peeled `a428f5344f777ccafe389c79d5b09384abef1437` |
+| Before (previous main) | `34513ee95f4050032b903f093c5bb0250373735b` (2026-11-28; #109 v0.23.4 overlay merge `006353b54f` plus #110 neo webhook secrets, #111 typed safe-ops, #112 AppSheet session bus). |
+| After (rebase merge) | `4593136db8` — first parent the peeled tag, second parent the before SHA. |
+| Previous overlay | `v0.23.4` peeled `8fc0374447313e276f6b9a2764bfc750190c966a` (PR #109, merge `006353b54f`). |
+| Method | checkout the peeled tag, branch `overlay/v0.23.5`, then `git merge --no-ff origin/main`. A linear `rebase --onto` would replay fork-only history or drop the overlay. Do not squash: the tag must stay an ancestor. |
+| Recorded before state | HEAD `34513ee95f`; dirty list empty on this run. |
 
 ## Classification rule
 
@@ -45,6 +45,22 @@ as not equivalent (`+`):
 - `7960ce23bb` fix(nemo) hold failure-autofix pages for Neo webhook
 - `22f8c5db81` fix(deploy) build desktop webapp into every nemo release
 - `fd53e24157` feat(pdone) Andy Mattermost post auth for Google group member ops
+
+## KEEP scorecard (v0.23.5 rebase)
+
+Conflicted, kept (1 content conflict). None were skipped.
+
+| Surface | Result |
+|---|---|
+| `hermes_cli/main_tui_launch.py` | v0.23.5 adds `program_resume` / OSC7577 resume hand-off for the TUI child. Main carries house `TerminalDepsUnavailable` handling around `_make_tui_argv`. Kept both: upstream resume env wiring plus the house try/except and user-facing deps message. |
+
+Auto-merged (replayed clean, not hand-edited): the full house tree from the v0.23.4 overlay plus #110–#112, including PD One ops, nemo neo-watch delivery, and AppSheet editor cookies.
+
+House commits on main since the v0.23.4 overlay merge (`006353b54f..34513ee95f`, non-merge):
+
+- `bae8d76c7f` fix(nemo): load neo-watch webhook secrets from HERMES_HOME on delivery (#110)
+- `6ef5de308b` Register three typed pd_one_safe_ops MCP actions (#111)
+- `26464ccb1a` Fix AppSheet editor cookie decrypt after MCP env strips session bus (#112)
 
 ## KEEP scorecard (v0.23.4 rebase)
 
@@ -82,11 +98,12 @@ Earlier tag steps a host still below 53 would also run: 51 removes `cron.bot_cha
 
 ## Lockfiles
 
-`needs_manual`: yes. All three changed relative to `87bded4803`.
+`needs_manual`: no for this step relative to `34513ee95f` (current main).
 
-- `pyproject.toml` vs the tag is only the house `[nemo]` extra and the matching office pins under `[test]` (`honcho-ai==2.5.1`, `browser-cookie3==0.20.1`, `pyyaml==6.0.3`, `requests==2.34.2`, `openpyxl==3.1.5`, `python-docx==1.2.0`, `python-pptx==1.0.2`, `matplotlib==3.11.2`, plus `hermes-agent[mcp]` and `hermes-agent[messaging]`).
-- `uv.lock` vs the tag is `+456 / -1` after `python -m pm.cli lock`.
-- `pm/lock.json` matches the tag (it differs from main because main was still on the v0.23.1 lock).
+- `pyproject.toml` vs main: **unchanged** (house `[nemo]` / `[test]` office pins already on main).
+- `uv.lock` vs main: **unchanged**.
+- `pm/lock.json` vs main: **unchanged**.
+- Nous `v0.23.4` → `v0.23.5` tag step: no `pyproject.toml`, `uv.lock`, or `pm/lock.json` diff on the upstream tag; overlay inherits main's lock closure.
 
 ## CI adaptations on top of the merge
 
@@ -97,5 +114,5 @@ v0.23.4 merge (on top of #106's adaptations): `scripts/check` failed on ruff unt
 ## Rollback
 
 ```
-git reset --hard 607472c055f4f5a1558981b43a87ef5a3acbb40d
+git reset --hard 34513ee95f
 ```
