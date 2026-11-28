@@ -10,7 +10,7 @@ Do not replay DROP or UPSTREAM-NOW.
 |---|---|
 | Destination tag | official `v0.23.5` (NousResearch/hermes-agent), annotated `bdd68e2233fe0c62552221558be6aab7b72f1e71`, peeled `a428f5344f777ccafe389c79d5b09384abef1437` |
 | Before (previous main) | `34513ee95f4050032b903f093c5bb0250373735b` (2026-11-28; #109 v0.23.4 overlay merge `006353b54f` plus #110 neo webhook secrets, #111 typed safe-ops, #112 AppSheet session bus). |
-| After (rebase merge) | see overlay merge commit on `overlay/v0.23.5` — first parent the peeled tag, second parent the before SHA, plus this ledger stamp. |
+| After (rebase merge) | `4593136db8` — first parent the peeled tag, second parent the before SHA. |
 | Previous overlay | `v0.23.4` peeled `8fc0374447313e276f6b9a2764bfc750190c966a` (PR #109, merge `006353b54f`). |
 | Method | checkout the peeled tag, branch `overlay/v0.23.5`, then `git merge --no-ff origin/main`. A linear `rebase --onto` would replay fork-only history or drop the overlay. Do not squash: the tag must stay an ancestor. |
 | Recorded before state | HEAD `34513ee95f`; dirty list empty on this run. |
