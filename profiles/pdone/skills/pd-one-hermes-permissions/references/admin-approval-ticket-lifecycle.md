@@ -12,6 +12,10 @@ Use this reference when an admin authorizes queued PD One work through a Matterm
 
 A repeating plan (recurring, cron, daily, weekly, 每天, 每週, 定期, 排程) also needs `expiry` (`YYYY-MM-DD`), `owner`, and `destination`. The tool returns `needs_employee_info` with `missing_required_fields`, `ticket_id` null, and `notified_andy` false. Tell the requester those fields. Do not open a substitute ticket.
 
+## Reversible skip
+
+`admin-approval-request` returns `already_authorized_no_ticket` and writes no ledger row when the exact sender is already allowed and the action is reversible. Every one of these must hold: the policy cache shows that sender active; the target is on that person's file or module allowlist, or the action is a read of data their `dataAccess` already allows; the action is a new versioned artifact, a version-restorable edit, or a one-shot read; it is not a hard stop (ACL, share, move, delete, secrets, gateway, restart, deploy, external send, payroll or people data, script or schema, source write outside a grant); a repeating job has an expiry, an owner, and a destination. In a department channel, do the work there. In a DM, skip only when the result stays in that DM and the data is already in scope. Otherwise the tool returns `redirect_to_department_channel` when it knows the channel, or it opens a ticket. A missing policy cache or grant fails closed to a ticket. `classify` and `allows_portal_dispatch` are not this check.
+
 ## Strict decision evidence
 
 1. Locate the exact standalone Mattermost post from the exact authorized sender ID.
