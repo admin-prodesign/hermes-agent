@@ -51,6 +51,12 @@ GitRun = Callable[[list[str], float], subprocess.CompletedProcess]
 
 
 @dataclass(frozen=True)
+class ReleaseRootLookup:
+    root: Path | None
+    tried: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class GatewayRuntime:
     unit: str
     pid: int
@@ -58,6 +64,7 @@ class GatewayRuntime:
     root: Path | None
     env_sha: str | None
     file_sha: str | None
+    root_lookup_tried: tuple[str, ...] = ()
 
 
 def excluded(rel: str) -> bool:
@@ -67,6 +74,77 @@ def excluded(rel: str) -> bool:
     if any(part in EXCLUDE_ANY for part in parts):
         return True
     return rel.startswith(EXCLUDE_PREFIX) or rel.endswith(EXCLUDE_SUFFIX)
+
+
+def _ancestor_paths(seed: Path) -> list[Path]:
+    """Ancestors of ``seed`` before and after ``resolve`` (symlinks may leave the release tree)."""
+    ordered: list[Path] = []
+    seen: set[str] = set()
+
+    def walk(start: Path) -> None:
+        current = start
+        while True:
+            key = str(current)
+            if key not in seen:
+                seen.add(key)
+                ordered.append(current)
+            parent = current.parent
+            if parent == current:
+                break
+            current = parent
+
+    walk(seed)
+    try:
+        walk(seed.resolve(strict=False))
+    except OSError:
+        pass
+    return ordered
+
+
+def locate_release_root(
+    *,
+    releases: Path | None = None,
+    agent_dir: Path | str | None = None,
+    pythonpath: str | None = None,
+    script_file: Path | str | None = None,
+    exe: Path | str | None = None,
+    cwd: Path | str | None = None,
+) -> ReleaseRootLookup:
+    """Find ``releases/<name>`` from runtime layout hints.
+
+    Lookup order: ``HERMES_AGENT_DIR`` (or explicit ``agent_dir``), ``PYTHONPATH`` entries,
+    the drift module ``script_file``, the running interpreter ``exe``, then process ``cwd``.
+    Each seed is searched without following symlinks first, then again after ``resolve``, so a
+    ``.python/bin/python`` symlink to a system interpreter still yields the release tree.
+    """
+    seeds: list[Path] = []
+    if agent_dir:
+        seeds.append(Path(agent_dir))
+    if pythonpath:
+        for entry in pythonpath.split(":"):
+            if entry:
+                seeds.append(Path(entry))
+    if script_file:
+        seeds.append(Path(script_file))
+    if exe:
+        seeds.append(Path(exe))
+    if cwd:
+        seeds.append(Path(cwd))
+
+    tried: list[str] = []
+    seen_path: set[str] = set()
+    for seed in seeds:
+        tried.append(str(seed))
+        for path in _ancestor_paths(seed):
+            key = str(path)
+            if key in seen_path:
+                continue
+            seen_path.add(key)
+            tried.append(key)
+            root = _release_root_at(path, releases)
+            if root is not None:
+                return ReleaseRootLookup(root=root, tried=tuple(tried))
+    return ReleaseRootLookup(root=None, tried=tuple(tried))
 
 
 def release_root_from_interpreter(
@@ -81,26 +159,9 @@ def release_root_from_interpreter(
     and legacy ``releases/<name>/.hermes/bin/*``. The ``releases/<name>`` path component is
     authoritative; no Python version is hardcoded.
     """
-    seeds: list[Path] = []
-    if pythonpath:
-        for entry in pythonpath.split(":"):
-            if entry:
-                seeds.append(Path(entry))
-    seeds.append(exe)
-    seen: set[Path] = set()
-    for seed in seeds:
-        try:
-            resolved = seed.resolve(strict=False)
-        except OSError:
-            resolved = seed
-        for path in (resolved, *resolved.parents):
-            if path in seen:
-                continue
-            seen.add(path)
-            root = _release_root_at(path, releases)
-            if root is not None:
-                return root
-    return None
+    return locate_release_root(
+        releases=releases, pythonpath=pythonpath, exe=exe,
+    ).root
 
 
 def _release_root_at(path: Path, releases: Path | None) -> Path | None:
@@ -168,17 +229,30 @@ def unit_runtime(unit: str, releases: Path) -> GatewayRuntime | None:
     try:
         for kv in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
             key, _, value = kv.partition(b"=")
-            if key in (b"HERMES_RUNTIME_SHA", b"PYTHONPATH"):
+            if key in (b"HERMES_RUNTIME_SHA", b"HERMES_AGENT_DIR", b"PYTHONPATH"):
                 env[key.decode()] = value.decode()
     except OSError:
         pass
-    root = release_root_from_interpreter(exe, pythonpath=env.get("PYTHONPATH"), releases=releases)
+    cwd: Path | None = None
+    try:
+        cwd = Path(os.readlink(f"/proc/{pid}/cwd"))
+    except OSError:
+        pass
+    lookup = locate_release_root(
+        releases=releases,
+        agent_dir=env.get("HERMES_AGENT_DIR"),
+        pythonpath=env.get("PYTHONPATH"),
+        exe=exe,
+        cwd=cwd,
+    )
+    root = lookup.root
     file_sha = None
     if root is not None and (root / ".hermes-runtime-sha").is_file():
         file_sha = (root / ".hermes-runtime-sha").read_text(encoding="utf-8-sig").strip()
     return GatewayRuntime(
         unit=unit, pid=pid, exe=str(exe),
         root=root, env_sha=env.get("HERMES_RUNTIME_SHA"), file_sha=file_sha,
+        root_lookup_tried=lookup.tried,
     )
 
 
@@ -298,7 +372,10 @@ def run_check(
         }
         report["gateways"].append(entry)
         if info.root is None:
-            fatal_problems.append(f"{unit}: cannot locate release root from {info.exe}")
+            tried = "; ".join(info.root_lookup_tried) if info.root_lookup_tried else "(no paths)"
+            fatal_problems.append(
+                f"{unit}: cannot locate release root from {info.exe} (tried: {tried})"
+            )
             continue
         for key in ("env_sha", "file_sha"):
             value = entry[key]
