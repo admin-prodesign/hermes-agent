@@ -2,6 +2,16 @@
 
 Use this reference when an admin authorizes queued PD One work through a Mattermost `PDAPP-...` ticket.
 
+## Draft intake
+
+`pd_one_admin_approval_request` does not notify Andy and does not write a ticket when any of these are missing:
+
+- `business_goal` — why the work is needed. Repeating `requested_action` does not count.
+- `data_boundaries` — what may be read or written, and what is out of scope. The placeholder "current thread only" sentence does not count.
+- `read_vs_write` — `read` or `write`.
+
+A repeating plan (recurring, cron, daily, weekly, 每天, 每週, 定期, 排程) also needs `expiry` (`YYYY-MM-DD`), `owner`, and `destination`. The tool returns `needs_employee_info` with `missing_required_fields`, `ticket_id` null, and `notified_andy` false. Tell the requester those fields. Do not open a substitute ticket.
+
 ## Strict decision evidence
 
 1. Locate the exact standalone Mattermost post from the exact authorized sender ID.

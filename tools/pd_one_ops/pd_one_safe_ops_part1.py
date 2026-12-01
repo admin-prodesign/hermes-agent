@@ -1,6 +1,7 @@
 from __future__ import annotations
 __all__ = ['DRIVE_WRITER_NO_TICKET_ACTION_RE', 'DRIVE_WRITER_NO_TICKET_CAP_RE', 'DRIVE_WRITER_NO_TICKET_TYPES', 'GOOGLE_BARE_FILE_ID_RE', 'GOOGLE_FILE_ID_RE', 'MM_CATEGORY_KEYWORDS', 'MM_TITLE_TRANSLATIONS', '_approved_hermes_result_path', '_approved_json_artifact_inspect_path', '_approved_local_file_search_path', '_authorize_drive_writer', '_cad_document_identity', '_iter_local_file_search_files', '_json_artifact_key_list', '_json_artifact_length', '_json_artifact_type_name', '_mattermost_lookup_get', '_module_spec_available', '_parse_local_process_listener_pids', '_parse_local_process_listener_ports', '_parse_ps_process_rows', '_parse_ss_listener_row', '_python_docx_runtime_readback', '_result_content_summary', '_result_summary_text', '_step_geometry_face_extra', '_step_geometry_header', '_step_geometry_input', '_step_geometry_json_input', '_step_geometry_kind_counts', '_step_printability_json_input', '_summarize_json_artifact', '_summarize_step_inspect_payload', '_summarize_step_printability_payload', '_truncate_process_cmd', '_validate_local_file_search_pattern', 'andy_origin_skips_admin_ticket', 'cmd_admin_alert_source_audit', 'cmd_admin_approval_decide', 'cmd_admin_approval_list_open', 'cmd_admin_approval_request', 'cmd_approval_ticket_status', 'cmd_cad_runtime_status', 'cmd_hermes_result_messages_summary', 'cmd_json_artifact_inspect', 'cmd_local_file_search', 'cmd_local_process_listener_inspect', 'cmd_mattermost_channel_lookup', 'cmd_mattermost_channel_post_audit', 'cmd_mattermost_deleted_posts_audit', 'cmd_ollama_embedding_triage', 'cmd_ollama_embedding_watchdog_triage', 'cmd_python_cad_stack_status', 'cmd_python_docx_dependency_repair', 'cmd_python_media_stack_status', 'cmd_python_package_dry_run', 'cmd_step_geometry_inspect', 'cmd_step_printability_analyze', 'cmd_sysstat_summary', 'cmd_user_process_snapshot', 'compact_excerpt', 'employee_live_drive_writer_skips_admin_ticket', 'employee_message_for_approval_notify', 'fetch_channel_members', 'fetch_channel_posts', 'harvest_google_file_ids', 'inspect_cad_runtime', 'inspect_mattermost_deleted_posts', 'inspect_user_process_snapshot', 'kick_pdapp_direct_executor', 'load_admin_approval_executor_module', 'load_admin_approval_listener_module', 'load_admin_approval_modules', 'load_current_mattermost_policy', 'load_mattermost_review_log_module', 'lookup_mattermost_channel', 'mattermost_context', 'mattermost_user_membership', 'mm_request', 'mm_users_by_id', 'parse_since_ms', 'post_link', 'propose_channel_display_name', 'propose_channel_purpose', 'source_explicitly_authorizes_deployment', 'split_csv_lines', 'summarize_channel', 'validate_mattermost_id', 'validate_mattermost_member_username', 'validate_mattermost_name', 'verified_admin_request_source']
 import logging
+from tools.pd_one_ops.pd_one_approval_intake import draft_intake_refusal, missing_draft_fields
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import argparse
 import base64
@@ -1637,8 +1638,31 @@ def cmd_admin_approval_request(args: argparse.Namespace) -> None:
     if admin_source.get('eligible'):
         emit(andy_origin_skips_admin_ticket(dry_run=bool(getattr(args, 'dry_run', False)), admin_source=admin_source, requester_user_id=requester_user_id, allow_deployment=allow_deployment))
         return
+    business_goal = str(getattr(args, 'business_goal', '') or '').strip()
+    data_boundaries = str(getattr(args, 'data_boundaries', '') or '').strip()
+    read_vs_write = str(getattr(args, 'read_vs_write', '') or '').strip().lower()
+    expiry = str(getattr(args, 'expiry', '') or '').strip()
+    owner = str(getattr(args, 'owner', '') or '').strip()
+    destination = str(getattr(args, 'destination', '') or '').strip()
+    refusal = draft_intake_refusal(missing_draft_fields(business_goal=business_goal, data_boundaries=data_boundaries, requested_scope=str(args.requested_scope or ''), requested_action=requested_action, read_vs_write=read_vs_write, expiry=expiry, owner=owner, destination=destination, extra_text='\n'.join([str(args.request_original or ''), str(args.request_english or ''), str(args.required_capabilities or '')])))
+    if refusal:
+        emit(refusal)
+        return
+    stored_boundaries = data_boundaries or str(args.requested_scope or '').strip()
+    if stored_boundaries:
+        requested_scope = stored_boundaries
     context = {'approval_request_type': request_type, 'requester_user_id': requester_user_id, 'requester_label': args.requester_label or requester_user_id, 'origin_provider': 'mattermost', 'origin_channel_id': origin_channel_id, 'origin_channel_name': args.origin_channel_name or origin_channel_id, 'origin_root_id': origin_root_id or origin_post_id, 'origin_post_id': origin_post_id or origin_root_id, 'admin_channel_id': admin_channel_id, 'request_original': args.request_original or requested_action, 'request_english': args.request_english or requested_action, 'requested_action': requested_action, 'admin_instruction': '', 'andy_user_id': '', 'approval_source': '', 'approval_verified_by': '', 'risk_summary': risk_summary, 'required_capabilities': required_capabilities, 'capability_scope': {'allowed_source_channel_ids': [origin_channel_id], 'allowed_document_ids': allowed_document_ids, 'allowed_write_targets': allowed_write_targets, 'allowed_external_recipients': [], 'destructive_allowed': False, 'external_send_allowed': False, 'gateway_restart_approved': False, 'credential_changes_allowed': False, 'permission_changes_allowed': False, 'deployment_allowed': allow_deployment}, 'implementation_plan': {'summary': requested_action, 'data_boundaries': requested_scope, 'acceptance_criteria': acceptance, 'unresolved_assumptions': split_csv_lines(args.unresolved_assumptions), 'readiness_status': 'pending_validation'}}
-    readiness_fields = {'business_goal': requested_action, 'data_boundaries': requested_scope, 'acceptance_criteria': acceptance, 'summary': f'Admin approval requested: {requested_action}. Scope: {requested_scope}', 'unresolved_assumptions': split_csv_lines(args.unresolved_assumptions)}
+    context['implementation_plan']['business_goal'] = business_goal
+    context['implementation_plan']['read_vs_write'] = read_vs_write
+    if expiry:
+        context['implementation_plan']['expiry'] = expiry
+        context['implementation_plan']['owner'] = owner
+        context['implementation_plan']['destination'] = destination
+    readiness_fields = {'business_goal': business_goal, 'data_boundaries': requested_scope, 'read_vs_write': read_vs_write, 'acceptance_criteria': acceptance, 'summary': f'Admin approval requested: {requested_action}. Scope: {requested_scope}', 'unresolved_assumptions': split_csv_lines(args.unresolved_assumptions)}
+    if expiry:
+        readiness_fields['expiry'] = expiry
+        readiness_fields['owner'] = owner
+        readiness_fields['destination'] = destination
     if request_type == 'google_sheet_channel_sync_v1':
         readiness_fields.update({'sheet_owner_audience': 'PD One Admin approval queue', 'columns_or_extraction_rules': 'Admin-approved implementation packet', 'schedule_requested': False})
     elif request_type == 'hr_policy_lookup_v1':
