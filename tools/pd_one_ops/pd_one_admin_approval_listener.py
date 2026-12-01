@@ -77,6 +77,52 @@ def _bare_line_decision(line: str) -> str | None:
         return 'approved'
     return None
 
+_PROSE_TICKET_RE = re.compile(TICKET_ID_PATTERN, re.IGNORECASE)
+_APPROVAL_CUE_RE = re.compile(r'(?i)\b(?:approved|approve|approval granted|go ahead|proceed|lgtm|do it)\b|核准|批准|同意|通過|准許')
+_REJECTION_CUE_RE = re.compile(r"(?i)\b(?:do not approve|don't approve|not approved|approval denied|rejected|reject|denied)\b|駁回|拒絕|不同意|不核准|否決|不批准")
+_CUE_NEGATION_RE = re.compile(r"(?i)\b(?:not|no|don't|do not|never)\b|不是|不要|不|未")
+
+def _cue_negated(text: str, start: int) -> bool:
+    return bool(_CUE_NEGATION_RE.search(text[max(0, start - 16):start]))
+
+def _first_clear_cue(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    for match in pattern.finditer(text):
+        if _cue_negated(text, match.start()):
+            continue
+        return match
+    return None
+
+def _prose_payload(decision: str, body: str, match: re.Match[str]) -> dict[str, Any]:
+    before = body[:match.start()].strip(' \n.。')
+    after = body[match.end():].strip(' \n.。')
+    instructions = '\n'.join(part for part in (before, after) if part)
+    return {'decision': decision, 'ticket_id': None, 'instructions': instructions}
+
+def _prose_decision(message: str) -> dict[str, Any] | None:
+    """A plain reply in a bound thread. A ticket id stays on the explicit parser."""
+    text = as_string(message)
+    if not text or _PROSE_TICKET_RE.search(text):
+        return None
+    raw_lines = _raw_decision_lines(text)
+    if not raw_lines:
+        return None
+    first = raw_lines[0].rstrip()
+    if first.endswith('?') or first.endswith('？'):
+        stated = first.split('?', 1)[0].split('？', 1)[0]
+        if not re.search(r'[.。]', stated):
+            return None
+    lines = _decision_lines(text)
+    if not lines:
+        return None
+    body = '\n'.join(lines)
+    rejection = _first_clear_cue(_REJECTION_CUE_RE, body)
+    if rejection:
+        return _prose_payload('rejected', body, rejection)
+    approval = _first_clear_cue(_APPROVAL_CUE_RE, body)
+    if not approval:
+        return None
+    return _prose_payload('approved', body, approval)
+
 def parse_decision(message: str) -> dict[str, Any] | None:
     text = as_string(message)
     if not text:
@@ -106,7 +152,7 @@ def parse_decision(message: str) -> dict[str, Any] | None:
     decisions = [decision for decision in decisions if decision]
     if decisions and len(decisions) == len(lines) and (len(set(decisions)) == 1):
         return {'decision': decisions[0], 'ticket_id': None, 'instructions': ''}
-    return None
+    return _prose_decision(text)
 
 def _strip_mention_tokens(line: str) -> str:
     return ' '.join(MENTION_TOKEN_RE.sub(' ', as_string(line)).split())
@@ -149,7 +195,7 @@ def _find_ticket_for_bare_decision(ledger: ApprovalLedger, event: dict[str, Any]
         if ticket.get('status') != 'pending':
             continue
         admin_match = as_string(ticket.get('admin_channel_id')) == admin_channel_id and root_id in {as_string(ticket.get('admin_root_id')), as_string(ticket.get('admin_approval_post_id'))}
-        inline_match = ticket.get('approval_route') == 'origin_inline' and as_string(event.get('channel_id')) == as_string(ticket.get('origin_channel_id')) and (root_id in {as_string(ticket.get('origin_root_id')), as_string(ticket.get('origin_post_id'))})
+        inline_match = as_string(event.get('channel_id')) == as_string(ticket.get('origin_channel_id')) and (root_id in {as_string(ticket.get('origin_root_id')), as_string(ticket.get('origin_post_id'))})
         if admin_match or inline_match:
             matches.append(ticket['ticket_id'])
     return matches[0] if len(matches) == 1 else None
@@ -231,7 +277,7 @@ def validate_event(ledger: ApprovalLedger, event: dict[str, Any], *, andy_user_i
             binding = 'policy_approved_admin_surface'
     if not binding:
         return {'ok': False, 'status': 'ignored', 'reason': 'decision_post_not_in_bound_origin_or_policy_surface', 'ticket_id': ticket_id}
-    bare_binding_allowed = binding == 'bound_admin_thread' or (binding == 'exact_origin_thread' and ticket.get('approval_route') == 'origin_inline')
+    bare_binding_allowed = binding in {'bound_admin_thread', 'exact_origin_thread'}
     if not explicit_ticket_id and (not bare_binding_allowed):
         return {'ok': False, 'status': 'ignored', 'reason': 'bare_decision_only_allowed_in_bound_approval_thread', 'ticket_id': ticket_id}
     post_id = as_string(event.get('post_id') or event.get('message_id'))
