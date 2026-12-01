@@ -243,7 +243,8 @@ markers, an archive hash of tracked files, and writes after build time. Exit cod
 - `0` — clean
 - `1` — drift found (writes `state/runtime_drift_notify/drift-*.json`; systemd treats this as success)
 - `2` — check failed (for example could not resolve the release directory from the running
-  interpreter); systemd marks the unit failed
+  interpreter, including when `.python/bin/python` is a symlink outside the release tree);
+  systemd marks the unit failed. Lookup failures print the paths tried and never use exit `1`.
 
 ## One-time setup
 

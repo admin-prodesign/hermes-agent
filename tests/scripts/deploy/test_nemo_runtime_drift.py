@@ -13,6 +13,7 @@ from scripts.deploy.nemo.runtime_drift import (
     EXIT_DRIFT,
     EXIT_OK,
     GatewayRuntime,
+    locate_release_root,
     release_root_from_interpreter,
     run_check,
 )
@@ -52,6 +53,60 @@ def test_release_root_wrong_releases_directory() -> None:
     exe = _releases() / "pkg" / ".venv" / "bin" / "python"
     other = Path("/home/USER/other/releases")
     assert release_root_from_interpreter(exe, releases=other) is None
+
+
+def test_release_root_symlinked_interpreter_outside_tree(tmp_path: Path) -> None:
+    releases = tmp_path / "releases"
+    build = releases / "current"
+    bin_dir = build / ".python" / "bin"
+    bin_dir.mkdir(parents=True)
+    outside = tmp_path / "outside-interpreter"
+    outside.touch()
+    link = bin_dir / "python3.14"
+    link.symlink_to(outside)
+    root = release_root_from_interpreter(link, releases=releases)
+    assert root == build.resolve()
+
+
+def test_release_root_from_hermes_agent_dir(tmp_path: Path) -> None:
+    releases = tmp_path / "releases"
+    build = releases / "hermes-agent-deadbeef01-auto"
+    build.mkdir(parents=True)
+    outside = tmp_path / "usr" / "bin" / "python3"
+    outside.parent.mkdir(parents=True)
+    outside.touch()
+    exe = build / ".venv" / "bin" / "python"
+    exe.parent.mkdir(parents=True)
+    exe.symlink_to(outside)
+    lookup = locate_release_root(
+        releases=releases,
+        agent_dir=build,
+        exe=exe,
+    )
+    assert lookup.root == build.resolve()
+
+
+def test_release_root_from_cwd_when_exe_resolves_away(tmp_path: Path) -> None:
+    releases = tmp_path / "releases"
+    build = releases / "current"
+    bin_dir = build / ".python" / "bin"
+    bin_dir.mkdir(parents=True)
+    (build / "scripts").mkdir(parents=True)
+    outside = tmp_path / "python-real"
+    outside.touch()
+    exe = bin_dir / "python"
+    exe.symlink_to(outside)
+    lookup = locate_release_root(releases=releases, exe=exe, cwd=build / "scripts")
+    assert lookup.root == build.resolve()
+
+
+def test_release_root_not_found_reports_tried_paths(tmp_path: Path) -> None:
+    lookup = locate_release_root(
+        releases=tmp_path / "releases",
+        exe=Path("/opt/python3.12/bin/python3.12"),
+    )
+    assert lookup.root is None
+    assert "/opt/python3.12/bin/python3.12" in lookup.tried
 
 
 def test_run_check_unresolvable_release_returns_check_failed(tmp_path: Path) -> None:
