@@ -1168,8 +1168,16 @@ def pd_one_mattermost_channel_create(team_name: str, channel_name: str, display_
         cmd += ['--confirm-live-write', confirm_live_write]
     return run_json(cmd, timeout=180)
 
-def pd_one_admin_approval_request(requester_user_id: str, origin_channel_id: str, requested_action: str, request_type: str='generic_handoff_v1', requester_label: Optional[str]=None, origin_channel_name: Optional[str]=None, origin_root_id: Optional[str]=None, origin_post_id: Optional[str]=None, requested_scope: Optional[str]=None, risk_summary: Optional[str]=None, acceptance_criteria: Optional[str]=None, required_capabilities: Optional[str]=None, allowed_document_ids: Optional[str]=None, allowed_write_targets: Optional[str]=None, unresolved_assumptions: Optional[str]=None, request_original: Optional[str]=None, request_english: Optional[str]=None, dry_run: bool=False) -> str:
+def pd_one_admin_approval_request(requester_user_id: str, origin_channel_id: str, requested_action: str, request_type: str='generic_handoff_v1', requester_label: Optional[str]=None, origin_channel_name: Optional[str]=None, origin_root_id: Optional[str]=None, origin_post_id: Optional[str]=None, requested_scope: Optional[str]=None, risk_summary: Optional[str]=None, acceptance_criteria: Optional[str]=None, required_capabilities: Optional[str]=None, allowed_document_ids: Optional[str]=None, allowed_write_targets: Optional[str]=None, unresolved_assumptions: Optional[str]=None, request_original: Optional[str]=None, request_english: Optional[str]=None, dry_run: bool=False, business_goal: Optional[str]=None, data_boundaries: Optional[str]=None, read_vs_write: Optional[str]=None, expiry: Optional[str]=None, owner: Optional[str]=None, destination: Optional[str]=None) -> str:
     """Create a bounded admin-approval handoff ticket and notify PD One Admin.
+
+    Do not call this until business_goal, data_boundaries, and read_vs_write
+    (read or write) are known. business_goal must say why the work is needed
+    and must not repeat requested_action. data_boundaries must name what may
+    be read or written and what is out of scope. A repeating plan also needs
+    expiry (YYYY-MM-DD), owner, and destination. If any of those are missing
+    the tool returns needs_employee_info, creates no ticket, and does not
+    notify Andy. Tell the requester the missing_required_fields.
 
     Use whenever a Mattermost channel/DM request needs Owner/admin approval rather
     than telling the user escalation is unavailable. This tool only packages the
@@ -1191,7 +1199,7 @@ def pd_one_admin_approval_request(requester_user_id: str, origin_channel_id: str
     credentials/config/gateway, and other red lines.
     """
     cmd = [sys.executable, str(SAFE_OPS()), 'admin-approval-request', '--requester-user-id', requester_user_id, '--origin-channel-id', origin_channel_id, '--request-type', request_type, '--requested-action', requested_action]
-    optional = {'--requester-label': requester_label, '--origin-channel-name': origin_channel_name, '--origin-root-id': origin_root_id, '--origin-post-id': origin_post_id, '--requested-scope': requested_scope, '--risk-summary': risk_summary, '--acceptance-criteria': acceptance_criteria, '--required-capabilities': required_capabilities, '--allowed-document-ids': allowed_document_ids, '--allowed-write-targets': allowed_write_targets, '--unresolved-assumptions': unresolved_assumptions, '--request-original': request_original, '--request-english': request_english}
+    optional = {'--requester-label': requester_label, '--origin-channel-name': origin_channel_name, '--origin-root-id': origin_root_id, '--origin-post-id': origin_post_id, '--requested-scope': requested_scope, '--risk-summary': risk_summary, '--acceptance-criteria': acceptance_criteria, '--required-capabilities': required_capabilities, '--allowed-document-ids': allowed_document_ids, '--allowed-write-targets': allowed_write_targets, '--unresolved-assumptions': unresolved_assumptions, '--request-original': request_original, '--request-english': request_english, '--business-goal': business_goal, '--data-boundaries': data_boundaries, '--read-vs-write': read_vs_write, '--expiry': expiry, '--owner': owner, '--destination': destination}
     for flag, value in optional.items():
         if value:
             cmd.extend([flag, str(value)])
