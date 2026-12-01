@@ -3,6 +3,7 @@ __all__ = ['DRIVE_WRITER_NO_TICKET_ACTION_RE', 'DRIVE_WRITER_NO_TICKET_CAP_RE', 
 import logging
 from tools.pd_one_ops.pd_one_approval_auto_allow import employee_reversible_skip_payload
 from tools.pd_one_ops.pd_one_approval_intake import draft_intake_refusal, missing_draft_fields
+from tools.pd_one_ops.pd_one_approval_scope import draft_scope_refusal
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import argparse
 import base64
@@ -1599,6 +1600,13 @@ def approval_request_pre_ticket_skip(*, requester_user_id: str, request_type: st
         return None
     return employee_reversible_skip_payload(is_owner=False, requester_user_id=requester_user_id, origin_channel_id=origin_channel_id, origin_channel_name=origin_channel_name, requested_action=requested_action, required_capabilities=required_capabilities, document_ids=allowed_document_ids, read_vs_write=read_vs_write, expiry=expiry, owner=owner, destination=destination, dry_run=dry_run)
 
+def approval_draft_refusal(*, requested_action: str, required_capabilities: list[str], allowed_write_targets: list[str], allow_deployment: bool, business_goal: str, data_boundaries: str, requested_scope: str, read_vs_write: str, expiry: str, owner: str, destination: str, extra_text: str) -> dict[str, Any] | None:
+    """Grant gap first, then missing draft fields. Neither path opens a ticket."""
+    blocked = draft_scope_refusal(requested_action=requested_action, required_capabilities=required_capabilities, capability_scope={'allowed_write_targets': allowed_write_targets, 'credential_changes_allowed': False, 'permission_changes_allowed': False, 'deployment_allowed': allow_deployment})
+    if blocked:
+        return blocked
+    return draft_intake_refusal(missing_draft_fields(business_goal=business_goal, data_boundaries=data_boundaries, requested_scope=requested_scope, requested_action=requested_action, read_vs_write=read_vs_write, expiry=expiry, owner=owner, destination=destination, extra_text=extra_text))
+
 def cmd_admin_approval_request(args: argparse.Namespace) -> None:
     """Create a bounded approval and route it to the source thread or Admin.
 
@@ -1654,7 +1662,7 @@ def cmd_admin_approval_request(args: argparse.Namespace) -> None:
     expiry = str(getattr(args, 'expiry', '') or '').strip()
     owner = str(getattr(args, 'owner', '') or '').strip()
     destination = str(getattr(args, 'destination', '') or '').strip()
-    refusal = draft_intake_refusal(missing_draft_fields(business_goal=business_goal, data_boundaries=data_boundaries, requested_scope=str(args.requested_scope or ''), requested_action=requested_action, read_vs_write=read_vs_write, expiry=expiry, owner=owner, destination=destination, extra_text='\n'.join([str(args.request_original or ''), str(args.request_english or ''), str(args.required_capabilities or '')])))
+    refusal = approval_draft_refusal(requested_action=requested_action, required_capabilities=required_capabilities, allowed_write_targets=allowed_write_targets, allow_deployment=allow_deployment, business_goal=business_goal, data_boundaries=data_boundaries, requested_scope=str(args.requested_scope or ''), read_vs_write=read_vs_write, expiry=expiry, owner=owner, destination=destination, extra_text='\n'.join([str(args.request_original or ''), str(args.request_english or ''), str(args.required_capabilities or '')]))
     if refusal:
         emit(refusal)
         return
