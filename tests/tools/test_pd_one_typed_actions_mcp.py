@@ -44,8 +44,10 @@ class _FakeAppSheetClient:
 
   def edit(self, table: str, row: dict[str, Any]) -> list[dict[str, Any]]:
     self.writes.append(("edit", table, dict(row)))
+    if table == user_access.HR_TABLE:
+      self.hr_row.update(row)
     if table == user_access.SETTINGS_TABLE:
-      self.settings_row = dict(row)
+      self.settings_row = {**(self.settings_row or {}), **dict(row)}
     return [row]
 
 
@@ -119,11 +121,61 @@ def test_appsheet_user_access_two_group_dry_run_plan():
   assert payload["dry_run"] is True
   plan = payload["plan"]
   assert plan["notification_groups"] == ["Team_SeniorStaff", "Team_Molding_Staff"]
-  assert plan["planned_settings_row"]["Appsheet Notification Group"] == (
+  assert plan["planned_hr_row"]["Appsheet Notification Group"] == (
     "Team_SeniorStaff, Team_Molding_Staff"
   )
+  assert plan["planned_hr_row"]["Appsheet Email"] == "ming@prodesign-group.com"
+  assert "Appsheet Notification Group" not in plan["planned_settings_row"]
+  assert "Appsheet Email" not in plan["planned_settings_row"]
+  assert plan["planned_settings_row"] == {"PersonID": PERSON_ID}
   assert plan["settings_action"] == "add"
   assert client.writes == []
+
+
+def test_appsheet_user_access_live_writes_hr_groups_only_on_settings():
+  client = _FakeAppSheetClient(
+    {
+      "PersonID": PERSON_ID,
+      "Name_ZH": "王小明",
+      "Company Email": "ming@prodesign-group.com",
+      "Appsheet Email": "",
+    },
+    None,
+  )
+
+  class _Session:
+    def get(self, url: str, timeout: int = 120):
+      del url, timeout
+      return type(
+        "R",
+        (),
+        {
+          "raise_for_status": lambda s: None,
+          "json": lambda s: [{"Email": "ming@prodesign-group.com"}],
+        },
+      )()
+
+  payload = user_access.execute_appsheet_user_access(
+    person_id=PERSON_ID,
+    name_zh="王小明",
+    email="ming@prodesign-group.com",
+    notification_groups=["Team_SeniorStaff"],
+    authorizing_post_id=POST_ID,
+    dry_run=False,
+    confirm_live_write=user_access.LIVE_CONFIRMATION,
+    appsheet_client=client,
+    manage_session=_Session(),
+    post_fetcher=lambda _pid: _andy_post("王小明 ming@prodesign-group.com"),
+  )
+  assert payload["status"] == "ok"
+  hr_writes = [w for w in client.writes if w[1] == user_access.HR_TABLE]
+  settings_writes = [w for w in client.writes if w[1] == user_access.SETTINGS_TABLE]
+  assert len(hr_writes) == 1
+  assert hr_writes[0][2]["Appsheet Notification Group"] == "Team_SeniorStaff"
+  assert len(settings_writes) == 1
+  assert settings_writes[0][0] == "add"
+  assert settings_writes[0][2] == {"PersonID": PERSON_ID}
+  assert payload["execution"]["settings_copy_pending"] is True
 
 
 def test_mattermost_channel_member_add_readback(monkeypatch):
