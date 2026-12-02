@@ -21,8 +21,11 @@ SETTINGS_WRITABLE_FIELDS = frozenset({
     "PersonID",
     "Name_ZH",
     "Company Email",
+})
+SETTINGS_FORMULA_FIELDS = frozenset({
     "Appsheet Email",
     "Appsheet Notification Group",
+    "Appsheet Roles",
 })
 
 _logger = logging.getLogger("pd_one_ops")
@@ -192,14 +195,22 @@ def build_plan(
     settings_exists = len(settings_rows) == 1
     settings_row = settings_rows[0] if settings_exists else {}
     group_value = notification_group_field_value(groups)
-    settings_upsert: dict[str, Any] = {
+    hr_upsert: dict[str, Any] = {
         "PersonID": person_id,
-        "Name_ZH": expected_name,
-        "Company Email": company_email,
-        "Appsheet Email": planned_appsheet_email,
         "Appsheet Notification Group": group_value,
     }
-    settings_action = "edit" if settings_exists else "add"
+    if appsheet_email_action == "set_blank_to_company_email":
+        hr_upsert["Appsheet Email"] = planned_appsheet_email
+    if settings_exists:
+        settings_upsert: dict[str, Any] = {
+            "PersonID": person_id,
+            "Name_ZH": expected_name,
+            "Company Email": company_email,
+        }
+        settings_action = "edit"
+    else:
+        settings_upsert = {"PersonID": person_id}
+        settings_action = "add"
     return {
         "table_hr": HR_TABLE,
         "table_settings": SETTINGS_TABLE,
@@ -209,6 +220,7 @@ def build_plan(
         "settings_exists": settings_exists,
         "settings_action": settings_action,
         "current_settings_row": _settings_subset(settings_row) if settings_exists else None,
+        "planned_hr_row": hr_upsert,
         "planned_settings_row": settings_upsert,
         "notification_groups": groups,
         "appsheet_email_action": appsheet_email_action,
@@ -259,7 +271,24 @@ def _add_subscriber(session: Any, email: str) -> dict[str, Any]:
     return {"status_code": response.status_code, "ok": response.ok, "text_len": len(response.text or "")}
 
 
-def verify_settings_readback(client: Any, person_id: str, groups: list[str]) -> dict[str, Any]:
+def verify_hr_notification_groups_readback(
+    client: Any, person_id: str, groups: list[str],
+) -> dict[str, Any]:
+    selector = f'FILTER("{HR_TABLE}", [PersonID] = "{_quote(person_id)}")'
+    rows = client.find(HR_TABLE, selector)
+    if len(rows) != 1:
+        raise RuntimeError(f"HR readback expected 1 row, got {len(rows)}")
+    row = rows[0]
+    present = parse_notification_group_field(row.get("Appsheet Notification Group"))
+    missing = [token for token in groups if token not in present]
+    return {
+        "verified": not missing,
+        "missing_notification_groups": missing,
+        "readback_subset": _hr_subset(row),
+    }
+
+
+def read_settings_copy_status(client: Any, person_id: str, groups: list[str]) -> dict[str, Any]:
     selector = f'FILTER("{SETTINGS_TABLE}", [PersonID] = "{_quote(person_id)}")'
     rows = client.find(SETTINGS_TABLE, selector)
     if len(rows) != 1:
@@ -268,7 +297,7 @@ def verify_settings_readback(client: Any, person_id: str, groups: list[str]) -> 
     present = parse_notification_group_field(row.get("Appsheet Notification Group"))
     missing = [token for token in groups if token not in present]
     return {
-        "verified": not missing,
+        "settings_copy_pending": bool(missing),
         "missing_notification_groups": missing,
         "readback_subset": _settings_subset(row),
     }
@@ -340,15 +369,22 @@ def execute_appsheet_user_access(
     if confirm_live_write != LIVE_CONFIRMATION:
         raise ValueError(f"live writes require confirm_live_write={LIVE_CONFIRMATION!r}")
     execution: dict[str, Any] = {}
-    row = dict(plan["planned_settings_row"])
+    hr_row = dict(plan["planned_hr_row"])
+    client.edit(HR_TABLE, hr_row)
+    execution["hr_write"] = "edit"
+    settings_row = dict(plan["planned_settings_row"])
+    for key in SETTINGS_FORMULA_FIELDS:
+        settings_row.pop(key, None)
     if plan["settings_action"] == "add":
-        client.add(SETTINGS_TABLE, row)
+        client.add(SETTINGS_TABLE, settings_row)
         execution["settings_write"] = "add"
     else:
-        client.edit(SETTINGS_TABLE, row)
+        client.edit(SETTINGS_TABLE, settings_row)
         execution["settings_write"] = "edit"
-    execution["settings_readback"] = verify_settings_readback(client, person_id, plan["notification_groups"])
-    if not execution["settings_readback"]["verified"]:
+    execution["hr_readback"] = verify_hr_notification_groups_readback(
+        client, person_id, plan["notification_groups"],
+    )
+    if not execution["hr_readback"]["verified"]:
         return {
             "status": "error",
             "error": "readback_verification_failed",
@@ -358,6 +394,10 @@ def execute_appsheet_user_access(
             "plan": plan,
             "execution": execution,
         }
+    execution["settings_readback"] = read_settings_copy_status(
+        client, person_id, plan["notification_groups"],
+    )
+    execution["settings_copy_pending"] = execution["settings_readback"]["settings_copy_pending"]
     session = manage_session if manage_session is not None else load_appsheet_manage_session(session_factory)
     subscribers_before = _load_subscribers(session)
     execution["subscribers_before_count"] = len(subscribers_before)
