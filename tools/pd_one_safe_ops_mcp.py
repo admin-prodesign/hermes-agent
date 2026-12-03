@@ -59,6 +59,45 @@ _PROFILE_MODULE = "pd_one_safe_ops_profile"
 _PROFILE_CACHE: dict[str, dict[str, Callable[..., Any]]] = {}
 
 
+def _strip_script_directory_from_sys_path() -> None:
+    """When this file is executed by path, drop ``tools/`` from ``sys.path``.
+
+    Otherwise the in-tree ``tools/mcp/`` package shadows the installed ``mcp``
+    SDK (``from mcp.server…`` fails with ``No module named 'mcp.server'``).
+    """
+    script_dir = Path(__file__).resolve().parent
+    repo_root = str(script_dir.parent)
+
+    def _resolves_to_script_dir(entry: str) -> bool:
+        if entry in ("", "."):
+            try:
+                return Path.cwd().resolve() == script_dir
+            except OSError:
+                return False
+        try:
+            return Path(entry).resolve() == script_dir
+        except OSError:
+            return False
+
+    sys.path[:] = [p for p in sys.path if not _resolves_to_script_dir(p)]
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+
+    shadow_pkg = script_dir / "mcp"
+    if shadow_pkg.is_dir():
+        for name, mod in list(sys.modules.items()):
+            if name != "mcp" and not name.startswith("mcp."):
+                continue
+            mod_file = getattr(mod, "__file__", None)
+            if not mod_file:
+                continue
+            try:
+                if Path(mod_file).resolve().is_relative_to(shadow_pkg):
+                    sys.modules.pop(name, None)
+            except (OSError, ValueError):
+                continue
+
+
 def _repo_safe_ops_path() -> Path:
     return Path(__file__).resolve().with_name("pd_one_safe_ops.py")
 
@@ -76,9 +115,7 @@ def load_filtered_safe_ops() -> Any:
     loaded_file = getattr(loaded, "__file__", None)
     if loaded is not None and loaded_file and Path(loaded_file).resolve() == path:
         return loaded
-    root = str(path.parent.parent)
-    if root not in sys.path:
-        sys.path.insert(0, root)
+    _strip_script_directory_from_sys_path()
     spec = importlib.util.spec_from_file_location(_MODULE_NAME, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"filtered safe ops missing at {path}")
@@ -341,6 +378,7 @@ def _descriptions() -> dict[str, str]:
 
 def build_server() -> Any:
     """Expose every release command, then profile commands when the flag is on."""
+    _strip_script_directory_from_sys_path()
     from mcp.server.mcpserver import MCPServer
 
     ops = load_filtered_safe_ops()
@@ -437,6 +475,7 @@ def _register_profile(server: Any, name: str, fn: Callable[..., Any]) -> None:
 
 
 def main() -> None:
+    _strip_script_directory_from_sys_path()
     build_server().run(transport="stdio")
 
 

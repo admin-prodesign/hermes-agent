@@ -33,11 +33,40 @@ def _ensure_release_root() -> None:
     """Make ``import tools`` work when this file is executed by path.
 
     The same placement as the safe-ops server: the release checkout root, not
-    a profile tools directory.
+    a profile tools directory. Drop the script directory from ``sys.path`` so
+    the in-tree ``tools/mcp/`` package does not shadow the installed ``mcp`` SDK.
     """
-    root = str(Path(__file__).resolve().parent.parent)
-    if root not in sys.path:
-        sys.path.insert(0, root)
+    script_dir = Path(__file__).resolve().parent
+    repo_root = str(script_dir.parent)
+
+    def _resolves_to_script_dir(entry: str) -> bool:
+        if entry in ("", "."):
+            try:
+                return Path.cwd().resolve() == script_dir
+            except OSError:
+                return False
+        try:
+            return Path(entry).resolve() == script_dir
+        except OSError:
+            return False
+
+    sys.path[:] = [p for p in sys.path if not _resolves_to_script_dir(p)]
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+
+    shadow_pkg = script_dir / "mcp"
+    if shadow_pkg.is_dir():
+        for name, mod in list(sys.modules.items()):
+            if name != "mcp" and not name.startswith("mcp."):
+                continue
+            mod_file = getattr(mod, "__file__", None)
+            if not mod_file:
+                continue
+            try:
+                if Path(mod_file).resolve().is_relative_to(shadow_pkg):
+                    sys.modules.pop(name, None)
+            except (OSError, ValueError):
+                continue
 
 
 def _json_result(payload: dict[str, Any]) -> str:
@@ -107,9 +136,8 @@ def worker_scheduling(
 
 def build_server() -> Any:
     """Expose the one scheduling dispatcher on its own stdio server."""
-    from mcp.server.mcpserver import MCPServer
-
     _ensure_release_root()
+    from mcp.server.mcpserver import MCPServer
     server = MCPServer(_SERVER_NAME, instructions=_INSTRUCTIONS)
     description = inspect.getdoc(worker_scheduling) or "worker_scheduling"
     # mcp 2.0 rejects a parameter whose name starts with "_". This signature
