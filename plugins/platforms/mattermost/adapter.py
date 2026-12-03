@@ -56,6 +56,7 @@ MAX_POST_LENGTH = 4000
 _CHANNEL_TYPE_MAP = {"D": "dm", "G": "group", "P": "group", "O": "channel"}
 
 _RECONNECT_BASE_DELAY, _RECONNECT_MAX_DELAY, _RECONNECT_JITTER = 2.0, 60.0, 0.2  # exponential backoff
+_BACKFILL_MAX_CHANNEL_PAGES = 5
 
 _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
@@ -207,7 +208,14 @@ class MattermostAdapter(BasePlatformAdapter):
     def _auth_header(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
 
-    async def _api(self, method: str, path: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    async def _api(
+        self,
+        method: str,
+        path: str,
+        payload: Optional[dict[str, Any]] = None,
+        *,
+        params: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
         """{method} /api/v4/{path}; POST also records _last_post_status/_last_post_error."""
         import aiohttp
         if ".." in path:
@@ -220,6 +228,8 @@ class MattermostAdapter(BasePlatformAdapter):
         kwargs: dict[str, Any] = {"headers": self._headers()}
         if payload is not None:
             kwargs["json"] = payload
+        if params is not None:
+            kwargs["params"] = params
         if method != "PUT":  # PUT relies on the session default timeout
             kwargs["timeout"] = aiohttp.ClientTimeout(total=30)
         try:
@@ -239,8 +249,8 @@ class MattermostAdapter(BasePlatformAdapter):
             logger.error("MM API %s %s network error: %s", method, path, exc)
             return {}
 
-    async def _api_get(self, path: str) -> dict[str, Any]:
-        return await self._api("GET", path)
+    async def _api_get(self, path: str, *, params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        return await self._api("GET", path, params=params)
 
     async def _api_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._api("POST", path, payload)
@@ -1582,12 +1592,100 @@ class MattermostAdapter(BasePlatformAdapter):
             except Exception as exc:
                 logger.warning("Mattermost: missed-mention backfill failed: %s", exc, exc_info=True)
 
+    def _backfill_channel_gating(self) -> tuple[set[str], set[str], bool, set[str]]:
+        """Channel lists used by backfill eligibility (same sources as _apply_channel_gating)."""
+        ignored_channels = _channel_id_set(
+            _extra_or_secret(self.config.extra, "ignored_channels", "MATTERMOST_IGNORED_CHANNELS", blank_is_unset=False)
+        )
+        allowed_channels = _channel_id_set(
+            _extra_or_secret(self.config.extra, "allowed_channels", "MATTERMOST_ALLOWED_CHANNELS", blank_is_unset=False)
+        )
+        require_mention = str(
+            _extra_or_secret(self.config.extra, "require_mention", "MATTERMOST_REQUIRE_MENTION", "true", blank_is_unset=False)
+        ).lower() not in {"false", "0", "no"}
+        free_channels = _channel_id_set(
+            _extra_or_secret(self.config.extra, "free_response_channels", "MATTERMOST_FREE_RESPONSE_CHANNELS", blank_is_unset=False)
+        )
+        return ignored_channels, allowed_channels, require_mention, free_channels
+
+    def _channel_eligible_for_no_mention_backfill(self, channel: dict[str, Any]) -> bool:
+        """True when missed posts in this channel may be replayed without an @mention."""
+        channel_id = str(channel.get("id") or "")
+        if not channel_id:
+            return False
+        ignored_channels, allowed_channels, require_mention, free_channels = self._backfill_channel_gating()
+        if channel_id in ignored_channels:
+            return False
+        if allowed_channels and channel_id not in allowed_channels:
+            return False
+        channel_type = str(channel.get("type") or "O")
+        if channel_type == "D":
+            return True
+        if not require_mention:
+            return True
+        return channel_id in free_channels
+
+    def _backfill_channel_since_ms(self) -> int:
+        """Lower create_at bound for per-channel post fetches (respects unreplied lookback at watermark 0)."""
+        unreplied_since_ms = max(
+            0, int(time.time() * 1000) - int(self._backfill_unreplied_lookback_seconds * 1000))
+        overlap_ms = int(self._backfill_overlap_seconds * 1000)
+        watermark_floor = max(0, self._backfill_watermark_ms - overlap_ms)
+        return max(unreplied_since_ms, watermark_floor)
+
+    async def _fetch_channel_posts_since(
+        self,
+        channel_id: str,
+        since_ms: int,
+    ) -> tuple[list[dict[str, Any]], Optional[int], bool]:
+        """Fetch human-visible channel history since *since_ms* with a hard page cap.
+
+        Returns ``(posts, watermark_cap_ms, fetch_failed)``.  *watermark_cap_ms* is set when the
+        page cap is hit with a full last page — the watermark must not advance past the oldest
+        post that was not read.
+        """
+        collected: list[dict[str, Any]] = []
+        watermark_cap: Optional[int] = None
+        fetch_failed = False
+        for page in range(_BACKFILL_MAX_CHANNEL_PAGES):
+            result = await self._api_get(
+                f"channels/{channel_id}/posts",
+                params={"since": since_ms, "page": page, "per_page": self._backfill_per_page},
+            )
+            if not result:
+                fetch_failed = True
+                break
+            order = result.get("order") or []
+            if not order:
+                break
+            posts_map = result.get("posts") or {}
+            page_posts: list[dict[str, Any]] = []
+            for post_id in order:
+                post = posts_map.get(post_id)
+                if isinstance(post, dict):
+                    page_posts.append(post)
+            collected.extend(page_posts)
+            if len(order) < self._backfill_per_page:
+                break
+            if page == _BACKFILL_MAX_CHANNEL_PAGES - 1:
+                logger.warning(
+                    "Mattermost: backfill hit %d-page cap for channel %s; "
+                    "watermark will not advance past oldest unread history",
+                    _BACKFILL_MAX_CHANNEL_PAGES,
+                    channel_id,
+                )
+                if page_posts:
+                    watermark_cap = min(int(post.get("create_at") or 0) for post in page_posts)
+        return collected, watermark_cap, fetch_failed
+
     async def _run_backfill_once(self) -> int:
         """Search recent Mattermost posts for @bot mentions and replay new ones.
 
-        Returns the number of candidate posts handed to the normal posted-event
-        parser.  The parser's existing self-message, channel, mention, policy,
-        and dedup gates remain authoritative.
+        Also fetches recent human posts from channels where a mention is not
+        required (DMs, free-response, or global no-mention config).  Returns the
+        number of candidate posts handed to the normal posted-event parser.  The
+        parser's existing self-message, channel, mention, policy, and dedup gates
+        remain authoritative.
         """
         if not self._bot_username:
             return 0
@@ -1595,9 +1693,34 @@ class MattermostAdapter(BasePlatformAdapter):
         self._prune_backfill_seen()
         since_ms = max(0, self._backfill_watermark_ms - int(self._backfill_overlap_seconds * 1000))
         unreplied_since_ms = max(0, int(time.time() * 1000) - int(self._backfill_unreplied_lookback_seconds * 1000))
+        channel_since_ms = self._backfill_channel_since_ms()
         terms = f"@{self._bot_username}"
         posts_by_id: dict[str, dict[str, Any]] = {}
+        channel_type_by_id: dict[str, str] = {}
         order: list[str] = []
+        observed_newest_ms = self._backfill_watermark_ms
+        watermark_caps: list[int] = []
+
+        def _observe_post(post: dict[str, Any]) -> None:
+            nonlocal observed_newest_ms
+            observed_newest_ms = max(observed_newest_ms, int(post.get("create_at") or 0))
+
+        async def _consider_post(post: dict[str, Any], channel_type: str) -> None:
+            post_id = str(post.get("id") or "")
+            if not post_id or post_id in posts_by_id:
+                return
+            if post.get("user_id") == self._bot_user_id:
+                return
+            if post.get("delete_at") or post.get("type"):
+                return
+            if await self._thread_has_bot_reply_after(post):
+                self._backfill_seen_post_ids[post_id] = time.time()
+                return
+            if post_id in self._backfill_seen_post_ids:
+                return
+            posts_by_id[post_id] = post
+            channel_type_by_id[post_id] = channel_type
+            order.append(post_id)
 
         teams = await self._api_get("users/me/teams")
         if not isinstance(teams, list):
@@ -1622,6 +1745,7 @@ class MattermostAdapter(BasePlatformAdapter):
                 post = (result.get("posts") or {}).get(post_id)
                 if not isinstance(post, dict):
                     continue
+                _observe_post(post)
                 created_ms = int(post.get("create_at") or 0)
                 if created_ms <= since_ms:
                     if created_ms <= unreplied_since_ms:
@@ -1644,19 +1768,39 @@ class MattermostAdapter(BasePlatformAdapter):
                     continue
                 if post_id in self._backfill_seen_post_ids:
                     continue
-                if post_id not in posts_by_id:
-                    order.append(post_id)
-                posts_by_id[post_id] = post
+                channel_type = await self._channel_type_for_post(post)
+                await _consider_post(post, channel_type)
+
+        channels = await self._api_get("users/me/channels", params={"per_page": 200})
+        if not isinstance(channels, list):
+            channels = []
+        for channel in channels:
+            if not isinstance(channel, dict):
+                continue
+            if not self._channel_eligible_for_no_mention_backfill(channel):
+                continue
+            channel_id = str(channel.get("id") or "")
+            channel_type = str(channel.get("type") or "O")
+            raw_posts, watermark_cap, fetch_failed = await self._fetch_channel_posts_since(
+                channel_id, channel_since_ms)
+            if fetch_failed:
+                continue
+            if watermark_cap is not None:
+                watermark_caps.append(watermark_cap)
+            for post in raw_posts:
+                created_ms = int(post.get("create_at") or 0)
+                if created_ms < channel_since_ms:
+                    continue
+                _observe_post(post)
+                await _consider_post(post, channel_type)
 
         replayed = 0
-        newest_ms = self._backfill_watermark_ms
         for post_id in sorted(order, key=lambda pid: int(posts_by_id[pid].get("create_at") or 0)):
             post = posts_by_id[post_id]
-            newest_ms = max(newest_ms, int(post.get("create_at") or 0))
             self._backfill_seen_post_ids[post_id] = time.time()
-            if post.get("delete_at") or post.get("type"):
-                continue
-            channel_type = await self._channel_type_for_post(post)
+            channel_type = channel_type_by_id.get(post_id)
+            if channel_type is None:
+                channel_type = await self._channel_type_for_post(post)
             await self._handle_ws_event({
                 "event": "posted",
                 "data": {
@@ -1667,9 +1811,12 @@ class MattermostAdapter(BasePlatformAdapter):
             })
             replayed += 1
 
-        self._backfill_watermark_ms = max(self._backfill_watermark_ms, newest_ms)
+        next_watermark = observed_newest_ms
+        for cap in watermark_caps:
+            next_watermark = min(next_watermark, cap)
+        self._backfill_watermark_ms = max(self._backfill_watermark_ms, next_watermark)
         if replayed:
-            logger.info("Mattermost: replayed %d missed mention candidate(s) via REST backfill", replayed)
+            logger.info("Mattermost: replayed %d missed post candidate(s) via REST backfill", replayed)
         return replayed
 
     async def _thread_has_bot_reply_after(self, post: dict[str, Any]) -> bool:

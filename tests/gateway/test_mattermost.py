@@ -1303,3 +1303,179 @@ class TestMattermostMentionTranslation:
         _apply_yaml_config({}, {"ignored_channels": ["chanA", "chanB"]})
 
         assert os.environ["MATTERMOST_IGNORED_CHANNELS"] == "chanA,chanB"
+
+
+# ---------------------------------------------------------------------------
+# Offline backfill (mentions + no-mention-required channels)
+# ---------------------------------------------------------------------------
+
+class TestMattermostOfflineBackfill:
+    """Regression coverage for MattermostAdapter._run_backfill_once."""
+
+    NOW_MS = 1_700_000_000_000  # fixed epoch for lookback math
+
+    def _adapter(self, extra=None):
+        from plugins.platforms.mattermost.adapter import MattermostAdapter
+        merged = {"url": "https://mm.example.com", **(extra or {})}
+        adapter = MattermostAdapter(PlatformConfig(enabled=True, token="test-token", extra=merged))
+        adapter._bot_user_id = "bot_user_id"
+        adapter._bot_username = "hermes-bot"
+        adapter._backfill_watermark_ms = 0
+        adapter._thread_has_bot_reply_after = AsyncMock(return_value=False)
+        adapter._handle_ws_event = AsyncMock()
+        return adapter
+
+    def _posts_payload(self, posts):
+        order = [p["id"] for p in posts]
+        posts_map = {p["id"]: p for p in posts}
+        return {"order": order, "posts": posts_map}
+
+    @pytest.mark.asyncio
+    async def test_dm_without_mention_is_replayed(self, monkeypatch):
+        adapter = self._adapter()
+        recent_ms = self.NOW_MS - 3_600_000
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
+        adapter._api_get = AsyncMock(side_effect=lambda path, params=None: (
+            [{"id": "team_1"}] if path == "users/me/teams" else
+            [{"id": "dm_chan", "type": "D"}] if path == "users/me/channels" else
+            self._posts_payload([{
+                "id": "dm_post", "user_id": "user_123", "channel_id": "dm_chan",
+                "message": "hello without mention", "create_at": recent_ms, "delete_at": 0,
+            }])
+        ))
+
+        count = await adapter._run_backfill_once()
+
+        assert count == 1
+        event = adapter._handle_ws_event.await_args.args[0]
+        assert event["data"]["channel_type"] == "D"
+        assert json.loads(event["data"]["post"])["id"] == "dm_post"
+
+    @pytest.mark.asyncio
+    async def test_free_response_channel_without_mention_is_replayed(self, monkeypatch):
+        adapter = self._adapter({"free_response_channels": ["free_chan"]})
+        recent_ms = self.NOW_MS - 3_600_000
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+
+        async def _api_get(path, params=None):
+            if path == "users/me/teams":
+                return []
+            if path == "users/me/channels":
+                return [{"id": "free_chan", "type": "O"}]
+            if path == "channels/free_chan/posts":
+                return self._posts_payload([{
+                    "id": "free_post", "user_id": "user_123", "channel_id": "free_chan",
+                    "message": "status update", "create_at": recent_ms, "delete_at": 0,
+                }])
+            return {}
+
+        adapter._api_get = AsyncMock(side_effect=_api_get)
+        adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
+
+        assert await adapter._run_backfill_once() == 1
+        post = json.loads(adapter._handle_ws_event.await_args.args[0]["data"]["post"])
+        assert post["id"] == "free_post"
+
+    @pytest.mark.asyncio
+    async def test_mention_required_channel_is_not_fetched(self, monkeypatch):
+        adapter = self._adapter({"require_mention": True})
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
+
+        async def _api_get(path, params=None):
+            if path == "users/me/teams":
+                return []
+            if path == "users/me/channels":
+                return [{"id": "gated_chan", "type": "O"}]
+            if path.startswith("channels/"):
+                raise AssertionError(f"mention-required channel must not be fetched: {path}")
+            return []
+
+        adapter._api_get = AsyncMock(side_effect=_api_get)
+        assert await adapter._run_backfill_once() == 0
+        assert adapter._handle_ws_event.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_post_older_than_unreplied_lookback_is_not_replayed_at_watermark_zero(self, monkeypatch):
+        adapter = self._adapter()
+        lookback_ms = int(adapter._backfill_unreplied_lookback_seconds * 1000)
+        too_old_ms = self.NOW_MS - lookback_ms - 60_000
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+
+        async def _api_get(path, params=None):
+            if path == "users/me/teams":
+                return []
+            if path == "users/me/channels":
+                return [{"id": "dm_chan", "type": "D"}]
+            if path == "channels/dm_chan/posts":
+                assert params and params.get("since", 0) >= self.NOW_MS - lookback_ms
+                return self._posts_payload([{
+                    "id": "old_dm", "user_id": "user_123", "channel_id": "dm_chan",
+                    "message": "stale", "create_at": too_old_ms, "delete_at": 0,
+                }])
+            return {}
+
+        adapter._api_get = AsyncMock(side_effect=_api_get)
+        adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
+
+        assert await adapter._run_backfill_once() == 0
+        assert adapter._handle_ws_event.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_post_with_later_bot_reply_is_not_replayed(self, monkeypatch):
+        adapter = self._adapter()
+        recent_ms = self.NOW_MS - 3_600_000
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter._thread_has_bot_reply_after = AsyncMock(return_value=True)
+
+        async def _api_get(path, params=None):
+            if path == "users/me/teams":
+                return []
+            if path == "users/me/channels":
+                return [{"id": "dm_chan", "type": "D"}]
+            if path == "channels/dm_chan/posts":
+                return self._posts_payload([{
+                    "id": "answered", "user_id": "user_123", "channel_id": "dm_chan",
+                    "message": "already handled", "create_at": recent_ms, "delete_at": 0,
+                }])
+            return {}
+
+        adapter._api_get = AsyncMock(side_effect=_api_get)
+        adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
+
+        assert await adapter._run_backfill_once() == 0
+        assert adapter._handle_ws_event.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_mention_search_replay_still_works(self, monkeypatch):
+        adapter = self._adapter()
+        recent_ms = self.NOW_MS - 3_600_000
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        mention_post = {
+            "id": "mention_post", "user_id": "user_123", "channel_id": "gated_chan",
+            "message": "@hermes-bot need help", "create_at": recent_ms, "delete_at": 0,
+        }
+
+        async def _api_post(path, payload):
+            if path.endswith("/posts/search"):
+                return self._posts_payload([mention_post])
+            return {}
+
+        async def _api_get(path, params=None):
+            if path == "users/me/teams":
+                return [{"id": "team_1"}]
+            if path == "users/me/channels":
+                return [{"id": "gated_chan", "type": "O"}]
+            if path == "channels/gated_chan":
+                return {"id": "gated_chan", "type": "O"}
+            if path.startswith("channels/gated_chan/posts"):
+                raise AssertionError("mention-only channel history must not be list-fetched")
+            return {}
+
+        adapter._api_get = AsyncMock(side_effect=_api_get)
+        adapter._api_post = AsyncMock(side_effect=_api_post)
+
+        assert await adapter._run_backfill_once() == 1
+        post = json.loads(adapter._handle_ws_event.await_args.args[0]["data"]["post"])
+        assert post["id"] == "mention_post"
