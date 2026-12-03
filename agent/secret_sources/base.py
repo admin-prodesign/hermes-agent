@@ -56,7 +56,7 @@ def source_child_env() -> dict[str, str]:
     ONLY the per-fetch view under multiplex, so no sibling profile's secrets leak."""
     source_env = get_source_environment()
     if source_env is os.environ:
-        from tools.environments.local import build_subprocess_env
+        from terminal_backends.local import build_subprocess_env
 
         return build_subprocess_env(scrub_secrets=False, inherit_profile_home=False)
     return dict(source_env)
@@ -64,7 +64,7 @@ def source_child_env() -> dict[str, str]:
 
 class ErrorKind(str, Enum):
     """Failure taxonomy for :class:`FetchResult.error`; lets the orchestrator apply
-    kind-dependent policy once (stale-cache fallback on NETWORK/TIMEOUT, never AUTH_FAILED)."""
+    kind-dependent policy once (stale-cache fallback on NETWORK/TIMEOUT/RATE_LIMITED, never AUTH_FAILED)."""
 
     NOT_CONFIGURED = "not_configured"    # enabled but missing token/project/map
     BINARY_MISSING = "binary_missing"    # helper CLI not found / not installed
@@ -133,6 +133,7 @@ _GENERIC_REMEDIATION = {
     ErrorKind.RATE_LIMITED: "The secrets backend is rate-limiting requests — wait a minute, then restart; "
                             "avoid starting many profiles at once.",
     ErrorKind.TIMEOUT: "Backend was slow — raise secrets.{name}.timeout_seconds if this recurs.",
+    ErrorKind.RATE_LIMITED: "Backend rate-limited the fetch — stagger restarts of profiles sharing one account.",
 }
 
 
@@ -206,7 +207,7 @@ class SecretSource(ABC):
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-# Deliberately NOT tools.ansi_strip.strip_ansi: the optional terminator here
+# Deliberately NOT utils.text.strip_ansi: the optional terminator here
 # also strips *unterminated* OSC sequences (a CLI killed mid-write), which
 # strip_ansi leaves untouched.
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)")
