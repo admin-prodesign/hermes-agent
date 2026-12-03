@@ -185,12 +185,9 @@ def _auth_headers(runtime: dict[str, Any]) -> dict[str, str]:
     headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
     provider = str(runtime.get("provider") or "").lower()
     if provider in {"xai-oauth", "xai"}:
-        try:
-            from tools.xai_http import hermes_xai_default_headers
+        from hermes_cli.version_info import hermes_user_agent
 
-            headers.update(hermes_xai_default_headers())
-        except Exception:
-            pass
+        headers["User-Agent"] = hermes_user_agent("Hermes-Agent")
     return headers
 
 

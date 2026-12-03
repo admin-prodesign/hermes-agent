@@ -6,7 +6,7 @@ import socket
 
 import pytest
 
-from tools.environments import dbus_session_env as dbus_env
+from terminal_backends import dbus_session_env as dbus_env
 
 
 def _bind_user_bus(path):

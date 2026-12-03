@@ -1513,7 +1513,7 @@ class TestBuildSafeEnv:
 
     def test_foreign_dbus_not_passed_to_stdio_child(self):
         from tools.mcp_tool_config import _build_safe_env
-        from tools.environments import dbus_session_env as dbus_env
+        import terminal_backends.dbus_session_env as dbus_env
 
         fake_env = {
             "PATH": "/usr/bin",
@@ -1529,7 +1529,7 @@ class TestBuildSafeEnv:
         import os
 
         from tools.mcp_tool_config import _build_safe_env
-        from tools.environments import dbus_session_env as dbus_env
+        import terminal_backends.dbus_session_env as dbus_env
 
         uid = os.getuid()
         address = f"unix:path=/run/user/{uid}/bus"

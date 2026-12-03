@@ -194,7 +194,7 @@ class EditorClient:
 
     @classmethod
     def from_cookie_files(cls, cookie_file: Path, key_file: Path, *, app_id: str, app_name: str) -> EditorClient:
-        from tools.environments.dbus_session_env import ensure_user_dbus_session_in_environ
+        from terminal_backends.dbus_session_env import ensure_user_dbus_session_in_environ
 
         ensure_user_dbus_session_in_environ()
         import browser_cookie3
