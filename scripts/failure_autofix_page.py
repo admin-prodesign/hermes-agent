@@ -20,10 +20,12 @@ parked it on ``suppressed_findings`` or ``downgraded_findings``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,6 +41,13 @@ _TAIPEI = ZoneInfo("Asia/Taipei")
 _DEFAULT_STATE = Path(
     "/home/prodesign/.hermes/state/failure-autofix-admission/state.json"
 )
+_DEFAULT_DECISIONS = Path(
+    "/home/prodesign/.hermes/state/failure-autofix-admission/decisions.jsonl"
+)
+_CRITICAL_SEVERITIES = frozenset({"critical", "error"})
+_FP_TS = re.compile(r"\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[+-]\d{2}:?\d{2}|Z)?")
+_FP_HEX = re.compile(r"\b[0-9a-f]{8,64}\b", re.IGNORECASE)
+_FP_EPOCH = re.compile(r"\b\d{10,13}\b")
 _SECRET_NAME = (
     r"password|passwd|token|api[_-]?key|secret|authorization|"
     r"credential|access[_-]?key|private[_-]?key"
@@ -96,6 +105,27 @@ class Finding:
     action: str
     since: str
     hit_count: int | None
+    severity: str = ""
+    scope: str = ""
+    automation: str = ""
+
+
+@dataclass(frozen=True)
+class PageChange:
+    """Critical finding set delta since the last human notification for a signature."""
+
+    added_keys: tuple[str, ...]
+    removed_keys: tuple[str, ...]
+    added_findings: tuple[Finding, ...]
+    warning_count: int
+
+
+@dataclass(frozen=True)
+class PageEmitVerdict:
+    emit: bool
+    reason: str
+    fingerprint: str
+    change: PageChange | None
 
 
 def redact(value: str) -> str:
@@ -138,6 +168,232 @@ def latch_times_from_state(
     return tried, until
 
 
+def _decisions_path() -> Path:
+    env = os.environ.get("FAILURE_AUTOFIX_ADMISSION_DECISIONS")
+    if env:
+        return Path(env)
+    return _DEFAULT_DECISIONS
+
+
+def append_admission_decision(
+    row: dict[str, Any],
+    *,
+    decisions_path: Path | None = None,
+) -> None:
+    """Append one receipt line to ``decisions.jsonl`` (best-effort)."""
+    path = decisions_path if decisions_path is not None else _decisions_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
+def _normalize_fingerprint_message(text: str) -> str:
+    msg = redact(str(text or ""))
+    msg = _FP_TS.sub("<ts>", msg)
+    msg = _FP_HEX.sub("<id>", msg)
+    msg = _FP_EPOCH.sub("<ts>", msg)
+    msg = re.sub(r"last_run_at=\S+", "last_run_at=<ts>", msg, flags=re.IGNORECASE)
+    msg = re.sub(
+        r"last_run_at \d+(?:\.\d+)? minutes ago",
+        "last_run_at <age> minutes ago",
+        msg,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"\s+", " ", msg).strip()[:500]
+
+
+def effective_severity(finding: Finding) -> str:
+    explicit = str(finding.severity or "").strip().lower()
+    if explicit:
+        return explicit
+    blob = " ".join(
+        (finding.kind, finding.error, finding.action, finding.automation)
+    ).lower()
+    if "guarded-triage" in blob or "guarded triage" in blob:
+        return "warning"
+    if finding.kind in {"cron_job_failed", "systemd_user_unit_failed"}:
+        return "critical"
+    if finding.unit.endswith(_UNIT_SUFFIXES) and finding.error:
+        return "critical"
+    if finding.job_id:
+        return "critical"
+    return "warning"
+
+
+def finding_key(finding: Finding) -> str:
+    """Stable key: severity|scope|automation|normalized message (timestamps stripped)."""
+    severity = effective_severity(finding)
+    scope = (
+        finding.scope
+        or finding.unit
+        or finding.job_id
+        or finding.automation
+        or "unknown"
+    )
+    automation = finding.automation or finding.kind or "finding"
+    message = _normalize_fingerprint_message(
+        finding.error or finding.action or finding.kind
+    )
+    return f"{severity}|{scope}|{automation}|{message}"
+
+
+def _critical_findings(alert: dict[str, Any]) -> list[Finding]:
+    return [
+        item
+        for item in collect_findings(alert)
+        if effective_severity(item) in _CRITICAL_SEVERITIES
+    ]
+
+
+def critical_finding_keys(alert: dict[str, Any]) -> list[str]:
+    return sorted(finding_key(item) for item in _critical_findings(alert))
+
+
+def critical_fingerprint(alert: dict[str, Any]) -> str:
+    keys = critical_finding_keys(alert)
+    if not keys:
+        return ""
+    digest = hashlib.sha256("\n".join(keys).encode("utf-8")).hexdigest()
+    return digest[:32]
+
+
+def warning_count(alert: dict[str, Any]) -> int:
+    return sum(
+        1
+        for item in collect_findings(alert)
+        if effective_severity(item) not in _CRITICAL_SEVERITIES
+    )
+
+
+def _load_signature_slot(
+    signature: str,
+    state_path: Path | None = None,
+) -> dict[str, Any]:
+    if not str(signature or "").strip():
+        return {}
+    path = state_path if state_path is not None else _state_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {}
+    signatures = data.get("signatures") if isinstance(data, dict) else None
+    if not isinstance(signatures, dict):
+        return {}
+    slot = signatures.get(signature)
+    return dict(slot) if isinstance(slot, dict) else {}
+
+
+def _write_signature_slot(
+    signature: str,
+    updates: dict[str, Any],
+    *,
+    state_path: Path | None = None,
+) -> None:
+    if not str(signature or "").strip():
+        return
+    path = state_path if state_path is not None else _state_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    signatures = data.setdefault("signatures", {})
+    if not isinstance(signatures, dict):
+        signatures = {}
+        data["signatures"] = signatures
+    slot = signatures.get(signature)
+    if not isinstance(slot, dict):
+        slot = {}
+    slot.update(updates)
+    signatures[signature] = slot
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def record_notified_critical_fingerprint(
+    signature: str,
+    fingerprint: str,
+    *,
+    critical_keys: list[str] | None = None,
+    state_path: Path | None = None,
+    now: float | None = None,
+) -> None:
+    now = time.time() if now is None else now
+    keys = sorted(critical_keys or [])
+    _write_signature_slot(
+        signature,
+        {
+            "last_notified_critical_fingerprint": fingerprint,
+            "last_notified_critical_keys": keys,
+            "last_notified_critical_at": now,
+        },
+        state_path=state_path,
+    )
+
+
+def _page_change(
+    alert: dict[str, Any],
+    previous_keys: set[str],
+) -> PageChange:
+    current = {finding_key(item): item for item in _critical_findings(alert)}
+    added = tuple(sorted(set(current) - previous_keys))
+    removed = tuple(sorted(previous_keys - set(current)))
+    added_findings = tuple(current[key] for key in added if key in current)
+    return PageChange(
+        added_keys=added,
+        removed_keys=removed,
+        added_findings=added_findings,
+        warning_count=warning_count(alert),
+    )
+
+
+def evaluate_page_emit(
+    alert: dict[str, Any],
+    signature: str,
+    *,
+    state_path: Path | None = None,
+    now: float | None = None,
+) -> PageEmitVerdict:
+    """Return whether to emit a human page (critical-set fingerprint gate)."""
+    now = time.time() if now is None else now
+    fingerprint = critical_fingerprint(alert)
+    slot = _load_signature_slot(signature, state_path=state_path)
+    last_fp = str(slot.get("last_notified_critical_fingerprint") or "")
+    prev_keys = {
+        str(key)
+        for key in (slot.get("last_notified_critical_keys") or [])
+        if str(key).strip()
+    }
+    change = _page_change(alert, prev_keys)
+    if not fingerprint:
+        return PageEmitVerdict(
+            emit=False,
+            reason="suppressed_warning_only",
+            fingerprint="",
+            change=change,
+        )
+    if last_fp and fingerprint == last_fp:
+        return PageEmitVerdict(
+            emit=False,
+            reason="suppressed_unchanged",
+            fingerprint=fingerprint,
+            change=change,
+        )
+    return PageEmitVerdict(
+        emit=True,
+        reason="critical_changed",
+        fingerprint=fingerprint,
+        change=change,
+    )
+
+
 def collect_findings(alert: dict[str, Any]) -> list[Finding]:
     """Structured findings, plus drift rows the producer tried to park."""
     raw_items: list[Any] = []
@@ -160,8 +416,9 @@ def concrete_decision(
     reason: str,
     offer: str,
     signature: str,
+    page_change: PageChange | None = None,
 ) -> str:
-    """One-line question derived from the finding, else a latch-clear question."""
+    """One plain sentence for the decision line (no latch wording)."""
     command = ""
     drift = ""
     for finding in collect_findings(alert):
@@ -177,11 +434,20 @@ def concrete_decision(
         return drift
     if not _is_generic(offer):
         return _one_line(redact(offer), 240)
+    if page_change and page_change.added_findings:
+        first = page_change.added_findings[0]
+        target = first.unit or first.job_id or first.automation or first.scope
+        if target:
+            return (
+                f"Review the new critical issue on `{redact(target)}` "
+                "and approve a bounded manual repair if needed."
+            )
+        return "Review the new critical issue and approve a bounded manual repair if needed."
     if reason == "unresolvable_latched":
-        shown = _one_line(redact(signature), 160)
-        if shown:
-            return f"OK to clear the latch for `{shown}`?"
-        return "OK to clear the latch for this signature?"
+        return (
+            "Automation repair is paused for this class; "
+            "approve a bounded manual repair or extend the allowlist."
+        )
     return "Approve a bounded manual repair or extend the allowlist."
 
 
@@ -193,10 +459,18 @@ def render_needs_decision_page(
     signature: str = "",
     latch_tried_at: Any = None,
     latch_until: Any = None,
+    page_change: PageChange | None = None,
 ) -> tuple[str, str]:
-    """Return ``(markdown, decision)``. Times are Asia/Taipei with a TPE label."""
+    """Return ``(markdown, decision)``."""
+    _ = latch_tried_at, latch_until  # latch metadata kept for API compatibility
     source = redact(str(alert.get("source") or "unknown"))
-    decision = concrete_decision(alert, reason=reason, offer=offer, signature=signature)
+    decision = concrete_decision(
+        alert,
+        reason=reason,
+        offer=offer,
+        signature=signature,
+        page_change=page_change,
+    )
     lines = [
         (
             "**Status:** Failure autofix needs a human decision "
@@ -204,7 +478,13 @@ def render_needs_decision_page(
         ),
         f"**Source:** `{source}`",
     ]
-    findings = collect_findings(alert)
+    if page_change and (page_change.added_keys or page_change.removed_keys):
+        lines.append("**Change since last notice:**")
+        if page_change.added_keys:
+            lines.append(f"- Added {len(page_change.added_keys)} critical item(s).")
+        if page_change.removed_keys:
+            lines.append(f"- Cleared {len(page_change.removed_keys)} critical item(s).")
+    findings = _findings_for_display(alert, page_change)
     if findings:
         lines.append("**Findings:**")
         lines.extend(_format_finding(item) for item in findings[:FINDING_CAP])
@@ -213,10 +493,27 @@ def render_needs_decision_page(
             lines.append(f"- +{extra} more")
     else:
         lines.extend(_summary_lines(alert))
+    warn_n = page_change.warning_count if page_change else warning_count(alert)
+    if warn_n:
+        lines.append(
+            f"**Warnings:** {warn_n} non-critical item(s) tracked (not shown)."
+        )
     lines.append(f"**Decision:** {decision}")
-    if reason == "unresolvable_latched":
-        lines.append(f"**Latch:** {_latch_line(latch_tried_at, latch_until)}")
     return "\n".join(lines), decision
+
+
+def _findings_for_display(
+    alert: dict[str, Any],
+    page_change: PageChange | None,
+) -> list[Finding]:
+    if page_change is None:
+        return collect_findings(alert)
+    critical = _critical_findings(alert)
+    if not critical:
+        return collect_findings(alert)
+    if page_change.added_findings and not page_change.removed_keys:
+        return list(page_change.added_findings)
+    return critical
 
 
 def _state_path() -> Path:
@@ -323,7 +620,10 @@ def _normalize_dict(raw: dict[str, Any]) -> Finding | None:
         or raw.get("failed_since")
         or ""
     ).strip()
-    if not any((kind, unit, job_id, error, action)):
+    severity = str(raw.get("severity") or "").strip().lower()
+    scope = str(raw.get("scope") or "").strip()
+    automation = str(raw.get("automation") or "").strip()
+    if not any((kind, unit, job_id, error, action, severity, scope, automation)):
         return None
     return Finding(
         kind=kind or "finding",
@@ -333,6 +633,9 @@ def _normalize_dict(raw: dict[str, Any]) -> Finding | None:
         action=action,
         since=since,
         hit_count=_hit_count(raw),
+        severity=severity,
+        scope=scope,
+        automation=automation,
     )
 
 
