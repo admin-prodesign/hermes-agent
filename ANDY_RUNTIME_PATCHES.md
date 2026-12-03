@@ -8,12 +8,12 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v0.23.5` (NousResearch/hermes-agent), annotated `bdd68e2233fe0c62552221558be6aab7b72f1e71`, peeled `a428f5344f777ccafe389c79d5b09384abef1437` |
-| Before (previous main) | `34513ee95f4050032b903f093c5bb0250373735b` (2026-11-28; #109 v0.23.4 overlay merge `006353b54f` plus #110 neo webhook secrets, #111 typed safe-ops, #112 AppSheet session bus). |
-| After (rebase merge) | `4593136db8` — first parent the peeled tag, second parent the before SHA. |
-| Previous overlay | `v0.23.4` peeled `8fc0374447313e276f6b9a2764bfc750190c966a` (PR #109, merge `006353b54f`). |
-| Method | checkout the peeled tag, branch `overlay/v0.23.5`, then `git merge --no-ff origin/main`. A linear `rebase --onto` would replay fork-only history or drop the overlay. Do not squash: the tag must stay an ancestor. |
-| Recorded before state | HEAD `34513ee95f`; dirty list empty on this run. |
+| Destination tag | official `v0.23.6` (NousResearch/hermes-agent), annotated `da946250c0b2007b2a0b04efe51815849fa63ed3`, peeled `a6d60eda2aa6d0bf59189a79647ca8e35600a141` |
+| Before (previous main) | `fb603bfa16` (2026-12-03; #113 v0.23.5 overlay merge `9707ed7a03` plus #114–#119 pdapp gates and HR grant/AppSheet routing). |
+| After (rebase merge) | `50edc2f0db` — first parent the peeled tag, second parent the before SHA. |
+| Previous overlay | `v0.23.5` peeled `a428f5344f777ccafe389c79d5b09384abef1437` (PR #113, merge `4593136db8`). |
+| Method | checkout the peeled tag, branch `overlay/v0.23.6`, then `git merge --no-ff origin/main`. A linear `rebase --onto` would replay fork-only history or drop the overlay. Do not squash: the tag must stay an ancestor. |
+| Recorded before state | HEAD `fb603bfa16`; dirty list empty on this run. |
 
 ## Classification rule
 
@@ -45,6 +45,33 @@ as not equivalent (`+`):
 - `7960ce23bb` fix(nemo) hold failure-autofix pages for Neo webhook
 - `22f8c5db81` fix(deploy) build desktop webapp into every nemo release
 - `fd53e24157` feat(pdone) Andy Mattermost post auth for Google group member ops
+
+## KEEP scorecard (v0.23.6 rebase)
+
+Conflicted, kept (8 content conflicts). None were skipped.
+
+| Surface | Result |
+|---|---|
+| `Dockerfile` | v0.23.6 adds `matrix-e2ee` to the release closure. Main carries `--extra nemo`. Kept both. |
+| `agent/auxiliary_unavailable.py` | v0.23.6 refines `_nous_credential_present(exc, state)`. Main carries house `explicit_route_rescue`. Kept both. |
+| `agent/secret_sources/bitwarden.py` | v0.23.6 HTTP-status classification and `_fetch_with_rate_limit_retry`. Kept upstream; dropped main's superseded `_run_bws_list_retrying`. |
+| `cron/scheduler.py` | v0.23.6 moves `enabled_mcp_server_names` to `tools.toolsets`; main still needs `toolsets_request_no_tools` from `hermes_cli.tools_config`. Both imports kept. |
+| `gateway/run_turn.py` | v0.23.6 Feishu thread metadata for progress. Main keeps Mattermost `_mm_reply_to` cron/thread delivery (#107). Combined. |
+| `hermes_cli/tools_config.py` | v0.23.6 trimmed platform toolset helpers. Main's `_recover_platform_native_toolsets`, `toolsets_request_no_tools`, and MCP merge helpers restored. |
+| `scripts/install_root_lint_baseline.json` | House nemo / pd_one install-root baseline from main. |
+| `uv.lock` | Regenerated with `uv lock` after merging upstream `pyproject.toml` with house `[nemo]` pins. |
+
+Post-merge fix: duplicate `ErrorKind.RATE_LIMITED` member in `agent/secret_sources/base.py` from an auto-merge hunk (removed the stray second definition).
+
+Auto-merged (replayed clean, not hand-edited): the full house tree from the v0.23.5 overlay plus #114–#119, including PD One ops, pdapp approval gates, and runtime-drift release-root fix.
+
+House commits on main since the v0.23.5 overlay merge (`9707ed7a03..fb603bfa16`, non-merge):
+
+- `a88f9e94a0` fix(pdapp): require goal, boundaries, and read-vs-write before notifying Andy (#114)
+- `f05b651a25` fix(pdapp): treat a plain Andy reply in the bound thread as the decision (#116)
+- `e8ddcebed1` fix(pdapp): skip a ticket when the sender may already do reversible work (#115)
+- `a9b15c2682` Fix runtime drift release-root lookup through symlinked interpreters (#118)
+- `d82e376eba` Write AppSheet notification groups on HR_Employees, not Settings formulas (#119)
 
 ## KEEP scorecard (v0.23.5 rebase)
 
@@ -88,22 +115,19 @@ None. Nothing in those classes was replayed, because there is nothing in those c
 
 ## Schema / `_config_version`
 
-`_config_version` on this tree is **54** (`hermes_cli/config_defaults.py`). Session DB `SCHEMA_VERSION` stays **33**, in `persistence/sqlite/_schema_ddl.py`.
-
-A host whose config stamp is 53 runs `_migrate_to_54` on next startup (`hermes_cli/config_migrations.py`). That migration sets the `prompt_caching.cache_ttl` default to `auto` (1h human-paced, 5m machine-paced). A template-seeded `"5m"` (comment-byte proof on a local file) is deleted. Any other `"5m"` is treated as a user pin and kept, with a notice. Non-file backends keep `"5m"`.
+`_config_version` on this tree is **56** (`hermes_cli/config_defaults.py`). Session DB `SCHEMA_VERSION` stays **33**, in `persistence/sqlite/_schema_ddl.py`.
 
 This rebase does not edit host or profile configs, does not set `prompt_caching.cache_ttl`, and does not replace `jobs.json`. Neo sets `cache_ttl` to the documented default `auto` on PD Neo and pdone host configs after deploy.
 
-Earlier tag steps a host still below 53 would also run: 51 removes `cron.bot_chat_delivery_timeout_seconds`; 52 adds `browser.backend` and extension control; 53 changes a still-default `clarify_timeout` from 3600 to 90.
+Hosts still below 56 pick up upstream migrations from the v0.23.6 tag on first startup (`hermes_cli/config_migrations.py`).
 
 ## Lockfiles
 
-`needs_manual`: no for this step relative to `34513ee95f` (current main).
+`needs_manual`: no for house pins; `uv lock` was run once to fold v0.23.6 upstream dependency moves into the house closure.
 
-- `pyproject.toml` vs main: **unchanged** (house `[nemo]` / `[test]` office pins already on main).
-- `uv.lock` vs main: **unchanged**.
-- `pm/lock.json` vs main: **unchanged**.
-- Nous `v0.23.4` → `v0.23.5` tag step: no `pyproject.toml`, `uv.lock`, or `pm/lock.json` diff on the upstream tag; overlay inherits main's lock closure.
+- `pyproject.toml` vs main at `fb603bfa16`: **changed** — upstream `[matrix]` / `[matrix-e2ee]` split, core `aiohttp`/`qrcode` on 3.14+, `pywinpty>=3.1.2`, and other v0.23.6 pins merged with house `[nemo]` / `[test]`.
+- `uv.lock` vs main at `fb603bfa16`: **changed** (regenerated).
+- `pm/lock.json` vs main at `fb603bfa16`: **changed** (upstream chromium pins from v0.23.6 tag auto-merged).
 
 ## CI adaptations on top of the merge
 
@@ -114,5 +138,5 @@ v0.23.4 merge (on top of #106's adaptations): `scripts/check` failed on ruff unt
 ## Rollback
 
 ```
-git reset --hard 34513ee95f
+git reset --hard fb603bfa16
 ```
