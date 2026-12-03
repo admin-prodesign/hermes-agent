@@ -13,8 +13,11 @@ guesses and dynamic ``__import__`` with non-literal names are skipped.
 
 Overlay audit (``--overlay-audit``): house-only ``.py`` files under directories
 upstream moved, shimmed, or deleted between official v0.23.5 (``a428f5344f``) and
-v0.23.6 (``a6d60eda2a``), and first-party imports in production code whose target
-module no longer exists after compat remapping.
+v0.23.6 (``a6d60eda2a``), first-party imports in production code whose target
+module no longer exists after compat remapping, and top-level ``tools/*.py``
+scripts that import the PyPI ``mcp`` SDK without ``sys.path`` hardening (the
+in-tree ``tools/mcp/`` package shadows the SDK when Python launches a script by
+path).
 
 Usage:
     python scripts/ci/scan_unresolved_imports.py [--include-tests] [--overlay-audit] [repo_root]
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 import subprocess
 import sys
 import tomllib
@@ -280,6 +284,40 @@ def _moved_prefixes(root: Path) -> set[str]:
     return {p for p in prefixes if p and not p.startswith(".")}
 
 
+_MCP_SDK_IMPORT = re.compile(r"^\s*(?:from\s+mcp(?:\.\w+)*\s+import|import\s+mcp(?:\.\w+)*\b)")
+_MCP_PATH_HARDEN = re.compile(
+    r"_strip_script_directory_from_sys_path|_ensure_release_root|del sys\.path\[0\]",
+)
+
+
+def _imports_mcp_sdk(path: Path) -> bool:
+    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        if "tools.mcp" in line:
+            continue
+        if _MCP_SDK_IMPORT.match(line):
+            return True
+    return False
+
+
+def mcp_sdk_shadow_guards(root: Path) -> list[str]:
+    """``tools/*.py`` entry scripts that import the SDK must not leave ``tools/`` on ``sys.path``."""
+    tools = root / "tools"
+    shadow = tools / "mcp"
+    if not shadow.is_dir():
+        return []
+    errors: list[str] = []
+    for path in sorted(tools.glob("*.py")):
+        if not _imports_mcp_sdk(path):
+            continue
+        if not _MCP_PATH_HARDEN.search(path.read_text(encoding="utf-8-sig", errors="replace")):
+            rel = path.relative_to(root).as_posix()
+            errors.append(
+                f"{rel}: imports the mcp SDK but lacks sys.path hardening; "
+                "tools/mcp/ shadows the SDK when launched by path",
+            )
+    return errors
+
+
 def overlay_audit(ctx: ScanContext) -> tuple[list[str], list[str]]:
     """House-only files in moved dirs; unresolved imports after remap in production code."""
     root = ctx.root
@@ -386,7 +424,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(line)
         else:
             print("  (none)")
-        unresolved = sorted(set(unresolved) | set(bad_imports))
+        shadow_errors = mcp_sdk_shadow_guards(root)
+        print("tools/*.py MCP launch scripts without mcp SDK shadow guards:")
+        if shadow_errors:
+            for line in shadow_errors:
+                print(f"  {line}")
+        else:
+            print("  (none)")
+        unresolved = sorted(set(unresolved) | set(bad_imports) | set(shadow_errors))
     if unresolved:
         print(f"\nFAIL: {len(unresolved)} unresolved first-party import(s)")
         return 1
