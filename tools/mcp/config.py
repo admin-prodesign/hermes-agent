@@ -206,7 +206,7 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
     env = {
         key: value for key, value in os.environ.items()
         if key in _SAFE_ENV_KEYS or key.upper() in _SAFE_ENV_KEYS_CASE_INSENSITIVE or key.startswith("XDG_")}
-    from tools.environments.dbus_session_env import mcp_safe_dbus_session_bus_address
+    from terminal_backends.dbus_session_env import mcp_safe_dbus_session_bus_address
 
     dbus_address = mcp_safe_dbus_session_bus_address()
     if dbus_address is not None:
