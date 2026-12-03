@@ -9,8 +9,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scripts.failure_autofix_page import (
+    append_admission_decision,
     concrete_decision,
+    critical_fingerprint,
+    critical_finding_keys,
+    evaluate_page_emit,
     latch_times_from_state,
+    record_notified_critical_fingerprint,
     render_needs_decision_page,
 )
 
@@ -62,8 +67,7 @@ def test_findings_replace_the_generic_summary_and_name_the_reset():
     assert "Main process exited, status=1/FAILURE" in page
     assert "since 2026-11-17 02:14 TPE, 4 hits" in page
     assert "OK to `systemctl --user reset-failed hermes-deploy.service`?" in page
-    assert "Already tried once at 2026-11-16 18:04 TPE" in page
-    assert "not retrying automatically until 2026-11-17 18:04 TPE" in page
+    assert "**Latch:**" not in page
     assert "found cron/systemd issues" not in page
     assert "Do not re-burn LLM" not in page
     assert "Why automation stopped" not in page
@@ -105,10 +109,7 @@ def test_prose_detail_line_becomes_a_finding_when_findings_is_absent():
     assert "`hermes-deploy.service`" in page
     assert "status=1/FAILURE" in page
     assert decision == "OK to `systemctl --user reset-failed hermes-deploy.service`?"
-    assert (
-        "Already tried once; not retrying automatically until the latch expires."
-        in page
-    )
+    assert "**Latch:**" not in page
 
 
 MONITOR_DETAIL = """\
@@ -159,7 +160,7 @@ def test_markdown_report_detail_uses_the_needs_review_line():
     assert "low severity noise" not in page
 
 
-def test_latched_page_without_findings_asks_to_clear_the_latch():
+def test_latched_page_without_findings_uses_plain_repair_decision():
     alert = {"source": "automation-self-heal-monitor", "summary": "latched class"}
     page, decision = render_needs_decision_page(
         alert,
@@ -169,10 +170,10 @@ def test_latched_page_without_findings_asks_to_clear_the_latch():
         latch_tried_at=TRIED.timestamp(),
         latch_until=UNTIL.timestamp(),
     )
-    assert decision == f"OK to clear the latch for `{SIGNATURE}`?"
+    assert "clear the latch" not in decision.lower()
+    assert "latch" not in decision.lower()
     assert decision in page
-    assert "2026-11-16 18:04 TPE" in page
-    assert "00:00" not in page
+    assert "**Latch:**" not in page
 
 
 def test_extra_findings_are_counted_after_five():
@@ -340,7 +341,8 @@ def test_first_pass_latched_page_includes_the_finding(tmp_path: Path, monkeypatc
     monkeypatch.setitem(sys.modules, "failure_autofix_admission_gate", gate)
     monkeypatch.setitem(sys.modules, "failure_autofix_allowlist", allow)
     monkeypatch.setitem(sys.modules, "failure_autofix_thin_llm", thin)
-    sys.modules.pop("scripts.failure_autofix_first_pass", None)
+    for mod in ("scripts.failure_autofix_first_pass", "scripts.failure_autofix_page"):
+        sys.modules.pop(mod, None)
 
     state = tmp_path / "state.json"
     state.write_text(
@@ -379,5 +381,142 @@ def test_first_pass_latched_page_includes_the_finding(tmp_path: Path, monkeypatc
     assert result["offer"] == (
         "OK to `systemctl --user reset-failed hermes-deploy.service`?"
     )
-    assert "2026-11-16 18:04 TPE" in page
     assert "Do not re-burn LLM" not in page
+
+
+PACKETIZER_SIGNATURE = (
+    "pd one automation supervisor packetizer|automation.condition_finding|"
+    "unsafe|pd-one-supervisor-audit:|pd one deterministic supervisor audit "
+    "found new actionable evidence"
+)
+CRITICAL_CRON = {
+    "severity": "critical",
+    "scope": "pdone",
+    "automation": "7a1111111111",
+    "message": "cron job failed at 2026-12-01T10:00:00+00:00",
+}
+CRITICAL_CRON_B = {
+    "severity": "critical",
+    "scope": "pdone",
+    "automation": "7b2222222222",
+    "message": "second cron failed",
+}
+WARNING_MARKER = {
+    "severity": "warning",
+    "scope": "pdone",
+    "automation": "wrapper-x",
+    "message": "missing guarded-triage marker in script-y",
+}
+
+
+def _supervisor_alert(findings: list[dict]) -> dict:
+    return {
+        "source": "PD One Automation Supervisor Packetizer",
+        "event_type": "pd-one.incident",
+        "summary": "pd one deterministic supervisor audit found new actionable evidence",
+        "findings": findings,
+    }
+
+
+def test_unchanged_critical_fingerprint_suppresses_page(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state.json"
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_DECISIONS", str(decisions))
+    alert = _supervisor_alert([CRITICAL_CRON, CRITICAL_CRON_B, WARNING_MARKER])
+    fp = critical_fingerprint(alert)
+    record_notified_critical_fingerprint(
+        PACKETIZER_SIGNATURE,
+        fp,
+        critical_keys=critical_finding_keys(alert),
+        state_path=state,
+    )
+    verdict = evaluate_page_emit(alert, PACKETIZER_SIGNATURE, state_path=state)
+    assert not verdict.emit
+    assert verdict.reason == "suppressed_unchanged"
+    _, decision = render_needs_decision_page(
+        alert,
+        reason="unresolvable_latched",
+        offer="",
+        signature=PACKETIZER_SIGNATURE,
+    )
+    assert "clear the latch" not in decision.lower()
+
+
+def test_new_critical_lists_only_new_item(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state.json"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    base = _supervisor_alert([CRITICAL_CRON, WARNING_MARKER])
+    fp = critical_fingerprint(base)
+    record_notified_critical_fingerprint(
+        PACKETIZER_SIGNATURE,
+        fp,
+        critical_keys=critical_finding_keys(base),
+        state_path=state,
+    )
+    updated = _supervisor_alert([CRITICAL_CRON, CRITICAL_CRON_B, WARNING_MARKER])
+    verdict = evaluate_page_emit(updated, PACKETIZER_SIGNATURE, state_path=state)
+    assert verdict.emit
+    page, decision = render_needs_decision_page(
+        updated,
+        reason="unresolvable_latched",
+        offer="",
+        signature=PACKETIZER_SIGNATURE,
+        page_change=verdict.change,
+    )
+    assert "7b2222222222" in page
+    assert "7a1111111111" not in page
+    assert "Added 1 critical" in page
+    assert "clear the latch" not in decision.lower()
+
+
+def test_removed_critical_is_noted_in_change_section(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state.json"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    both = _supervisor_alert([CRITICAL_CRON, CRITICAL_CRON_B])
+    record_notified_critical_fingerprint(
+        PACKETIZER_SIGNATURE,
+        critical_fingerprint(both),
+        critical_keys=critical_finding_keys(both),
+        state_path=state,
+    )
+    one_left = _supervisor_alert([CRITICAL_CRON])
+    verdict = evaluate_page_emit(one_left, PACKETIZER_SIGNATURE, state_path=state)
+    assert verdict.emit
+    page, _decision = render_needs_decision_page(
+        one_left,
+        reason="unresolvable_latched",
+        offer="",
+        signature=PACKETIZER_SIGNATURE,
+        page_change=verdict.change,
+    )
+    assert "Cleared 1 critical" in page
+
+
+def test_warning_only_change_does_not_emit_page(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state.json"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    critical_only = _supervisor_alert([CRITICAL_CRON])
+    record_notified_critical_fingerprint(
+        PACKETIZER_SIGNATURE,
+        critical_fingerprint(critical_only),
+        critical_keys=critical_finding_keys(critical_only),
+        state_path=state,
+    )
+    extra_warning = _supervisor_alert([CRITICAL_CRON, WARNING_MARKER, WARNING_MARKER | {"automation": "wrapper-z"}])
+    verdict = evaluate_page_emit(extra_warning, PACKETIZER_SIGNATURE, state_path=state)
+    assert not verdict.emit
+    assert verdict.reason == "suppressed_unchanged"
+
+
+def test_suppressed_unchanged_writes_decisions_jsonl(tmp_path: Path, monkeypatch):
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_DECISIONS", str(decisions))
+    append_admission_decision(
+        {"ts": 1, "signature": PACKETIZER_SIGNATURE, "decision": "suppressed_unchanged"},
+        decisions_path=decisions,
+    )
+    row = json.loads(decisions.read_text(encoding="utf-8").strip())
+    assert row["decision"] == "suppressed_unchanged"
+
+

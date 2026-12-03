@@ -31,12 +31,20 @@ from failure_autofix_thin_llm import run_thin_llm
 
 try:
     from scripts.failure_autofix_page import (
+        append_admission_decision,
+        evaluate_page_emit,
+        critical_finding_keys,
         latch_times_from_state,
+        record_notified_critical_fingerprint,
         render_needs_decision_page,
     )
 except ImportError:  # script next to the page module (~/.hermes/scripts copy)
     from failure_autofix_page import (
+        append_admission_decision,
+        evaluate_page_emit,
+        critical_finding_keys,
         latch_times_from_state,
+        record_notified_critical_fingerprint,
         render_needs_decision_page,
     )
 try:
@@ -71,6 +79,7 @@ def _page_for(
     reason: str,
     offer: str,
     signature: str,
+    page_change=None,
 ) -> tuple[str, str]:
     """Build the needs-decision page and the one-line decision it asks."""
     tried, until = (None, None)
@@ -83,7 +92,57 @@ def _page_for(
         signature=signature,
         latch_tried_at=tried,
         latch_until=until,
+        page_change=page_change,
     )
+
+
+def _emit_latched_page(
+    alert: dict[str, Any],
+    *,
+    reason: str,
+    signature: str,
+    now: float,
+) -> dict[str, Any]:
+    verdict = evaluate_page_emit(alert, signature)
+    out: dict[str, Any] = {
+        "notify": False,
+        "offer": "",
+        "notification_markdown": "",
+        "page": {},
+        "page_emit": verdict.reason,
+        "fingerprint": verdict.fingerprint,
+    }
+    if not verdict.emit:
+        append_admission_decision(
+            {
+                "ts": int(now),
+                "signature": signature,
+                "decision": verdict.reason,
+                "fingerprint": verdict.fingerprint,
+                "source": alert.get("source"),
+            }
+        )
+        return out
+    md, decision = _page_for(
+        alert,
+        reason=reason,
+        offer="",
+        signature=signature,
+        page_change=verdict.change,
+    )
+    out["offer"] = decision
+    out["notification_markdown"] = md
+    if should_page_recurrence(alert, now=now):
+        out["notify"] = True
+        out["page"] = _maybe_page(alert, md)
+        keys = critical_finding_keys(alert)
+        record_notified_critical_fingerprint(
+            signature,
+            verdict.fingerprint,
+            critical_keys=keys,
+            now=now,
+        )
+    return out
 
 
 def router_send_argv(
@@ -270,17 +329,26 @@ def run_first_pass(
         result["admission"] = pre.as_dict()
         result["outcome"] = "unresolvable"
         result["reason"] = "unresolvable_latched"
-        md, decision = _page_for(
+        latched = _emit_latched_page(
             alert,
             reason=result["reason"],
-            offer="",
             signature=pre.signature,
+            now=now,
         )
-        result["offer"] = decision
-        if should_page_recurrence(alert, now=now):
-            result["notify"] = True
-            result["page"] = _maybe_page(alert, md)
-            result["notification_markdown"] = md
+        result["offer"] = latched["offer"]
+        result["notify"] = latched["notify"]
+        result["page"] = latched["page"]
+        if latched.get("notification_markdown"):
+            result["notification_markdown"] = latched["notification_markdown"]
+        if not latched.get("notify") and latched.get("page_emit") in {
+            "suppressed_unchanged",
+            "suppressed_warning_only",
+        }:
+            result["page_suppressed"] = {
+                "reason": latched["page_emit"],
+                "fingerprint": latched.get("fingerprint", ""),
+            }
+            result["reason"] = latched["page_emit"]
         _append_receipt({"ts": int(now), "source": alert.get("source"), **result})
         return result
 
@@ -289,17 +357,27 @@ def run_first_pass(
     if not admission.invoke_agent:
         result["reason"] = admission.reason
         result["outcome"] = "no_action"
-        if admission.reason == "unresolvable_latched" and should_page_recurrence(alert, now=now):
-            result["notify"] = True
-            md, decision = _page_for(
+        if admission.reason == "unresolvable_latched":
+            latched = _emit_latched_page(
                 alert,
                 reason=admission.reason,
-                offer="",
                 signature=admission.signature,
+                now=now,
             )
-            result["offer"] = decision
-            result["page"] = _maybe_page(alert, md)
-            result["notification_markdown"] = md
+            result["offer"] = latched["offer"]
+            result["notify"] = latched["notify"]
+            result["page"] = latched["page"]
+            if latched.get("notification_markdown"):
+                result["notification_markdown"] = latched["notification_markdown"]
+            if not latched.get("notify") and latched.get("page_emit") in {
+                "suppressed_unchanged",
+                "suppressed_warning_only",
+            }:
+                result["page_suppressed"] = {
+                    "reason": latched["page_emit"],
+                    "fingerprint": latched.get("fingerprint", ""),
+                }
+                result["reason"] = latched["page_emit"]
         _append_receipt({"ts": int(now), "source": alert.get("source"), **result})
         return result
 
