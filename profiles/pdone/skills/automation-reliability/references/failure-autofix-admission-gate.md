@@ -9,8 +9,8 @@ The LLM is not the first responder. A repeating unresolvable class must not open
 ## Shared gate
 
 - Module: `/home/prodesign/.hermes/scripts/failure_autofix_admission_gate.py`
-- State: `~/.hermes/state/failure-autofix-admission/state.json`
-- Receipts: `~/.hermes/state/failure-autofix-admission/decisions.jsonl`
+- State: `~/.hermes/state/failure-autofix-admission/state.json` (`condition_notify` holds last notified facts fingerprint per normalized `condition_key`)
+- Receipts: `~/.hermes/state/failure-autofix-admission/decisions.jsonl` (`suppressed_unchanged`, `still_present_24h`, `condition_returned`)
 - Tests: `/home/prodesign/.hermes/scripts/tests/test_failure_autofix_admission_gate.py`
 
 Callers:

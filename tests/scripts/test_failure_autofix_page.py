@@ -9,12 +9,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scripts.failure_autofix_page import (
+    NOTIFY_REMIND_SECONDS,
     append_admission_decision,
     concrete_decision,
     critical_fingerprint,
     critical_finding_keys,
     evaluate_page_emit,
     latch_times_from_state,
+    normalize_condition_key,
     record_notified_critical_fingerprint,
     render_needs_decision_page,
 )
@@ -389,6 +391,7 @@ PACKETIZER_SIGNATURE = (
     "unsafe|pd-one-supervisor-audit:|pd one deterministic supervisor audit "
     "found new actionable evidence"
 )
+PACKETIZER_CONDITION_KEY = "pd-one-supervisor-audit:packetizer"
 CRITICAL_CRON = {
     "severity": "critical",
     "scope": "pdone",
@@ -413,6 +416,7 @@ def _supervisor_alert(findings: list[dict]) -> dict:
     return {
         "source": "PD One Automation Supervisor Packetizer",
         "event_type": "pd-one.incident",
+        "condition_key": PACKETIZER_CONDITION_KEY,
         "summary": "pd one deterministic supervisor audit found new actionable evidence",
         "findings": findings,
     }
@@ -426,7 +430,7 @@ def test_unchanged_critical_fingerprint_suppresses_page(tmp_path: Path, monkeypa
     alert = _supervisor_alert([CRITICAL_CRON, CRITICAL_CRON_B, WARNING_MARKER])
     fp = critical_fingerprint(alert)
     record_notified_critical_fingerprint(
-        PACKETIZER_SIGNATURE,
+        PACKETIZER_CONDITION_KEY,
         fp,
         critical_keys=critical_finding_keys(alert),
         state_path=state,
@@ -449,7 +453,7 @@ def test_new_critical_lists_only_new_item(tmp_path: Path, monkeypatch):
     base = _supervisor_alert([CRITICAL_CRON, WARNING_MARKER])
     fp = critical_fingerprint(base)
     record_notified_critical_fingerprint(
-        PACKETIZER_SIGNATURE,
+        PACKETIZER_CONDITION_KEY,
         fp,
         critical_keys=critical_finding_keys(base),
         state_path=state,
@@ -475,7 +479,7 @@ def test_removed_critical_is_noted_in_change_section(tmp_path: Path, monkeypatch
     monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
     both = _supervisor_alert([CRITICAL_CRON, CRITICAL_CRON_B])
     record_notified_critical_fingerprint(
-        PACKETIZER_SIGNATURE,
+        PACKETIZER_CONDITION_KEY,
         critical_fingerprint(both),
         critical_keys=critical_finding_keys(both),
         state_path=state,
@@ -498,7 +502,7 @@ def test_warning_only_change_does_not_emit_page(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
     critical_only = _supervisor_alert([CRITICAL_CRON])
     record_notified_critical_fingerprint(
-        PACKETIZER_SIGNATURE,
+        PACKETIZER_CONDITION_KEY,
         critical_fingerprint(critical_only),
         critical_keys=critical_finding_keys(critical_only),
         state_path=state,
@@ -518,5 +522,164 @@ def test_suppressed_unchanged_writes_decisions_jsonl(tmp_path: Path, monkeypatch
     )
     row = json.loads(decisions.read_text(encoding="utf-8").strip())
     assert row["decision"] == "suppressed_unchanged"
+
+
+def test_first_occurrence_notifies(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state.json"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    alert = _supervisor_alert([CRITICAL_CRON])
+    verdict = evaluate_page_emit(
+        alert, PACKETIZER_SIGNATURE, state_path=state, now=1_000_000.0
+    )
+    assert verdict.emit
+    assert verdict.reason == "critical_changed"
+
+
+def test_identical_repeat_suppressed_even_when_signature_differs(
+    tmp_path: Path, monkeypatch
+):
+    state = tmp_path / "state.json"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    alert = _supervisor_alert([CRITICAL_CRON])
+    fp = critical_fingerprint(alert)
+    record_notified_critical_fingerprint(
+        PACKETIZER_CONDITION_KEY,
+        fp,
+        critical_keys=critical_finding_keys(alert),
+        state_path=state,
+        now=1_000_000.0,
+    )
+    other_signature = PACKETIZER_SIGNATURE + "|tick-2"
+    verdict = evaluate_page_emit(
+        alert, other_signature, state_path=state, now=1_000_100.0
+    )
+    assert not verdict.emit
+    assert verdict.reason == "suppressed_unchanged"
+
+
+def test_still_present_24h_re_remind(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state.json"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    alert = _supervisor_alert([CRITICAL_CRON])
+    fp = critical_fingerprint(alert)
+    base = 1_700_000_000.0
+    record_notified_critical_fingerprint(
+        PACKETIZER_CONDITION_KEY,
+        fp,
+        critical_keys=critical_finding_keys(alert),
+        state_path=state,
+        now=base,
+    )
+    verdict = evaluate_page_emit(
+        alert,
+        PACKETIZER_SIGNATURE,
+        state_path=state,
+        now=base + NOTIFY_REMIND_SECONDS,
+    )
+    assert verdict.emit
+    assert verdict.reason == "still_present_24h"
+
+
+def test_condition_returned_after_cleared(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state.json"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    alert = _supervisor_alert([CRITICAL_CRON])
+    fp = critical_fingerprint(alert)
+    record_notified_critical_fingerprint(
+        PACKETIZER_CONDITION_KEY,
+        fp,
+        critical_keys=critical_finding_keys(alert),
+        state_path=state,
+    )
+    verdict_warn = evaluate_page_emit(
+        _supervisor_alert([]), PACKETIZER_SIGNATURE, state_path=state
+    )
+    assert not verdict_warn.emit
+    verdict_back = evaluate_page_emit(alert, PACKETIZER_SIGNATURE, state_path=state)
+    assert verdict_back.emit
+    assert verdict_back.reason == "condition_returned"
+
+
+def test_corrupt_notify_state_fails_open(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state.json"
+    state.write_text("{not json", encoding="utf-8")
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    alert = _supervisor_alert([CRITICAL_CRON])
+    verdict = evaluate_page_emit(alert, PACKETIZER_SIGNATURE, state_path=state)
+    assert verdict.emit
+    assert verdict.reason == "critical_changed"
+
+
+def test_normalize_condition_key_strips_hex_ids():
+    alert = {
+        "condition_key": "pd-one-supervisor-audit:deadbeef01234567",
+        "source": "x",
+    }
+    assert normalize_condition_key(alert) == "pd-one-supervisor-audit:<id>"
+
+
+def test_first_pass_notify_suppressed_does_not_change_admission(
+    tmp_path: Path, monkeypatch
+):
+    gate = types.ModuleType("failure_autofix_admission_gate")
+    allow = types.ModuleType("failure_autofix_allowlist")
+    thin = types.ModuleType("failure_autofix_thin_llm")
+
+    class _Decision:
+        reason = "unresolvable_latched"
+        signature = PACKETIZER_SIGNATURE
+        invoke_agent = False
+
+        def as_dict(self):
+            return {
+                "reason": self.reason,
+                "signature": self.signature,
+                "invoke_agent": False,
+            }
+
+    gate.cheap_reject = lambda alert, now=None: _Decision()
+    gate.decide = lambda alert, now=None, force=False: _Decision()
+    gate.record_verdict = lambda *args, **kwargs: None
+    gate.should_page_recurrence = lambda alert, now=None: True
+    allow.try_allowlist_repair = lambda alert, force=False: {
+        "status": "no_match",
+        "ok": False,
+        "offer": "",
+    }
+    thin.run_thin_llm = lambda alert, allowlist_result=None: {}
+    monkeypatch.setitem(sys.modules, "failure_autofix_admission_gate", gate)
+    monkeypatch.setitem(sys.modules, "failure_autofix_allowlist", allow)
+    monkeypatch.setitem(sys.modules, "failure_autofix_thin_llm", thin)
+    for mod in ("scripts.failure_autofix_first_pass", "scripts.failure_autofix_page"):
+        sys.modules.pop(mod, None)
+
+    state = tmp_path / "state.json"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    alert = {
+        "source": "automation-self-heal-monitor",
+        "event_type": "pd-one.incident",
+        "condition_key": "automation-self-heal-monitor|cron-systemd",
+        "severity": "error",
+        "findings": [DEPLOY],
+    }
+    from scripts import failure_autofix_first_pass as first_pass
+
+    first_pass.RECEIPT_PATH = tmp_path / "first_pass.jsonl"
+    first_pass.NOTIFICATION_ROUTER = tmp_path / "missing-router.py"
+    first_pass.NOTIFICATION_ROUTER_PYTHON = str(tmp_path / "missing-python")
+    first = first_pass.run_first_pass(
+        dict(alert),
+        now=1_000_000.0,
+        allowlist_fn=allow.try_allowlist_repair,
+    )
+    assert first["notify"] is True
+    repeat = first_pass.run_first_pass(
+        dict(alert),
+        now=1_000_100.0,
+        allowlist_fn=allow.try_allowlist_repair,
+    )
+    assert repeat["notify"] is False
+    assert repeat["reason"] == "suppressed_unchanged"
+    assert repeat["admission"] == first["admission"]
 
 

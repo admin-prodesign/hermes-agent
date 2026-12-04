@@ -35,6 +35,7 @@ try:
         evaluate_page_emit,
         critical_finding_keys,
         latch_times_from_state,
+        normalize_condition_key,
         record_notified_critical_fingerprint,
         render_needs_decision_page,
     )
@@ -44,6 +45,7 @@ except ImportError:  # script next to the page module (~/.hermes/scripts copy)
         evaluate_page_emit,
         critical_finding_keys,
         latch_times_from_state,
+        normalize_condition_key,
         record_notified_critical_fingerprint,
         render_needs_decision_page,
     )
@@ -103,7 +105,7 @@ def _emit_latched_page(
     signature: str,
     now: float,
 ) -> dict[str, Any]:
-    verdict = evaluate_page_emit(alert, signature)
+    verdict = evaluate_page_emit(alert, signature, now=now)
     out: dict[str, Any] = {
         "notify": False,
         "offer": "",
@@ -117,6 +119,7 @@ def _emit_latched_page(
             {
                 "ts": int(now),
                 "signature": signature,
+                "condition_key": normalize_condition_key(alert),
                 "decision": verdict.reason,
                 "fingerprint": verdict.fingerprint,
                 "source": alert.get("source"),
@@ -137,7 +140,7 @@ def _emit_latched_page(
         out["page"] = _maybe_page(alert, md)
         keys = critical_finding_keys(alert)
         record_notified_critical_fingerprint(
-            signature,
+            normalize_condition_key(alert),
             verdict.fingerprint,
             critical_keys=keys,
             now=now,
