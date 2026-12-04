@@ -813,6 +813,33 @@ def test_build_rejects_an_unsafe_tarball(tmp_path: Path) -> None:
 
 
 @pytest.mark.platforms("linux", "macos")
+def test_audit_prepare_unlinks_read_only_audit_freeze_copy(tmp_path: Path) -> None:
+    """Interrupted nemo builds can leave audit freeze files at 0444 and block ``cp`` on retry."""
+    audit = tmp_path / "upgrade-audits" / "build-a"
+    audit.mkdir(parents=True)
+    stale = audit / "old-freeze.txt"
+    stale.write_text("stale-freeze\n", encoding="utf-8")
+    os.chmod(stale, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+    previous = tmp_path / "releases" / "prev"
+    previous.mkdir(parents=True)
+    (previous / "freeze.txt").write_text("requests==2.33.0\n", encoding="utf-8")
+    driver = tmp_path / "audit_copy.sh"
+    driver.write_text(
+        f"#!/usr/bin/env bash\n"
+        f"set -euo pipefail\n"
+        f'source "{NEMO / "common.sh"}"\n'
+        f'audit="{audit}"\n'
+        f'previous_path="{previous}"\n'
+        f'audit_prepare "${{audit}}/old-freeze.txt"\n'
+        f'cp -f "${{previous_path}}/freeze.txt" "${{audit}}/old-freeze.txt"\n',
+        encoding="utf-8",
+    )
+    driver.chmod(0o755)
+    subprocess.run([str(driver)], check=True, timeout=20)
+    assert stale.read_text(encoding="utf-8-sig") == "requests==2.33.0\n"
+
+
+@pytest.mark.platforms("linux", "macos")
 def test_copy_tree_makes_read_only_reused_node_modules_writable(tmp_path: Path) -> None:
     node = shutil.which("node")
     if node is None:

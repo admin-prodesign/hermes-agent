@@ -28,6 +28,12 @@ die() {
   exit 1
 }
 
+# An interrupted build can leave audit files chmod a-w. Unlink before rewrite so
+# ``cp``, shell redirects, and Python writers can replace them on retry.
+audit_prepare() {
+  rm -f "$@"
+}
+
 nemo_python() {
   local prefix="${nemo_repo}"
   if [[ -n "${PYTHONPATH:-}" ]]; then
