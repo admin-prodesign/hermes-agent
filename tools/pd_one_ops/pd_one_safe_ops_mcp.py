@@ -186,6 +186,7 @@ __all__ = [
     'pd_one_policy_change_dry_run',
     'pd_one_portal_module_change_authorize',
     'pd_one_pptx_exact_text_patch',
+    'pd_one_pptx_company_convert',
     'pd_one_pptx_from_template',
     'pd_one_pptx_inspect',
     'pd_one_pptx_ooxml_text_inspect',
