@@ -37,6 +37,7 @@ FINDING_CAP = 5
 ERROR_LIMIT = 200
 DETAIL_LIMIT = 500
 SUMMARY_LIMIT = 200
+NOTIFY_REMIND_SECONDS = 24 * 3600
 _TAIPEI = ZoneInfo("Asia/Taipei")
 _DEFAULT_STATE = Path(
     "/home/prodesign/.hermes/state/failure-autofix-admission/state.json"
@@ -260,11 +261,55 @@ def critical_fingerprint(alert: dict[str, Any]) -> str:
     return digest[:32]
 
 
+def facts_fingerprint(alert: dict[str, Any]) -> str:
+    """Stable digest of critical facts used for notify deduplication."""
+    return critical_fingerprint(alert)
+
+
+def _normalize_condition_key_text(text: str) -> str:
+    msg = redact(str(text or ""))
+    msg = _FP_TS.sub("<ts>", msg)
+    msg = _FP_HEX.sub("<id>", msg)
+    msg = _FP_EPOCH.sub("<ts>", msg)
+    return re.sub(r"\s+", " ", msg).strip()[:400]
+
+
+def normalize_condition_key(alert: dict[str, Any]) -> str:
+    """Collapse recurring alerts to one notify lane (hex ids and timestamps stripped)."""
+    explicit = str(alert.get("condition_key") or "").strip()
+    if explicit:
+        return _normalize_condition_key_text(explicit)
+    source = str(alert.get("source") or "unknown").strip().lower()
+    summary = _normalize_condition_key_text(
+        str(alert.get("summary") or alert.get("title") or alert.get("detail") or "")
+    )
+    if summary:
+        return f"{source}|{summary}"
+    return source
+
+
 def warning_count(alert: dict[str, Any]) -> int:
     return sum(
         1
         for item in collect_findings(alert)
         if effective_severity(item) not in _CRITICAL_SEVERITIES
+    )
+
+
+def _read_admission_state(path: Path) -> dict[str, Any] | None:
+    """Return parsed state, or ``None`` when the file cannot be read (fail-open)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else {}
+
+
+def _write_admission_state(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
     )
 
 
@@ -275,11 +320,10 @@ def _load_signature_slot(
     if not str(signature or "").strip():
         return {}
     path = state_path if state_path is not None else _state_path()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    data = _read_admission_state(path)
+    if data is None:
         return {}
-    signatures = data.get("signatures") if isinstance(data, dict) else None
+    signatures = data.get("signatures")
     if not isinstance(signatures, dict):
         return {}
     slot = signatures.get(signature)
@@ -295,11 +339,8 @@ def _write_signature_slot(
     if not str(signature or "").strip():
         return
     path = state_path if state_path is not None else _state_path()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        data = {}
-    if not isinstance(data, dict):
+    data = _read_admission_state(path)
+    if data is None:
         data = {}
     signatures = data.setdefault("signatures", {})
     if not isinstance(signatures, dict):
@@ -310,15 +351,82 @@ def _write_signature_slot(
         slot = {}
     slot.update(updates)
     signatures[signature] = slot
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    _write_admission_state(path, data)
+
+
+def _load_condition_notify_slot(
+    condition_key: str,
+    state_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Return slot dict, or ``None`` when state is unreadable (fail-open)."""
+    if not str(condition_key or "").strip():
+        return {}
+    path = state_path if state_path is not None else _state_path()
+    data = _read_admission_state(path)
+    if data is None:
+        return None
+    notify = data.get("condition_notify")
+    if not isinstance(notify, dict):
+        return {}
+    slot = notify.get(condition_key)
+    return dict(slot) if isinstance(slot, dict) else {}
+
+
+def _write_condition_notify_slot(
+    condition_key: str,
+    updates: dict[str, Any],
+    *,
+    state_path: Path | None = None,
+) -> None:
+    if not str(condition_key or "").strip():
+        return
+    path = state_path if state_path is not None else _state_path()
+    data = _read_admission_state(path)
+    if data is None:
+        data = {}
+    notify = data.setdefault("condition_notify", {})
+    if not isinstance(notify, dict):
+        notify = {}
+        data["condition_notify"] = notify
+    slot = notify.get(condition_key)
+    if not isinstance(slot, dict):
+        slot = {}
+    slot.update(updates)
+    notify[condition_key] = slot
+    _write_admission_state(path, data)
+
+
+def _legacy_notify_slot(
+    signature: str,
+    state_path: Path | None = None,
+) -> dict[str, Any]:
+    legacy = _load_signature_slot(signature, state_path=state_path)
+    fp = str(legacy.get("last_notified_critical_fingerprint") or "")
+    if not fp:
+        return {}
+    return {
+        "last_notified_fingerprint": fp,
+        "last_notified_critical_keys": legacy.get("last_notified_critical_keys") or [],
+        "last_notified_at": legacy.get("last_notified_critical_at"),
+        "notified_before": True,
+    }
+
+
+def _persist_condition_seen(
+    condition_key: str,
+    *,
+    fingerprint: str,
+    cleared_since_notify: bool | None = None,
+    state_path: Path | None = None,
+) -> None:
+    updates: dict[str, Any] = {"last_seen_fingerprint": fingerprint}
+    if cleared_since_notify is not None:
+        updates["cleared_since_notify"] = cleared_since_notify
+    _write_condition_notify_slot(condition_key, updates, state_path=state_path)
 
 
 def record_notified_critical_fingerprint(
-    signature: str,
+    condition_key: str,
     fingerprint: str,
     *,
     critical_keys: list[str] | None = None,
@@ -327,12 +435,15 @@ def record_notified_critical_fingerprint(
 ) -> None:
     now = time.time() if now is None else now
     keys = sorted(critical_keys or [])
-    _write_signature_slot(
-        signature,
+    _write_condition_notify_slot(
+        condition_key,
         {
-            "last_notified_critical_fingerprint": fingerprint,
+            "last_notified_fingerprint": fingerprint,
             "last_notified_critical_keys": keys,
-            "last_notified_critical_at": now,
+            "last_notified_at": now,
+            "last_seen_fingerprint": fingerprint,
+            "cleared_since_notify": False,
+            "notified_before": True,
         },
         state_path=state_path,
     )
@@ -361,31 +472,109 @@ def evaluate_page_emit(
     state_path: Path | None = None,
     now: float | None = None,
 ) -> PageEmitVerdict:
-    """Return whether to emit a human page (critical-set fingerprint gate)."""
+    """Return whether to emit a human page (per condition_key facts fingerprint)."""
     now = time.time() if now is None else now
-    fingerprint = critical_fingerprint(alert)
-    slot = _load_signature_slot(signature, state_path=state_path)
-    last_fp = str(slot.get("last_notified_critical_fingerprint") or "")
+    condition_key = normalize_condition_key(alert)
+    fingerprint = facts_fingerprint(alert)
+    slot = _load_condition_notify_slot(condition_key, state_path=state_path)
+    state_unreadable = slot is None
+    if state_unreadable:
+        slot = {}
+    elif not slot.get("last_notified_fingerprint"):
+        slot = {**slot, **_legacy_notify_slot(signature, state_path=state_path)}
+    last_fp = str(slot.get("last_notified_fingerprint") or "")
     prev_keys = {
         str(key)
         for key in (slot.get("last_notified_critical_keys") or [])
         if str(key).strip()
     }
     change = _page_change(alert, prev_keys)
+    cleared_since_notify = bool(slot.get("cleared_since_notify"))
+
     if not fingerprint:
+        if not state_unreadable:
+            _persist_condition_seen(
+                condition_key,
+                fingerprint="",
+                cleared_since_notify=bool(last_fp),
+                state_path=state_path,
+            )
         return PageEmitVerdict(
             emit=False,
             reason="suppressed_warning_only",
             fingerprint="",
             change=change,
         )
-    if last_fp and fingerprint == last_fp:
+
+    if state_unreadable:
+        return PageEmitVerdict(
+            emit=True,
+            reason="critical_changed",
+            fingerprint=fingerprint,
+            change=change,
+        )
+
+    if cleared_since_notify:
+        _persist_condition_seen(
+            condition_key,
+            fingerprint=fingerprint,
+            cleared_since_notify=False,
+            state_path=state_path,
+        )
+        return PageEmitVerdict(
+            emit=True,
+            reason="condition_returned",
+            fingerprint=fingerprint,
+            change=change,
+        )
+
+    if not last_fp:
+        _persist_condition_seen(
+            condition_key,
+            fingerprint=fingerprint,
+            state_path=state_path,
+        )
+        return PageEmitVerdict(
+            emit=True,
+            reason="critical_changed",
+            fingerprint=fingerprint,
+            change=change,
+        )
+
+    if fingerprint == last_fp:
+        last_at = _epoch(slot.get("last_notified_at"))
+        if (
+            last_at is not None
+            and now - last_at >= NOTIFY_REMIND_SECONDS
+        ):
+            _persist_condition_seen(
+                condition_key,
+                fingerprint=fingerprint,
+                state_path=state_path,
+            )
+            return PageEmitVerdict(
+                emit=True,
+                reason="still_present_24h",
+                fingerprint=fingerprint,
+                change=change,
+            )
+        _persist_condition_seen(
+            condition_key,
+            fingerprint=fingerprint,
+            state_path=state_path,
+        )
         return PageEmitVerdict(
             emit=False,
             reason="suppressed_unchanged",
             fingerprint=fingerprint,
             change=change,
         )
+
+    _persist_condition_seen(
+        condition_key,
+        fingerprint=fingerprint,
+        state_path=state_path,
+    )
     return PageEmitVerdict(
         emit=True,
         reason="critical_changed",
