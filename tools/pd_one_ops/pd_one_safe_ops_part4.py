@@ -1,5 +1,5 @@
 from __future__ import annotations
-__all__ = ['_load_docs_api_module', '_load_pptx_exact_text_patch_module', '_load_pptx_from_template_module', '_load_sip_thread_index_module', '_load_typhoon_automation_module', '_run_typhoon_sweep_case', '_sip_thread_index_input_paths', '_sip_thread_index_noise_marker', '_summarize_typhoon_plan', 'build_parser', 'cmd_docx_exact_text_patch', 'cmd_drive_acl_authorize', 'cmd_google_docs_metadata_inspect', 'cmd_portal_module_change_authorize', 'cmd_pptx_exact_text_patch', 'cmd_pptx_from_template', 'cmd_sip_thread_index_audit', 'cmd_sip_thread_index_build', 'cmd_typhoon_automation', 'cmd_work_manual_change_authorize', 'cmd_yammer_archive_search', 'main']
+__all__ = ['_load_docs_api_module', '_load_pptx_company_convert_module', '_load_pptx_exact_text_patch_module', '_load_pptx_from_template_module', '_load_sip_thread_index_module', '_load_typhoon_automation_module', '_run_typhoon_sweep_case', '_sip_thread_index_input_paths', '_sip_thread_index_noise_marker', '_summarize_typhoon_plan', 'build_parser', 'cmd_docx_exact_text_patch', 'cmd_drive_acl_authorize', 'cmd_google_docs_metadata_inspect', 'cmd_portal_module_change_authorize', 'cmd_pptx_company_convert', 'cmd_pptx_exact_text_patch', 'cmd_pptx_from_template', 'cmd_sip_thread_index_audit', 'cmd_sip_thread_index_build', 'cmd_typhoon_automation', 'cmd_work_manual_change_authorize', 'cmd_yammer_archive_search', 'main']
 import logging
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import argparse
@@ -94,6 +94,41 @@ def cmd_pptx_from_template(args: argparse.Namespace) -> None:
     """Inspect or stage a PPTX cloned from or restamped onto a POTX/PPTX template."""
     try:
         result = _load_pptx_from_template_module().inspect_or_stage(action=args.action, mode=args.mode, template_path=args.template, source_path=args.source, output_path=args.out, source_sha256=args.source_sha256, overwrite=bool(args.overwrite))
+    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        logging.getLogger('pd_one_ops').exception('pd one command failed')
+        fail(str(exc))
+    emit(result)
+    if result.get('status') != 'ok':
+        raise SystemExit(1)
+
+def _load_pptx_company_convert_module() -> Any:
+    script = PPTX_COMPANY_CONVERT_SCRIPT()
+    if not script.is_file():
+        script = Path(__file__).resolve().parent / 'pd_one_pptx_company_convert.py'
+    if not script.is_file():
+        fail(f'PPTX company-convert wrapper not found: {PPTX_COMPANY_CONVERT_SCRIPT()}')
+    tools_dir = str(ROOT() / 'tools')
+    if tools_dir not in sys.path:
+        sys.path.append(tools_dir)
+    spec = importlib.util.spec_from_file_location('pdone_pptx_company_convert', script)
+    if spec is None or spec.loader is None:
+        fail(f'could not load PPTX company-convert wrapper: {script}')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+def cmd_pptx_company_convert(args: argparse.Namespace) -> None:
+    """Inspect, convert, or stress-test company-template PPTX migration."""
+    try:
+        result = _load_pptx_company_convert_module().run_action(
+            action=args.action,
+            source_path=args.source,
+            output_path=args.out,
+            artifacts_dir=args.artifacts_dir,
+            source_sha256=args.source_sha256,
+            overwrite=bool(args.overwrite),
+        )
     except (ValueError, RuntimeError, FileNotFoundError) as exc:
         logging.getLogger('pd_one_ops').exception('pd one command failed')
         fail(str(exc))
@@ -977,6 +1012,17 @@ def build_parser():
         p.add_argument('--source-sha256', help='Optional current source SHA-256 guard')
         p.add_argument('--overwrite', action='store_true', help='Allow replacing an existing staged output; sources stay read-only')
         p.set_defaults(func=cmd_pptx_from_template)
+        p = sub.add_parser(
+            'pptx-company-convert',
+            help='Inspect, convert, or stress company-template PPTX migration without starting a model',
+        )
+        p.add_argument('--action', choices=['inspect', 'convert', 'stress'], default='inspect')
+        p.add_argument('--source', help='Source PPTX under an approved PD One document root')
+        p.add_argument('--out', help='Staged output .pptx for action=convert')
+        p.add_argument('--artifacts-dir', help='Approved artifacts root for action=stress')
+        p.add_argument('--source-sha256', help='Optional current source SHA-256 guard')
+        p.add_argument('--overwrite', action='store_true', help='Allow replacing an existing staged output')
+        p.set_defaults(func=cmd_pptx_company_convert)
         p = sub.add_parser('sip-thread-index-build', help='Build the sanitized SIP discussion-thread workbook')
         p.set_defaults(func=cmd_sip_thread_index_build)
         p = sub.add_parser('sip-thread-index-audit', help='Audit the fixed SIP thread JSON inputs for malformed, noisy, and conflicting rows')

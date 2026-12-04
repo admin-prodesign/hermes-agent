@@ -432,6 +432,34 @@ def _looks_like_office_docprops_inspect(command: str) -> bool:
     docprops_member = 'docprops' in text and 'core.xml' in text or ('docprops' in text and 'app.xml' in text)
     return 'zipfile' in text and office_suffix and docprops_member
 
+def _looks_like_pptx_company_convert(command: str) -> bool:
+    text = command.lower()
+    in_roots = any(
+        marker in text
+        for marker in (
+            'cache/documents',
+            '/profiles/pdone/artifacts',
+            '/profiles/pdone/tmp',
+            'workspace-employee/out',
+            '/profiles/pdone/templates',
+        )
+    )
+    writes = any(marker in text for marker in ('prs.save', '.save(', 'add_slide', 'zipfile', 'reflow_apply'))
+    company_marker = any(
+        marker in text
+        for marker in (
+            'pptx-company-convert',
+            'pd_one_pptx_company_convert',
+            'company_convert',
+            '原稿第',
+            'picture_deck_needs_spec',
+        )
+    )
+    firm_marker = any(marker in text for marker in ('firm-template', 'load_firm_presentation', 'save_presentation'))
+    return in_roots and writes and company_marker and firm_marker and any(
+        marker in text for marker in ('from pptx import', 'presentation(', '.pptx')
+    )
+
 def _looks_like_pptx_from_template(command: str) -> bool:
     text = command.lower()
     in_roots = any(marker in text for marker in ('cache/documents', '/profiles/pdone/artifacts', '/profiles/pdone/tmp', 'workspace-employee/out', '/profiles/pdone/templates'))
@@ -728,6 +756,8 @@ def classify(tool: str, approval: str, error: str, command: str) -> tuple[str, s
                 return _PdReturn(('docx_body_xml_inspection_execute_code', 'pd_one_docx_body_xml_inspect', 'Use the bounded admin-only DOCX body paragraph XML inspection wrapper instead of serializing WordprocessingML in execute_code.'))
             if _looks_like_pptx_exact_text_patch(command):
                 return _PdReturn(('pptx_exact_text_patch_execute_code', 'pd_one_pptx_exact_text_patch', 'Use the admin-only exact-text PPTX inspect/stage wrapper; require unique visible matches, preserve the source, and keep delivery separate.'))
+            if _looks_like_pptx_company_convert(command):
+                return _PdReturn(('pptx_company_convert_execute_code', 'pd_one_pptx_company_convert', 'Use the bounded company-template PPTX convert wrapper instead of ad hoc python-pptx firm-template migration; never overwrite sources or the sealed template.'))
             if _looks_like_pptx_from_template(command):
                 return _PdReturn(('pptx_from_template_execute_code', 'pd_one_pptx_from_template', 'Use the bounded PPTX-from-template wrapper to clone a POTX/PPTX or apply its theme/masters onto a source deck; never overwrite sources and keep Mattermost delivery separate.'))
             if _looks_like_pptx_inspect(command):

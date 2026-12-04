@@ -1,0 +1,816 @@
+#!/usr/bin/env python3
+"""Bounded company-template PPTX conversion without starting a model.
+
+inspect — fingerprint slides; refuse picture-only decks on convert.
+convert — reflow onto the sealed firm template, deterministic repair, staged save.
+stress  — built-in fixtures, convert each, JSON pass/fail report (no employee source).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree as ET
+
+from tools.pd_one_ops import pd_one_pptx_reflow as reflow_mod
+from tools.pd_one_ops.pd_one_pptx_ops import (
+    INPUT_ROOTS,
+    OUTPUT_ROOTS,
+    _is_within,
+    _require_path,
+    _require_sha256,
+    _run_no_corruption_gate,
+    _run_sanitize,
+    _sha256,
+    resolve_firm_template,
+    save_presentation,
+)
+
+CAPABILITY = 'pd_one_pptx_company_convert'
+MAX_SLIDES = 80
+MIN_BODY_PT = 14.0
+MIN_TITLE_PT = 28.0
+
+WORKER_NOTE_FRAGMENTS = (
+    'Unclear axis label',
+    'Source: printed labels',
+    'Printed gaps',
+    'printed points only',
+    'Covered lines',
+)
+SAMPLE_SUBTITLE_STRINGS = (
+    '成型部 · Injection Molding',
+    '週會 Weekly review · 內部使用 Internal',
+)
+SOURCE_PAGE_RE = re.compile(r'原稿第\s*\d+\s*頁')
+PROCESS_LINE_RE = re.compile(r'^\s*\[\?\]')
+A_T_RE = re.compile(r'<a:t>([^<]*)</a:t>')
+PIC_RE = re.compile(r'<p:pic\b')
+CHART_FRAME_RE = re.compile(r'<p:graphicFrame\b')
+GRAPHIC_FRAME_RE = re.compile(r'<p:graphicFrame\b.*?</p:graphicFrame>', flags=re.DOTALL)
+VERT_RE = re.compile(r'\bvert="[^"]*"')
+SER_NAME_RE = re.compile(r'<c:v>([^<]+)</c:v>')
+OFFICE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+CHART_REL = OFFICE_REL + 'chart'
+PKG_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
+
+_REPAIR_LOGGER = logging.getLogger('pd_one_ops')
+
+
+def _base_receipt(*, action: str, status: str = 'ok', **extra: Any) -> dict[str, Any]:
+    receipt: dict[str, Any] = {
+        'status': status,
+        'capability': CAPABILITY,
+        'action': action,
+        'model_started': False,
+        'picture_read_tokens': 0,
+        'approval_card': False,
+        **extra,
+    }
+    return receipt
+
+
+def _require_output(path: str | Path, *, overwrite: bool) -> Path:
+    output = Path(path).expanduser().resolve(strict=False)
+    if not any(_is_within(output, root) for root in OUTPUT_ROOTS()):
+        raise ValueError(f'output is outside approved staged artifact roots: {output}')
+    if output.suffix.lower() != '.pptx':
+        raise ValueError('output must be a .pptx')
+    if ' ' in output.name:
+        raise ValueError('output filename must not contain spaces')
+    if output.exists() and not overwrite:
+        raise ValueError(f'output exists (pass overwrite): {output}')
+    return output
+
+
+def _read_slide_xmls(path: Path) -> list[tuple[int, str]]:
+    slides: list[tuple[int, str]] = []
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        for index in range(1, MAX_SLIDES + 1):
+            name = f'ppt/slides/slide{index}.xml'
+            if name not in names:
+                break
+            slides.append((index, archive.read(name).decode('utf-8', 'replace')))
+    return slides
+
+
+def _slide_fingerprint(slide_xml: str) -> dict[str, Any]:
+    pictures = len(PIC_RE.findall(slide_xml))
+    text_runs = len(A_T_RE.findall(slide_xml))
+    charts = len(CHART_FRAME_RE.findall(slide_xml))
+    title_vert = bool(VERT_RE.search(slide_xml))
+    worker_notes = [frag for frag in WORKER_NOTE_FRAGMENTS if frag in slide_xml]
+    return {
+        'picture_count': pictures,
+        'text_run_count': text_runs,
+        'chart_count': charts,
+        'title_has_vert': title_vert,
+        'worker_notes_present': worker_notes,
+    }
+
+
+def fingerprint_deck(path: Path) -> dict[str, Any]:
+    slides = _read_slide_xmls(path)
+    if not slides:
+        raise ValueError('deck has no slides')
+    per_slide = [{'slide_index': idx, **_slide_fingerprint(xml)} for idx, xml in slides]
+    picture_only = all(
+        row['picture_count'] == 1 and row['text_run_count'] == 0 for row in per_slide
+    )
+    deck_class = 'picture_only' if picture_only else 'text_or_chart'
+    any_vert = any(row['title_has_vert'] for row in per_slide)
+    any_worker = any(row['worker_notes_present'] for row in per_slide)
+    return {
+        'slide_count': len(per_slide),
+        'deck_class': deck_class,
+        'slides': per_slide,
+        'any_title_vert': any_vert,
+        'worker_notes_present': any_worker,
+    }
+
+
+def _template_hashes() -> tuple[dict[str, str], Path]:
+    template = resolve_firm_template()
+    digest = _sha256(template)
+    info = {'path': str(template), 'sha256': digest, 'sha256_before': digest, 'sha256_after': digest}
+    return info, template
+
+
+def inspect_company(*, source_path: str | Path) -> dict[str, Any]:
+    source = _require_path(source_path, INPUT_ROOTS(), 'source')
+    if source.suffix.lower() != '.pptx':
+        raise ValueError('source must be a .pptx')
+    template_info, _template = _template_hashes()
+    source_digest = _sha256(source)
+    fp = fingerprint_deck(source)
+    return _base_receipt(
+        action='inspect',
+        source={
+            'path': str(source),
+            'sha256': source_digest,
+            'sha256_before': source_digest,
+            'sha256_after': source_digest,
+        },
+        template=template_info,
+        fingerprint=fp,
+    )
+
+
+def _collect_visible_text(prs: Any) -> str:
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    chunks: list[str] = []
+
+    def walk(shapes) -> None:
+        for shape in shapes:
+            if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                walk(shape.shapes)
+                continue
+            if getattr(shape, 'has_text_frame', False):
+                chunks.append(shape.text_frame.text or '')
+            if getattr(shape, 'has_table', False):
+                for row in shape.table.rows:
+                    for cell in row.cells:
+                        chunks.append(cell.text or '')
+
+    for slide in prs.slides:
+        walk(slide.shapes)
+    return '\n'.join(chunks)
+
+
+def _emu_to_pt(emu: int | None) -> float:
+    if not emu:
+        return 0.0
+    return emu / 12700.0
+
+
+def _set_font_floor(shape: Any, *, is_title: bool) -> None:
+    if not getattr(shape, 'has_text_frame', False):
+        return
+    floor_pt = MIN_TITLE_PT if is_title else MIN_BODY_PT
+    floor_emu = int(floor_pt * 12700)
+    for paragraph in shape.text_frame.paragraphs:
+        for run in paragraph.runs:
+            current = _emu_to_pt(int(run.font.size)) if run.font.size is not None else 0.0
+            if current < floor_pt:
+                run.font.size = floor_emu
+
+
+def _shape_is_title(shape: Any) -> bool:
+    from pptx.enum.shapes import PP_PLACEHOLDER
+
+    if not shape.is_placeholder:
+        return False
+    ph = shape.placeholder_format.type
+    return ph in {PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE}
+
+
+def _fix_title_geometry(shape: Any) -> None:
+    from pptx.oxml.ns import qn
+    from pptx.util import Emu
+
+    sp = shape._element
+    for body in sp.iter(qn('a:bodyPr')):
+        body.attrib.pop('vert', None)
+    xfrm = sp.find('.//' + qn('a:xfrm'))
+    if xfrm is None:
+        raise ValueError('title shape missing a:xfrm')
+    if xfrm.find(qn('a:off')) is None:
+        raise ValueError('title shape missing a:off')
+    ext = xfrm.find(qn('a:ext'))
+    if ext is None:
+        raise ValueError('title shape missing a:ext')
+    cx = int(ext.get('cx') or 0)
+    cy = int(ext.get('cy') or 0)
+    if cx <= 0 or cy <= 0:
+        ext.set('cx', '9144000')
+        ext.set('cy', '1143000')
+        cx, cy = 9144000, 1143000
+    if cy > cx * 1.2:
+        ext.set('cx', str(max(cx, cy)))
+        ext.set('cy', str(min(cx, cy)))
+        shape.width = Emu(max(cx, cy))
+        shape.height = Emu(min(cx, cy))
+
+
+def _clean_paragraph_text(text: str) -> str:
+    lines: list[str] = []
+    for raw in (text or '').splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if PROCESS_LINE_RE.match(line):
+            continue
+        if any(frag in line for frag in WORKER_NOTE_FRAGMENTS):
+            continue
+        if line in SAMPLE_SUBTITLE_STRINGS:
+            continue
+        lines.append(line)
+    return '\n'.join(lines)
+
+
+def _apply_text_cleanup(shape: Any) -> None:
+    if not getattr(shape, 'has_text_frame', False):
+        return
+    for paragraph in shape.text_frame.paragraphs:
+        cleaned = _clean_paragraph_text(paragraph.text)
+        if cleaned != paragraph.text:
+            if paragraph.runs:
+                paragraph.runs[0].text = cleaned
+                for run in paragraph.runs[1:]:
+                    run.text = ''
+            else:
+                paragraph.text = cleaned
+
+
+def _ensure_source_page_label(slide: Any, source_index: int, *, slide_width: int, slide_height: int) -> None:
+    from pptx.util import Pt
+
+    label = f'原稿第 {source_index} 頁'
+    for shape in slide.shapes:
+        if getattr(shape, 'has_text_frame', False) and label in (shape.text_frame.text or ''):
+            return
+    box_w = int(Pt(200))
+    box_h = int(Pt(28))
+    left = max(int(Pt(12)), slide_width - box_w - int(Pt(24)))
+    top = slide_height - box_h - int(Pt(18))
+    box = slide.shapes.add_textbox(left, top, box_w, box_h)
+    tf = box.text_frame
+    tf.text = label
+    for paragraph in tf.paragraphs:
+        for run in paragraph.runs:
+            run.font.size = Pt(14)
+
+
+def _pull_on_canvas(slide: Any, *, slide_width: int, slide_height: int) -> None:
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    max_x = slide_width
+    max_y = slide_height
+    for shape in slide.shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            continue
+        if shape.left < 0:
+            shape.left = 0
+        if shape.top < 0:
+            shape.top = 0
+        if shape.left + shape.width > max_x:
+            shape.left = max(0, max_x - shape.width)
+        if shape.top + shape.height > max_y:
+            shape.top = max(0, max_y - shape.height)
+
+
+def _raise_overlapping_body(slide: Any) -> None:
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    bodies = [s for s in slide.shapes if getattr(s, 'has_text_frame', False) and not _shape_is_title(s)]
+    bodies.sort(key=lambda s: int(s.top))
+    for index in range(len(bodies) - 1):
+        upper = bodies[index]
+        lower = bodies[index + 1]
+        gap = int(lower.top) - int(upper.top + upper.height)
+        if gap < 0:
+            lower.top = int(upper.top + upper.height) + 80000
+        _set_font_floor(lower, is_title=False)
+
+
+def repair_company_presentation(prs: Any, *, source_slide_count: int) -> dict[str, Any]:
+    titles_fixed = 0
+    notes_stripped = 0
+    slide_width = int(prs.slide_width)
+    slide_height = int(prs.slide_height)
+    for slide_index, slide in enumerate(prs.slides, start=1):
+        source_index = min(slide_index, source_slide_count)
+        for shape in list(slide.shapes):
+            if _shape_is_title(shape):
+                _apply_text_cleanup(shape)
+                title_text = (shape.text_frame.text or '').strip()
+                if title_text:
+                    shape.text_frame.text = title_text
+                _fix_title_geometry(shape)
+                _set_font_floor(shape, is_title=True)
+                titles_fixed += 1
+            elif getattr(shape, 'has_text_frame', False):
+                before = shape.text_frame.text or ''
+                _apply_text_cleanup(shape)
+                if (shape.text_frame.text or '') != before:
+                    notes_stripped += 1
+                _set_font_floor(shape, is_title=False)
+        _raise_overlapping_body(slide)
+        _pull_on_canvas(slide, slide_width=slide_width, slide_height=slide_height)
+        _ensure_source_page_label(
+            slide,
+            source_index,
+            slide_width=slide_width,
+            slide_height=slide_height,
+        )
+    return {'titles_repaired': titles_fixed, 'notes_stripped': notes_stripped}
+
+
+def _zip_parts(path: Path) -> dict[str, bytes]:
+    with zipfile.ZipFile(path) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
+def _write_zip(path: Path, parts: dict[str, bytes]) -> None:
+    with zipfile.ZipFile(path, 'w') as archive:
+        for name, payload in parts.items():
+            archive.writestr(name, payload)
+
+
+def _rels_entries(xml: bytes) -> list[tuple[str, str, str]]:
+    root = ET.fromstring(xml)
+    rows: list[tuple[str, str, str]] = []
+    for child in root:
+        if child.tag.endswith('Relationship'):
+            rows.append(
+                (
+                    str(child.get('Id') or ''),
+                    str(child.get('Type') or ''),
+                    str(child.get('Target') or ''),
+                )
+            )
+    return rows
+
+
+def _rels_xml(entries: list[tuple[str, str, str]]) -> bytes:
+    root = ET.Element(f'{{{PKG_REL_NS}}}Relationships')
+    for rid, typ, target in entries:
+        ET.SubElement(
+            root,
+            f'{{{PKG_REL_NS}}}Relationship',
+            {'Id': rid, 'Type': typ, 'Target': target},
+        )
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
+
+
+def _next_rid(used: set[str]) -> str:
+    index = 1
+    while f'rId{index}' in used:
+        index += 1
+    return f'rId{index}'
+
+
+def _restore_charts_from_source(source: Path, dest: Path) -> dict[str, Any]:
+    """Re-graft chart graphicFrames and chart parts reflow may have dropped."""
+    src_parts = _zip_parts(source)
+    dest_parts = _zip_parts(dest)
+    slides_restored = 0
+    parts_copied = 0
+    slide_count = sum(1 for name in src_parts if re.fullmatch(r'ppt/slides/slide\d+\.xml', name))
+    for index in range(1, slide_count + 1):
+        slide_name = f'ppt/slides/slide{index}.xml'
+        rel_name = f'ppt/slides/_rels/slide{index}.xml.rels'
+        if slide_name not in src_parts or slide_name not in dest_parts:
+            continue
+        src_xml = src_parts[slide_name].decode('utf-8', 'replace')
+        dst_xml = dest_parts[slide_name].decode('utf-8', 'replace')
+        src_frames = GRAPHIC_FRAME_RE.findall(src_xml)
+        dst_frames = GRAPHIC_FRAME_RE.findall(dst_xml)
+        if len(src_frames) <= len(dst_frames):
+            continue
+        missing = src_frames[len(dst_frames) :]
+        dst_xml = dst_xml.replace('</p:spTree>', ''.join(missing) + '</p:spTree>', 1)
+        dest_parts[slide_name] = dst_xml.encode('utf-8')
+        src_rels = _rels_entries(src_parts[rel_name]) if rel_name in src_parts else []
+        dest_rels = _rels_entries(dest_parts[rel_name]) if rel_name in dest_parts else []
+        used_ids = {rid for rid, _typ, _target in dest_rels}
+        used_targets = {target for _rid, _typ, target in dest_rels}
+        rid_map: dict[str, str] = {}
+        for rid, typ, target in src_rels:
+            if typ != CHART_REL:
+                continue
+            chart_part = (Path('ppt/slides') / Path(target)).as_posix()
+            chart_part = re.sub(r'^ppt/slides/\.\./', 'ppt/', chart_part)
+            if chart_part not in src_parts:
+                continue
+            if chart_part not in dest_parts:
+                dest_parts[chart_part] = src_parts[chart_part]
+                parts_copied += 1
+            chart_rel = chart_part.replace('ppt/', 'ppt/_rels/') + '.rels'
+            if chart_rel in src_parts and chart_rel not in dest_parts:
+                dest_parts[chart_rel] = src_parts[chart_rel]
+                parts_copied += 1
+            for embed_name, payload in src_parts.items():
+                if embed_name.startswith('ppt/embeddings/') and embed_name not in dest_parts:
+                    dest_parts[embed_name] = payload
+                    parts_copied += 1
+            if target in used_targets:
+                continue
+            new_rid = rid_map.get(rid) or _next_rid(used_ids)
+            rid_map[rid] = new_rid
+            used_ids.add(new_rid)
+            used_targets.add(target)
+            dest_rels.append((new_rid, typ, target))
+            for frame in missing:
+                dst_xml = dst_xml.replace(f'r:id="{rid}"', f'r:id="{new_rid}"', 1)
+        dest_parts[slide_name] = dst_xml.encode('utf-8')
+        dest_parts[rel_name] = _rels_xml(dest_rels)
+        slides_restored += 1
+    if slides_restored or parts_copied:
+        _write_zip(dest, dest_parts)
+    return {'slides_restored': slides_restored, 'chart_parts_copied': parts_copied}
+
+
+def _reflow_stage(source: Path, template: Path, dest: Path) -> dict[str, Any]:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f'.{dest.stem}-reflow-', suffix='.pptx', dir=str(dest.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        extra = reflow_mod.reflow_apply(source, template, tmp_path)
+        sanitize = _run_sanitize(tmp_path)
+        if sanitize['status'] != 'ok':
+            raise RuntimeError(f"pptx sanitize failed: {sanitize.get('detail', 'unknown error')}")
+        gate = _run_no_corruption_gate(tmp_path)
+        if gate['status'] != 'ok':
+            raise RuntimeError(f"Office no-corruption gate failed: {gate.get('detail', 'unknown')}")
+        os.replace(tmp_path, dest)
+        tmp_path = None
+        extra.update({'pptx_office_sanitize': sanitize, 'office_no_corruption_gate': gate})
+        return extra
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def convert_company(
+    *,
+    source_path: str | Path,
+    output_path: str | Path,
+    source_sha256: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    source = _require_path(source_path, INPUT_ROOTS(), 'source')
+    output = _require_output(output_path, overwrite=overwrite)
+    if output == source:
+        raise ValueError('output must differ from source')
+    template_info, template = _template_hashes()
+    source_digest_before = _sha256(source)
+    expected = _require_sha256(source_sha256)
+    if expected and expected != source_digest_before:
+        return _base_receipt(
+            action='convert',
+            status='blocked',
+            blocker='source_sha256_mismatch',
+            source_sha256=source_digest_before,
+            expected_source_sha256=expected,
+        )
+    fp = fingerprint_deck(source)
+    if fp['deck_class'] == 'picture_only':
+        return _base_receipt(
+            action='convert',
+            status='blocked',
+            blocker='picture_deck_needs_spec',
+            fingerprint=fp,
+            source={
+                'path': str(source),
+                'sha256': source_digest_before,
+                'sha256_before': source_digest_before,
+                'sha256_after': source_digest_before,
+            },
+            template=template_info,
+        )
+    if fp['slide_count'] > MAX_SLIDES:
+        raise ValueError(f'slide count exceeds {MAX_SLIDES}')
+
+    from pptx import Presentation
+
+    fd, tmp_name = tempfile.mkstemp(prefix=f'.{output.stem}-stage-', suffix='.pptx', dir=str(output.parent))
+    os.close(fd)
+    staged = Path(tmp_name)
+    try:
+        reflow_meta = _reflow_stage(source, template, staged)
+        prs = Presentation(str(staged))
+        repair_meta = repair_company_presentation(prs, source_slide_count=fp['slide_count'])
+        save_receipt = save_presentation(prs, output)
+        chart_restore = _restore_charts_from_source(source, output)
+    finally:
+        staged.unlink(missing_ok=True)
+
+    source_digest_after = _sha256(source)
+    template_info['sha256_after'] = _sha256(template)
+    return _base_receipt(
+        action='convert',
+        source={
+            'path': str(source),
+            'sha256': source_digest_after,
+            'sha256_before': source_digest_before,
+            'sha256_after': source_digest_after,
+        },
+        template=template_info,
+        output=str(output),
+        output_sha256=save_receipt.get('sha256'),
+        fingerprint=fp,
+        reflow=reflow_meta,
+        repair=repair_meta,
+        chart_restore=chart_restore,
+        save=save_receipt,
+    )
+
+
+def _package_text(path: Path) -> str:
+    with zipfile.ZipFile(path) as archive:
+        return '\n'.join(
+            archive.read(name).decode('utf-8', 'replace')
+            for name in archive.namelist()
+            if name.endswith('.xml')
+        )
+
+
+def _series_names(path: Path) -> list[str]:
+    return SER_NAME_RE.findall(_package_text(path))
+
+
+def _min_body_pt(path: Path) -> float:
+    from pptx import Presentation
+
+    prs = Presentation(str(path))
+    minimum = 999.0
+    for slide in prs.slides:
+        for shape in slide.shapes:
+            if not getattr(shape, 'has_text_frame', False) or _shape_is_title(shape):
+                continue
+            for paragraph in shape.text_frame.paragraphs:
+                for run in paragraph.runs:
+                    if run.font.size is not None:
+                        minimum = min(minimum, _emu_to_pt(int(run.font.size)))
+    return minimum if minimum < 999.0 else 0.0
+
+
+def _shape_bottom_max(path: Path) -> int:
+    from pptx import Presentation
+
+    prs = Presentation(str(path))
+    max_bottom = 0
+    max_y = int(prs.slide_height)
+    for slide in prs.slides:
+        for shape in slide.shapes:
+            bottom = int(shape.top) + int(shape.height)
+            if int(shape.top) < max_y:
+                max_bottom = max(max_bottom, bottom)
+    return max_bottom
+
+
+def _write_stress_fixture(name: str, dest: Path) -> Path:
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches, Pt
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    prs = Presentation()
+    blank = prs.slide_layouts[6]
+
+    if name == 'overlapping_pictures':
+        slide = prs.slides.add_slide(blank)
+        slide.shapes.add_textbox(Inches(0.5), Inches(0.3), Inches(8), Inches(0.6)).text_frame.text = 'Stress pictures'
+        for idx, (x, y) in enumerate([(0.4, 1.0), (0.8, 1.2), (1.2, 0.9)]):
+            slide.shapes.add_picture(
+                _solid_png(dest.parent / f'.stress-pixel-{idx}.png', color=(40 + idx * 40, 80, 120)),
+                Inches(x),
+                Inches(y),
+                width=Inches(3),
+            )
+        path = dest / 'fixture_overlapping_pictures.pptx'
+        prs.save(str(path))
+        return path
+
+    if name == 'words_plus_picture':
+        slide = prs.slides.add_slide(blank)
+        slide.shapes.add_textbox(Inches(0.6), Inches(0.5), Inches(7), Inches(1)).text_frame.text = '週報摘要'
+        slide.shapes.add_picture(
+            _solid_png(dest.parent / '.stress-wordpic.png'),
+            Inches(1),
+            Inches(2),
+            width=Inches(4),
+        )
+        path = dest / 'fixture_words_plus_picture.pptx'
+        prs.save(str(path))
+        return path
+
+    if name == 'off_canvas_text_picture':
+        slide = prs.slides.add_slide(blank)
+        off = slide.shapes.add_textbox(Inches(11), Inches(0.5), Inches(2), Inches(0.6))
+        off.text_frame.text = '畫布外標題'
+        slide.shapes.add_textbox(Inches(0.5), Inches(0.4), Inches(3), Inches(0.5)).text_frame.text = '內文'
+        slide.shapes.add_picture(
+            _solid_png(dest.parent / '.stress-offcanvas.png'),
+            Inches(10.5),
+            Inches(4),
+            width=Inches(2),
+        )
+        path = dest / 'fixture_off_canvas.pptx'
+        prs.save(str(path))
+        return path
+
+    if name == 'overlapping_bar_charts':
+        slide = prs.slides.add_slide(blank)
+        slide.shapes.title.text = '雙圖表'
+        for idx, (series_name, x) in enumerate([('系列甲', 0.6), ('系列乙', 4.5)]):
+            data = CategoryChartData()
+            data.categories = ['Q1', 'Q2']
+            data.add_series(series_name, (1 + idx, 2 + idx))
+            slide.shapes.add_chart(
+                XL_CHART_TYPE.COLUMN_CLUSTERED,
+                Inches(x),
+                Inches(1.5),
+                Inches(3.5),
+                Inches(3),
+                data,
+            )
+        path = dest / 'fixture_two_charts.pptx'
+        prs.save(str(path))
+        return path
+
+    if name == 'long_text_500':
+        slide = prs.slides.add_slide(blank)
+        slide.shapes.title.text = '長文'
+        body = slide.shapes.add_textbox(Inches(0.6), Inches(1.2), Inches(8), Inches(5))
+        body.text_frame.word_wrap = True
+        paragraph = body.text_frame.paragraphs[0]
+        run = paragraph.add_run()
+        run.text = '測' * 520
+        run.font.size = Pt(14)
+        path = dest / 'fixture_long_text.pptx'
+        prs.save(str(path))
+        return path
+
+    raise ValueError(f'unknown stress fixture: {name}')
+
+
+def _solid_png(path: Path, *, color: tuple[int, int, int]) -> str:
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError('Pillow required for stress fixtures') from exc
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new('RGB', (32, 32), color)
+    img.save(path)
+    return str(path)
+
+
+def _evaluate_stress_fixture(name: str, converted: Path, source: Path) -> tuple[bool, str]:
+    from pptx import Presentation
+
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    if name == 'overlapping_pictures':
+        prs = Presentation(str(converted))
+        pics = [s for s in prs.slides[0].shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        return (len(pics) >= 2, f'picture_count={len(pics)}')
+
+    if name == 'words_plus_picture':
+        blob = _collect_visible_text(Presentation(str(converted)))
+        has_words = '週報摘要' in blob
+        has_pic = any(
+            s.shape_type == MSO_SHAPE_TYPE.PICTURE for s in Presentation(str(converted)).slides[0].shapes
+        )
+        ok = has_words and has_pic
+        return (ok, f'words={has_words} picture={has_pic}')
+
+    if name == 'off_canvas_text_picture':
+        prs = Presentation(str(converted))
+        max_x = int(prs.slide_width)
+        for shape in prs.slides[0].shapes:
+            if getattr(shape, 'has_text_frame', False):
+                if int(shape.left) + int(shape.width) > max_x + 50000:
+                    return (False, 'text remains off-canvas')
+                if '畫布外' in (shape.text_frame.text or '') and int(shape.left) > max_x:
+                    return (False, 'off-canvas label still outside')
+        return (True, 'on-canvas')
+
+    if name == 'overlapping_bar_charts':
+        names = _series_names(converted)
+        ok = '系列甲' in names and '系列乙' in names
+        return (ok, f'series={names}')
+
+    if name == 'long_text_500':
+        bottom = _shape_bottom_max(converted)
+        prs = Presentation(str(converted))
+        max_y = int(prs.slide_height)
+        min_pt = _min_body_pt(converted)
+        blob = _collect_visible_text(prs)
+        ok = bottom <= max_y + 50000 and min_pt >= MIN_BODY_PT and len(blob) >= 500
+        return (ok, f'bottom={bottom} max_y={max_y} min_pt={min_pt} chars={len(blob)}')
+
+    return (False, 'unknown fixture')
+
+
+def stress_company(*, artifacts_dir: str | Path) -> dict[str, Any]:
+    root = Path(artifacts_dir).expanduser().resolve(strict=False)
+    if not any(_is_within(root, out_root) for out_root in OUTPUT_ROOTS()):
+        raise ValueError(f'artifacts_dir is outside approved roots: {root}')
+    if ' ' in str(root):
+        raise ValueError('artifacts_dir path must not contain spaces')
+    fixture_root = root / 'pptx_company_convert_stress'
+    fixture_root.mkdir(parents=True, exist_ok=True)
+    template_info, _template = _template_hashes()
+    cases = (
+        'overlapping_pictures',
+        'words_plus_picture',
+        'off_canvas_text_picture',
+        'overlapping_bar_charts',
+        'long_text_500',
+    )
+    results: list[dict[str, Any]] = []
+    for case in cases:
+        source = _write_stress_fixture(case, fixture_root)
+        out = fixture_root / f'converted_{case}.pptx'
+        conv = convert_company(source_path=source, output_path=out, overwrite=True)
+        passed, reason = _evaluate_stress_fixture(case, out, source)
+        results.append(
+            {
+                'fixture': case,
+                'pass': passed and conv.get('status') == 'ok',
+                'reason': reason if passed else f'{reason}; convert_status={conv.get("status")}',
+                'source': str(source),
+                'output': str(out),
+            }
+        )
+    report_path = fixture_root / 'stress_report.json'
+    report_path.write_text(json.dumps(results, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    all_ok = all(row['pass'] for row in results)
+    return _base_receipt(
+        action='stress',
+        status='ok' if all_ok else 'blocked',
+        template=template_info,
+        stress_report=str(report_path),
+        results=results,
+    )
+
+
+def run_action(
+    *,
+    action: str,
+    source_path: str | Path | None = None,
+    output_path: str | Path | None = None,
+    artifacts_dir: str | Path | None = None,
+    source_sha256: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    action = str(action or 'inspect').strip().lower()
+    if action == 'inspect':
+        if source_path is None:
+            raise ValueError('source_path is required for action=inspect')
+        return inspect_company(source_path=source_path)
+    if action == 'convert':
+        if source_path is None or output_path is None:
+            raise ValueError('source_path and output_path are required for action=convert')
+        return convert_company(
+            source_path=source_path,
+            output_path=output_path,
+            source_sha256=source_sha256,
+            overwrite=overwrite,
+        )
+    if action == 'stress':
+        if artifacts_dir is None:
+            raise ValueError('artifacts_dir is required for action=stress')
+        return stress_company(artifacts_dir=artifacts_dir)
+    raise ValueError('action must be one of: inspect, convert, stress')

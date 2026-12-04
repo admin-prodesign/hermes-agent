@@ -1,5 +1,5 @@
 from __future__ import annotations
-__all__ = ['_apps_script_file', '_apps_script_patch_plan', '_apps_script_project', '_apps_script_registered_projects', '_apps_script_stage_file_plan', '_apps_script_syntax_check', '_apps_script_verify', '_appsheet_hr_employee_compare_value', '_appsheet_hr_employee_plan', '_appsheet_hr_employee_subset', '_appsheet_quote', '_case_payload', '_execute_bulk_create_cases', '_find_case_by_id', '_find_case_by_parent_and_title', '_load_appsheet_record_ops_module', '_plan_bulk_create_cases', '_push_apps_script_content', '_safe_staged_source_path', '_validate_bulk_case_payload', 'apps_script_project_ops', 'appsheet_record_ops', 'call_function_twin', 'pd_one_3mf_slicer_inspect', 'pd_one_appsheet_definition_apply_approved', 'pd_one_appsheet_definition_inspect', 'pd_one_appsheet_hr_employee_patch', 'pd_one_appsheet_incident_morning_briefing_qa', 'pd_one_appsheet_table_probe', 'pd_one_artifact_base64_encode', 'pd_one_artifact_identity_inventory', 'pd_one_doc_build_artifact', 'pd_one_doc_detect_format', 'pd_one_doc_extract', 'pd_one_docx_body_xml_inspect', 'pd_one_docx_exact_text_patch', 'pd_one_docx_inspect', 'pd_one_docx_layout_patch', 'pd_one_docx_table_search', 'pd_one_docx_table_structure', 'pd_one_drive_acl_authorize', 'pd_one_ecrn_docx_unique_text_patch', 'pd_one_employee_watch', 'pd_one_equipment_workbook_build', 'pd_one_gateway_restart', 'pd_one_item_number_historical_sample_summary', 'pd_one_item_number_local_fixture_copy', 'pd_one_item_number_render_qa_status', 'pd_one_item_number_windows_excel_qa', 'pd_one_item_number_workflow_check', 'pd_one_item_number_xlsx_compiler', 'pd_one_json_html_artifact_build', 'pd_one_legacy_xls_inspect', 'pd_one_local_artifact_copy', 'pd_one_local_video_compose', 'pd_one_office_convert_to_pdf', 'pd_one_office_deb_contents', 'pd_one_office_docprops_inspect', 'pd_one_office_file_ops', 'pd_one_office_html_to_docx', 'pd_one_office_toolchain_status', 'pd_one_office_visual_qa', 'pd_one_origin_thread_media_deliver', 'pd_one_portal_module_change_authorize', 'pd_one_pptx_exact_text_patch', 'pd_one_pptx_from_template', 'pd_one_pptx_inspect', 'pd_one_pptx_ooxml_text_inspect', 'pd_one_sip_thread_index_audit', 'pd_one_sip_thread_index_build', 'pd_one_svg_artifact_inspect', 'pd_one_svg_embed_image', 'pd_one_typhoon_automation', 'pd_one_video_frame_sample', 'pd_one_work_manual_change_authorize', 'pd_one_xlsx_workbook_inspect', 'worker_scheduling_apps_script_patch', 'worker_scheduling_setup_rules']
+__all__ = ['_apps_script_file', '_apps_script_patch_plan', '_apps_script_project', '_apps_script_registered_projects', '_apps_script_stage_file_plan', '_apps_script_syntax_check', '_apps_script_verify', '_appsheet_hr_employee_compare_value', '_appsheet_hr_employee_plan', '_appsheet_hr_employee_subset', '_appsheet_quote', '_case_payload', '_execute_bulk_create_cases', '_find_case_by_id', '_find_case_by_parent_and_title', '_load_appsheet_record_ops_module', '_plan_bulk_create_cases', '_push_apps_script_content', '_safe_staged_source_path', '_validate_bulk_case_payload', 'apps_script_project_ops', 'appsheet_record_ops', 'call_function_twin', 'pd_one_3mf_slicer_inspect', 'pd_one_appsheet_definition_apply_approved', 'pd_one_appsheet_definition_inspect', 'pd_one_appsheet_hr_employee_patch', 'pd_one_appsheet_incident_morning_briefing_qa', 'pd_one_appsheet_table_probe', 'pd_one_artifact_base64_encode', 'pd_one_artifact_identity_inventory', 'pd_one_doc_build_artifact', 'pd_one_doc_detect_format', 'pd_one_doc_extract', 'pd_one_docx_body_xml_inspect', 'pd_one_docx_exact_text_patch', 'pd_one_docx_inspect', 'pd_one_docx_layout_patch', 'pd_one_docx_table_search', 'pd_one_docx_table_structure', 'pd_one_drive_acl_authorize', 'pd_one_ecrn_docx_unique_text_patch', 'pd_one_employee_watch', 'pd_one_equipment_workbook_build', 'pd_one_gateway_restart', 'pd_one_item_number_historical_sample_summary', 'pd_one_item_number_local_fixture_copy', 'pd_one_item_number_render_qa_status', 'pd_one_item_number_windows_excel_qa', 'pd_one_item_number_workflow_check', 'pd_one_item_number_xlsx_compiler', 'pd_one_json_html_artifact_build', 'pd_one_legacy_xls_inspect', 'pd_one_local_artifact_copy', 'pd_one_local_video_compose', 'pd_one_office_convert_to_pdf', 'pd_one_office_deb_contents', 'pd_one_office_docprops_inspect', 'pd_one_office_file_ops', 'pd_one_office_html_to_docx', 'pd_one_office_toolchain_status', 'pd_one_office_visual_qa', 'pd_one_origin_thread_media_deliver', 'pd_one_portal_module_change_authorize', 'pd_one_pptx_exact_text_patch', 'pd_one_pptx_company_convert', 'pd_one_pptx_from_template', 'pd_one_pptx_inspect', 'pd_one_pptx_ooxml_text_inspect', 'pd_one_sip_thread_index_audit', 'pd_one_sip_thread_index_build', 'pd_one_svg_artifact_inspect', 'pd_one_svg_embed_image', 'pd_one_typhoon_automation', 'pd_one_video_frame_sample', 'pd_one_work_manual_change_authorize', 'pd_one_xlsx_workbook_inspect', 'worker_scheduling_apps_script_patch', 'worker_scheduling_setup_rules']
 import logging
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import hashlib
@@ -993,6 +993,33 @@ def pd_one_pptx_exact_text_patch(input_path: str, replacements: list[list[str]],
     if overwrite:
         cmd.append('--overwrite')
     return run_json(cmd, timeout=300)
+
+def pd_one_pptx_company_convert(source_path: Optional[str]=None, action: str='inspect', output_path: Optional[str]=None, artifacts_dir: Optional[str]=None, source_sha256: Optional[str]=None, overwrite: bool=False) -> str:
+    """Inspect, convert, or stress company-template PPTX migration without starting a model.
+
+    Picture-only decks are refused on convert. Sources and the firm template are never overwritten.
+  """
+    action = str(action or 'inspect').strip().lower()
+    if action not in {'inspect', 'convert', 'stress'}:
+        raise ValueError('action must be one of: inspect, convert, stress')
+    if action in {'inspect', 'convert'} and not source_path:
+        raise ValueError('source_path is required for action=inspect and action=convert')
+    if action == 'convert' and not output_path:
+        raise ValueError('output_path is required for action=convert')
+    if action == 'stress' and not artifacts_dir:
+        raise ValueError('artifacts_dir is required for action=stress')
+    cmd = [sys.executable, str(SAFE_OPS()), 'pptx-company-convert', '--action', action]
+    if source_path:
+        cmd += ['--source', source_path]
+    if output_path:
+        cmd += ['--out', output_path]
+    if artifacts_dir:
+        cmd += ['--artifacts-dir', artifacts_dir]
+    if source_sha256:
+        cmd += ['--source-sha256', source_sha256]
+    if overwrite:
+        cmd.append('--overwrite')
+    return run_json(cmd, timeout=600)
 
 def pd_one_pptx_from_template(template_path: str, action: str='inspect', mode: str='apply', source_path: Optional[str]=None, output_path: Optional[str]=None, source_sha256: Optional[str]=None, overwrite: bool=False) -> str:
     """Inspect or stage a PPTX cloned from a POTX/PPTX, or apply that template onto a source deck.
