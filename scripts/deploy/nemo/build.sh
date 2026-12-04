@@ -155,6 +155,7 @@ method="$(nemo_python "${acquire_args[@]}")"
 printf '%s\n' "source ${method}"
 
 write_build_manifest() {
+  audit_prepare "${audit}/manifest.json"
   nemo_python -m scripts.deploy.nemo.cli manifest-set \
     --path "${audit}/manifest.json" \
     --set "build=${build}" \
@@ -238,6 +239,7 @@ fi
 # still reapplies the lock overrides so browser-harness's remaining
 # pillow==12.3.0 metadata cannot win (same seam as pm/environment.py).
 [[ -f "${staging}/uv.lock" ]] || die "source tree has no uv.lock"
+audit_prepare "${audit}/overrides.txt"
 nemo_python -m scripts.deploy.nemo.cli uv-overrides \
   --lock "${staging}/uv.lock" --output "${audit}/overrides.txt"
 install_args=(pip install --python "${venv_python}")
@@ -245,7 +247,9 @@ if [[ -s "${audit}/overrides.txt" ]]; then
   install_args+=(--overrides "${audit}/overrides.txt")
 fi
 if [[ -n "${previous_path}" && -f "${previous_path}/freeze.txt" ]]; then
-  cp "${previous_path}/freeze.txt" "${audit}/old-freeze.txt"
+  audit_prepare "${audit}/old-freeze.txt"
+  cp -f "${previous_path}/freeze.txt" "${audit}/old-freeze.txt"
+  audit_prepare "${audit}/constraints.txt"
   nemo_python -m scripts.deploy.nemo.cli freeze-constraint \
     --input "${audit}/old-freeze.txt" --output "${audit}/constraints.txt" \
     --drop-overrides "${audit}/overrides.txt" \
@@ -259,9 +263,11 @@ install_args+=(-e ".[${extra}]")
   cd "${staging}"
   uv "${install_args[@]}"
 )
+audit_prepare "${audit}/freeze.txt"
 uv pip freeze --python "${venv_python}" > "${audit}/freeze.txt"
-cp "${audit}/freeze.txt" "${staging}/freeze.txt"
+cp -f "${audit}/freeze.txt" "${staging}/freeze.txt"
 if [[ -f "${audit}/old-freeze.txt" ]]; then
+  audit_prepare "${audit}/freeze-diff.txt"
   nemo_python -m scripts.deploy.nemo.cli freeze-compare \
     --old "${audit}/old-freeze.txt" --new "${audit}/freeze.txt" \
     --report "${audit}/freeze-diff.txt"
@@ -363,5 +369,6 @@ manifest_args=(
 if [[ -n "${previous_name}" ]]; then
   manifest_args+=(--set "previous=${previous_name}")
 fi
+audit_prepare "${audit}/manifest.json"
 nemo_python "${manifest_args[@]}"
 printf '%s\n' "published ${release_path}"
