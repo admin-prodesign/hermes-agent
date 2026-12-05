@@ -37,7 +37,8 @@ FINDING_CAP = 5
 ERROR_LIMIT = 200
 DETAIL_LIMIT = 500
 SUMMARY_LIMIT = 200
-NOTIFY_REMIND_SECONDS = 24 * 3600
+# Unchanged facts page again after a week. 0 or "off" disables the reminder.
+NOTIFY_REMIND_SECONDS = 7 * 24 * 3600
 _TAIPEI = ZoneInfo("Asia/Taipei")
 _DEFAULT_STATE = Path(
     "/home/prodesign/.hermes/state/failure-autofix-admission/state.json"
@@ -266,6 +267,72 @@ def facts_fingerprint(alert: dict[str, Any]) -> str:
     return critical_fingerprint(alert)
 
 
+def _remind_window_seconds() -> float | None:
+    """Reminder interval. ``0`` or ``off`` disables unchanged re-posts."""
+    raw: Any = NOTIFY_REMIND_SECONDS
+    if isinstance(raw, str):
+        token = raw.strip().lower()
+        if token in {"0", "off"}:
+            return None
+        raw = float(token)
+    if raw is None or raw <= 0:
+        return None
+    return float(raw)
+
+
+def _unchanged_reminder_due(last_at: float | None, now: float) -> bool:
+    window = _remind_window_seconds()
+    if window is None or last_at is None:
+        return False
+    return now - last_at >= window
+
+
+def _raw_finding_dicts(alert: dict[str, Any]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for container in _containers(alert):
+        for key in ("findings", "details"):
+            for item in _finding_items(container.get(key)):
+                if isinstance(item, dict):
+                    found.append(item)
+    return found
+
+
+def _stored_fp_blank(item: dict[str, Any], key: str) -> bool:
+    return key in item and not str(item.get(key) or "").strip()
+
+
+def _blank_stored_fingerprint(alert: dict[str, Any]) -> bool:
+    """True when a finding's stored fingerprint or last_seen_fingerprint is empty."""
+    for item in _raw_finding_dicts(alert):
+        if _stored_fp_blank(item, "last_seen_fingerprint"):
+            return True
+        if _stored_fp_blank(item, "fingerprint"):
+            return True
+    return False
+
+
+def _fingerprint_from_finding_text(alert: dict[str, Any]) -> str:
+    """Stable id from normalized finding text (case, whitespace, timestamps, ids)."""
+    texts: set[str] = set()
+    for item in _critical_findings(alert):
+        raw = item.error or item.action or item.kind
+        normalized = _normalize_fingerprint_message(raw).lower()
+        if normalized:
+            texts.add(normalized)
+    if not texts:
+        return ""
+    digest = hashlib.sha256("\n".join(sorted(texts)).encode("utf-8")).hexdigest()
+    return digest[:32]
+
+
+def _page_fingerprint(alert: dict[str, Any]) -> str:
+    if _blank_stored_fingerprint(alert):
+        derived = _fingerprint_from_finding_text(alert)
+        if derived:
+            return derived
+    return facts_fingerprint(alert)
+
+
 def _normalize_condition_key_text(text: str) -> str:
     msg = redact(str(text or ""))
     msg = _FP_TS.sub("<ts>", msg)
@@ -475,7 +542,7 @@ def evaluate_page_emit(
     """Return whether to emit a human page (per condition_key facts fingerprint)."""
     now = time.time() if now is None else now
     condition_key = normalize_condition_key(alert)
-    fingerprint = facts_fingerprint(alert)
+    fingerprint = _page_fingerprint(alert)
     slot = _load_condition_notify_slot(condition_key, state_path=state_path)
     state_unreadable = slot is None
     if state_unreadable:
@@ -483,6 +550,7 @@ def evaluate_page_emit(
     elif not slot.get("last_notified_fingerprint"):
         slot = {**slot, **_legacy_notify_slot(signature, state_path=state_path)}
     last_fp = str(slot.get("last_notified_fingerprint") or "")
+    seen_fp = str(slot.get("last_seen_fingerprint") or "")
     prev_keys = {
         str(key)
         for key in (slot.get("last_notified_critical_keys") or [])
@@ -528,7 +596,9 @@ def evaluate_page_emit(
             change=change,
         )
 
-    if not last_fp:
+    # A repeat of the same fingerprint is not a new page just because
+    # last_notified_fingerprint has not been recorded yet.
+    if not last_fp and fingerprint != seen_fp:
         _persist_condition_seen(
             condition_key,
             fingerprint=fingerprint,
@@ -541,12 +611,9 @@ def evaluate_page_emit(
             change=change,
         )
 
-    if fingerprint == last_fp:
+    if fingerprint == last_fp or fingerprint == seen_fp:
         last_at = _epoch(slot.get("last_notified_at"))
-        if (
-            last_at is not None
-            and now - last_at >= NOTIFY_REMIND_SECONDS
-        ):
+        if _unchanged_reminder_due(last_at, now):
             _persist_condition_seen(
                 condition_key,
                 fingerprint=fingerprint,

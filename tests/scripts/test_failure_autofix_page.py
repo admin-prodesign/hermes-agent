@@ -557,6 +557,90 @@ def test_identical_repeat_suppressed_even_when_signature_differs(
     assert verdict.reason == "suppressed_unchanged"
 
 
+def test_unchanged_fingerprint_waits_seven_days_not_24h(
+    tmp_path: Path, monkeypatch
+):
+    state = tmp_path / "state.json"
+    monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))
+    alert = _supervisor_alert([CRITICAL_CRON])
+    fp = critical_fingerprint(alert)
+    base = 1_700_000_000.0
+    record_notified_critical_fingerprint(
+        PACKETIZER_CONDITION_KEY,
+        fp,
+        critical_keys=critical_finding_keys(alert),
+        state_path=state,
+        now=base,
+    )
+    early = evaluate_page_emit(
+        alert,
+        PACKETIZER_SIGNATURE,
+        state_path=state,
+        now=base + 24 * 3600 + 1,
+    )
+    assert not early.emit
+    week = evaluate_page_emit(
+        alert,
+        PACKETIZER_SIGNATURE,
+        state_path=state,
+        now=base + 7 * 24 * 3600,
+    )
+    assert week.emit
+    assert week.reason == "still_present_24h"
+
+
+def _blank_fp_finding(message: str) -> dict:
+    return {
+        "severity": "critical",
+        "scope": "pdone",
+        "automation": "worker",
+        "message": message,
+        "fingerprint": "",
+        "last_seen_fingerprint": "",
+    }
+
+
+def _blank_fp_alert(*messages: str) -> dict:
+    return {
+        "source": "monitor",
+        "condition_key": "blank-fp-lane",
+        "summary": "needs decision",
+        "findings": [_blank_fp_finding(message) for message in messages],
+    }
+
+
+def test_blank_fingerprint_same_normalized_text_dedups(tmp_path: Path):
+    state = tmp_path / "state.json"
+    state.write_text("{}\n", encoding="utf-8")
+    same_a = "Cron Failed   at 2026-12-01T10:00:00+00:00 id deadbeef01234567"
+    same_b = "cron failed at 2026-12-02T08:30:00Z id ABCDEF0123456789"
+    other = "disk quota exceeded on the build volume"
+    base = 1_700_000_000.0
+    first = evaluate_page_emit(
+        _blank_fp_alert(same_a),
+        "blank-fp",
+        state_path=state,
+        now=base,
+    )
+    assert first.emit
+    second = evaluate_page_emit(
+        _blank_fp_alert(same_a, same_b),
+        "blank-fp",
+        state_path=state,
+        now=base + 30,
+    )
+    assert not second.emit
+    assert second.fingerprint == first.fingerprint
+    third = evaluate_page_emit(
+        _blank_fp_alert(other),
+        "blank-fp",
+        state_path=state,
+        now=base + 60,
+    )
+    assert third.emit
+    assert third.fingerprint != first.fingerprint
+
+
 def test_still_present_24h_re_remind(tmp_path: Path, monkeypatch):
     state = tmp_path / "state.json"
     monkeypatch.setenv("FAILURE_AUTOFIX_ADMISSION_STATE", str(state))

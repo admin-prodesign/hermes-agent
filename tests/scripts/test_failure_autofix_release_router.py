@@ -38,7 +38,12 @@ from scripts import hermes_autonomous_supervisor as supervisor
 from scripts.deploy.nemo import profile_scripts
 from scripts.deploy.nemo.cli import main as deploy_main
 from scripts.hermes_release_paths import resolve_release_root
-from scripts.pd_one_notification_router import main as router_main
+from scripts.pd_one_notification_router import (
+    flush_held,
+    main as router_main,
+    render_message,
+    send_route,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -393,3 +398,107 @@ def test_cutover_copies_failure_autofix_scripts_into_the_profile(
     assert "pre_targets" in copied
     assert (home / "scripts" / "neo_watch_webhook.py").is_file()
     assert (home / "scripts" / "failure_autofix_first_pass.py").is_file()
+
+
+def _mattermost_routes(home: Path) -> Path:
+    path = home / "config" / "notification-routes.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "routes": {
+                    "pd_one_failure_escalations": {
+                        "targets": ["mattermost:chan-admin"],
+                        "primary": {
+                            "target": "mattermost:chan-admin",
+                            "mention": "@andy",
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _capture_mattermost(monkeypatch) -> list[tuple[str, str]]:
+    posts: list[tuple[str, str]] = []
+
+    def capture(channel, message, dry_run=False):
+        posts.append((channel, message))
+        return {"status": "dry-run-ok"}
+
+    monkeypatch.setattr(
+        "scripts.pd_one_notification_router.deliver_mattermost",
+        capture,
+    )
+    return posts
+
+
+_MM_SUMMARY = "Needs decision"
+_MM_BODY = "page body for the operator"
+_MM_MENTION = "@andy"
+
+
+def test_flush_held_mattermost_post_includes_body_and_mention(
+    tmp_path: Path, monkeypatch
+) -> None:
+    home = tmp_path / "hermes"
+    routes = _mattermost_routes(home)
+    state_path = home / "state" / "pd_one_notification_router" / "state.json"
+    state_path.parent.mkdir(parents=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "acked": [],
+                "held_for_neo": [
+                    {
+                        "route": "pd_one_failure_escalations",
+                        "correlation_key": "corr-1",
+                        "hold_until": "2020-01-01T00:00:00+00:00",
+                        "event": {
+                            "summary": _MM_SUMMARY,
+                            "message": _MM_BODY,
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    posts = _capture_mattermost(monkeypatch)
+    released = flush_held(home, dry_run=True, registry_path=routes)
+    assert released == 1
+    assert len(posts) == 1
+    channel, message = posts[0]
+    assert channel == "chan-admin"
+    assert message == render_message(_MM_SUMMARY, _MM_BODY, _MM_MENTION)
+    assert _MM_BODY in message
+    assert _MM_MENTION in message
+
+
+def test_send_route_direct_mattermost_post_includes_body_and_mention(
+    tmp_path: Path, monkeypatch
+) -> None:
+    home = tmp_path / "hermes"
+    routes = _mattermost_routes(home)
+    posts = _capture_mattermost(monkeypatch)
+    result = send_route(
+        home,
+        "pd_one_failure_escalations",
+        {
+            "summary": _MM_SUMMARY,
+            "message": _MM_BODY,
+            "severity": "error",
+        },
+        dry_run=True,
+        registry_path=routes,
+    )
+    assert result["status"] == "delivered"
+    assert len(posts) == 1
+    _channel, message = posts[0]
+    assert message == render_message(_MM_SUMMARY, _MM_BODY, _MM_MENTION)
+    assert _MM_BODY in message
+    assert _MM_MENTION in message
