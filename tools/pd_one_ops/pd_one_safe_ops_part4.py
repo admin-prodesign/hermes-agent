@@ -1,5 +1,5 @@
 from __future__ import annotations
-__all__ = ['_load_docs_api_module', '_load_pptx_company_convert_module', '_load_pptx_exact_text_patch_module', '_load_pptx_from_template_module', '_load_sip_thread_index_module', '_load_typhoon_automation_module', '_run_typhoon_sweep_case', '_sip_thread_index_input_paths', '_sip_thread_index_noise_marker', '_summarize_typhoon_plan', 'build_parser', 'cmd_docx_exact_text_patch', 'cmd_drive_acl_authorize', 'cmd_google_docs_metadata_inspect', 'cmd_portal_module_change_authorize', 'cmd_pptx_company_convert', 'cmd_pptx_exact_text_patch', 'cmd_pptx_from_template', 'cmd_sip_thread_index_audit', 'cmd_sip_thread_index_build', 'cmd_typhoon_automation', 'cmd_work_manual_change_authorize', 'cmd_yammer_archive_search', 'main']
+__all__ = ['_load_docs_api_module', '_load_pptx_company_convert_module', '_load_pptx_employee_module', '_load_pptx_exact_text_patch_module', '_load_pptx_from_template_module', '_load_sip_thread_index_module', '_load_typhoon_automation_module', '_run_typhoon_sweep_case', '_sip_thread_index_input_paths', '_sip_thread_index_noise_marker', '_summarize_typhoon_plan', 'build_parser', 'cmd_docx_exact_text_patch', 'cmd_drive_acl_authorize', 'cmd_google_docs_metadata_inspect', 'cmd_portal_module_change_authorize', 'cmd_pptx', 'cmd_pptx_company_convert', 'cmd_pptx_exact_text_patch', 'cmd_pptx_from_template', 'cmd_sip_thread_index_audit', 'cmd_sip_thread_index_build', 'cmd_typhoon_automation', 'cmd_work_manual_change_authorize', 'cmd_yammer_archive_search', 'main']
 import logging
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import argparse
@@ -117,6 +117,43 @@ def _load_pptx_company_convert_module() -> Any:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+def _load_pptx_employee_module() -> Any:
+    script = PPTX_EMPLOYEE_SCRIPT()
+    if not script.is_file():
+        script = Path(__file__).resolve().parent / 'pd_one_pptx.py'
+    if not script.is_file():
+        fail(f'PPTX employee wrapper not found: {PPTX_EMPLOYEE_SCRIPT()}')
+    tools_dir = str(ROOT() / 'tools')
+    if tools_dir not in sys.path:
+        sys.path.append(tools_dir)
+    spec = importlib.util.spec_from_file_location('pdone_pptx_employee', script)
+    if spec is None or spec.loader is None:
+        fail(f'could not load PPTX employee wrapper: {script}')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+def cmd_pptx(args: argparse.Namespace) -> None:
+    """Unified employee PPTX: list, convert, generate, or edit."""
+    try:
+        result = _load_pptx_employee_module().run_action(
+            action=args.action,
+            source_path=args.source,
+            output_path=args.out,
+            spec=args.spec,
+            input_path=args.input,
+            replacements=args.replace,
+            source_sha256=args.source_sha256,
+            overwrite=bool(args.overwrite),
+        )
+    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        logging.getLogger('pd_one_ops').exception('pd one command failed')
+        fail(str(exc))
+    emit(result)
+    if result.get('status') != 'ok':
+        raise SystemExit(1)
 
 def cmd_pptx_company_convert(args: argparse.Namespace) -> None:
     """Inspect, convert, or stress-test company-template PPTX migration."""
@@ -1023,6 +1060,19 @@ def build_parser():
         p.add_argument('--source-sha256', help='Optional current source SHA-256 guard')
         p.add_argument('--overwrite', action='store_true', help='Allow replacing an existing staged output')
         p.set_defaults(func=cmd_pptx_company_convert)
+        p = sub.add_parser(
+            'pptx',
+            help='Employee unified PPTX tool: list, convert, generate, or edit without starting a model',
+        )
+        p.add_argument('--action', choices=['list', 'convert', 'generate', 'edit'], required=True)
+        p.add_argument('--source', help='Source PPTX for action=convert')
+        p.add_argument('--input', help='Source PPTX for action=edit')
+        p.add_argument('--out', help='Staged output .pptx for convert, generate, or edit')
+        p.add_argument('--spec', help='JSON generate spec for action=generate')
+        p.add_argument('--replace', nargs=2, action='append', metavar=('OLD_TEXT', 'NEW_TEXT'), help='Visible replacement pair for action=edit')
+        p.add_argument('--source-sha256', help='Optional current source SHA-256 guard')
+        p.add_argument('--overwrite', action='store_true', help='Allow replacing an existing staged output')
+        p.set_defaults(func=cmd_pptx)
         p = sub.add_parser('sip-thread-index-build', help='Build the sanitized SIP discussion-thread workbook')
         p.set_defaults(func=cmd_sip_thread_index_build)
         p = sub.add_parser('sip-thread-index-audit', help='Audit the fixed SIP thread JSON inputs for malformed, noisy, and conflicting rows')

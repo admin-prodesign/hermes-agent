@@ -1,5 +1,5 @@
 from __future__ import annotations
-__all__ = ['_apps_script_file', '_apps_script_patch_plan', '_apps_script_project', '_apps_script_registered_projects', '_apps_script_stage_file_plan', '_apps_script_syntax_check', '_apps_script_verify', '_appsheet_hr_employee_compare_value', '_appsheet_hr_employee_plan', '_appsheet_hr_employee_subset', '_appsheet_quote', '_case_payload', '_execute_bulk_create_cases', '_find_case_by_id', '_find_case_by_parent_and_title', '_load_appsheet_record_ops_module', '_plan_bulk_create_cases', '_push_apps_script_content', '_safe_staged_source_path', '_validate_bulk_case_payload', 'apps_script_project_ops', 'appsheet_record_ops', 'call_function_twin', 'pd_one_3mf_slicer_inspect', 'pd_one_appsheet_definition_apply_approved', 'pd_one_appsheet_definition_inspect', 'pd_one_appsheet_hr_employee_patch', 'pd_one_appsheet_incident_morning_briefing_qa', 'pd_one_appsheet_table_probe', 'pd_one_artifact_base64_encode', 'pd_one_artifact_identity_inventory', 'pd_one_doc_build_artifact', 'pd_one_doc_detect_format', 'pd_one_doc_extract', 'pd_one_docx_body_xml_inspect', 'pd_one_docx_exact_text_patch', 'pd_one_docx_inspect', 'pd_one_docx_layout_patch', 'pd_one_docx_table_search', 'pd_one_docx_table_structure', 'pd_one_drive_acl_authorize', 'pd_one_ecrn_docx_unique_text_patch', 'pd_one_employee_watch', 'pd_one_equipment_workbook_build', 'pd_one_gateway_restart', 'pd_one_item_number_historical_sample_summary', 'pd_one_item_number_local_fixture_copy', 'pd_one_item_number_render_qa_status', 'pd_one_item_number_windows_excel_qa', 'pd_one_item_number_workflow_check', 'pd_one_item_number_xlsx_compiler', 'pd_one_json_html_artifact_build', 'pd_one_legacy_xls_inspect', 'pd_one_local_artifact_copy', 'pd_one_local_video_compose', 'pd_one_office_convert_to_pdf', 'pd_one_office_deb_contents', 'pd_one_office_docprops_inspect', 'pd_one_office_file_ops', 'pd_one_office_html_to_docx', 'pd_one_office_toolchain_status', 'pd_one_office_visual_qa', 'pd_one_origin_thread_media_deliver', 'pd_one_portal_module_change_authorize', 'pd_one_pptx_exact_text_patch', 'pd_one_pptx_company_convert', 'pd_one_pptx_from_template', 'pd_one_pptx_inspect', 'pd_one_pptx_ooxml_text_inspect', 'pd_one_sip_thread_index_audit', 'pd_one_sip_thread_index_build', 'pd_one_svg_artifact_inspect', 'pd_one_svg_embed_image', 'pd_one_typhoon_automation', 'pd_one_video_frame_sample', 'pd_one_work_manual_change_authorize', 'pd_one_xlsx_workbook_inspect', 'worker_scheduling_apps_script_patch', 'worker_scheduling_setup_rules']
+__all__ = ['_apps_script_file', '_apps_script_patch_plan', '_apps_script_project', '_apps_script_registered_projects', '_apps_script_stage_file_plan', '_apps_script_syntax_check', '_apps_script_verify', '_appsheet_hr_employee_compare_value', '_appsheet_hr_employee_plan', '_appsheet_hr_employee_subset', '_appsheet_quote', '_case_payload', '_execute_bulk_create_cases', '_find_case_by_id', '_find_case_by_parent_and_title', '_load_appsheet_record_ops_module', '_plan_bulk_create_cases', '_push_apps_script_content', '_safe_staged_source_path', '_validate_bulk_case_payload', 'apps_script_project_ops', 'appsheet_record_ops', 'call_function_twin', 'pd_one_3mf_slicer_inspect', 'pd_one_appsheet_definition_apply_approved', 'pd_one_appsheet_definition_inspect', 'pd_one_appsheet_hr_employee_patch', 'pd_one_appsheet_incident_morning_briefing_qa', 'pd_one_appsheet_table_probe', 'pd_one_artifact_base64_encode', 'pd_one_artifact_identity_inventory', 'pd_one_doc_build_artifact', 'pd_one_doc_detect_format', 'pd_one_doc_extract', 'pd_one_docx_body_xml_inspect', 'pd_one_docx_exact_text_patch', 'pd_one_docx_inspect', 'pd_one_docx_layout_patch', 'pd_one_docx_table_search', 'pd_one_docx_table_structure', 'pd_one_drive_acl_authorize', 'pd_one_ecrn_docx_unique_text_patch', 'pd_one_employee_watch', 'pd_one_equipment_workbook_build', 'pd_one_gateway_restart', 'pd_one_item_number_historical_sample_summary', 'pd_one_item_number_local_fixture_copy', 'pd_one_item_number_render_qa_status', 'pd_one_item_number_windows_excel_qa', 'pd_one_item_number_workflow_check', 'pd_one_item_number_xlsx_compiler', 'pd_one_json_html_artifact_build', 'pd_one_legacy_xls_inspect', 'pd_one_local_artifact_copy', 'pd_one_local_video_compose', 'pd_one_office_convert_to_pdf', 'pd_one_office_deb_contents', 'pd_one_office_docprops_inspect', 'pd_one_office_file_ops', 'pd_one_office_html_to_docx', 'pd_one_office_toolchain_status', 'pd_one_office_visual_qa', 'pd_one_origin_thread_media_deliver', 'pd_one_portal_module_change_authorize', 'pd_one_pptx', 'pd_one_pptx_exact_text_patch', 'pd_one_pptx_company_convert', 'pd_one_pptx_from_template', 'pd_one_pptx_inspect', 'pd_one_pptx_ooxml_text_inspect', 'pd_one_sip_thread_index_audit', 'pd_one_sip_thread_index_build', 'pd_one_svg_artifact_inspect', 'pd_one_svg_embed_image', 'pd_one_typhoon_automation', 'pd_one_video_frame_sample', 'pd_one_work_manual_change_authorize', 'pd_one_xlsx_workbook_inspect', 'worker_scheduling_apps_script_patch', 'worker_scheduling_setup_rules']
 import logging
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import hashlib
@@ -967,6 +967,47 @@ def pd_one_docx_exact_text_patch(input_path: str, replacements: list[list[str]],
     if overwrite:
         cmd.append('--overwrite')
     return run_json(cmd, timeout=300)
+
+def pd_one_pptx(action: str, source_path: Optional[str]=None, output_path: Optional[str]=None, spec: Optional[str]=None, input_path: Optional[str]=None, replacements: Optional[list[list[str]]]=None, source_sha256: Optional[str]=None, overwrite: bool=False) -> str:
+    """Unified employee PPTX tool: list, convert, generate, or edit (no model).
+
+    convert delegates to company-template migration; generate authors from a JSON spec
+    with caller-supplied text only; edit stages unique visible-text replacements.
+    """
+    action = str(action or '').strip().lower()
+    if action not in {'list', 'convert', 'generate', 'edit'}:
+        raise ValueError('action must be one of: list, convert, generate, edit')
+    if action == 'convert':
+        if not source_path or not output_path:
+            raise ValueError('source_path and output_path are required for action=convert')
+    if action == 'generate':
+        if not spec or not output_path:
+            raise ValueError('spec and output_path are required for action=generate')
+    if action == 'edit':
+        if not input_path or not output_path or not replacements:
+            raise ValueError('input_path, output_path, and replacements are required for action=edit')
+        if not isinstance(replacements, list) or not 1 <= len(replacements) <= 8:
+            raise ValueError('replacements must contain 1-8 old/new pairs')
+        for pair in replacements:
+            if not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(value, str) for value in pair):
+                raise ValueError('each replacement must be a two-string [old_text, new_text] pair')
+    cmd = [sys.executable, str(SAFE_OPS()), 'pptx', '--action', action]
+    if source_path:
+        cmd += ['--source', source_path]
+    if input_path:
+        cmd += ['--input', input_path]
+    if output_path:
+        cmd += ['--out', output_path]
+    if spec:
+        cmd += ['--spec', spec]
+    if replacements:
+        for pair in replacements:
+            cmd += ['--replace', pair[0], pair[1]]
+    if source_sha256:
+        cmd += ['--source-sha256', source_sha256]
+    if overwrite:
+        cmd.append('--overwrite')
+    return run_json(cmd, timeout=600)
 
 def pd_one_pptx_exact_text_patch(input_path: str, replacements: list[list[str]], action: str='inspect', output_path: Optional[str]=None, source_sha256: Optional[str]=None, overwrite: bool=False) -> str:
     """Inspect or stage 1-8 exact visible-text replacements in a separate local PPTX.
