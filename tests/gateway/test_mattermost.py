@@ -1320,10 +1320,15 @@ class TestMattermostOfflineBackfill:
         adapter = MattermostAdapter(PlatformConfig(enabled=True, token="test-token", extra=merged))
         adapter._bot_user_id = "bot_user_id"
         adapter._bot_username = "hermes-bot"
-        adapter._backfill_watermark_ms = 0
+        adapter._backfill_restart_window_checked = True
         adapter._thread_has_bot_reply_after = AsyncMock(return_value=False)
         adapter._handle_ws_event = AsyncMock()
         return adapter
+
+    def _open_window(self, adapter, *, start_ms=None, end_ms=None):
+        start_ms = start_ms if start_ms is not None else (self.NOW_MS - 20 * 60_000)
+        end_ms = end_ms if end_ms is not None else self.NOW_MS
+        adapter._open_backfill_offline_window(start_ms, end_ms)
 
     def _posts_payload(self, posts):
         order = [p["id"] for p in posts]
@@ -1331,10 +1336,92 @@ class TestMattermostOfflineBackfill:
         return {"order": order, "posts": posts_map}
 
     @pytest.mark.asyncio
-    async def test_dm_without_mention_is_replayed(self, monkeypatch):
+    async def test_connected_without_offline_window_does_not_fetch(self, monkeypatch):
         adapter = self._adapter()
-        recent_ms = self.NOW_MS - 3_600_000
         monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter._ws_session_connected = True
+
+        async def _fail_fetch(*_args, **_kwargs):
+            raise AssertionError("no REST history fetch while connected without an offline window")
+
+        adapter._api_get = AsyncMock(side_effect=_fail_fetch)
+        adapter._api_post = AsyncMock(side_effect=_fail_fetch)
+        assert await adapter._run_backfill_once() == 0
+
+    @pytest.mark.asyncio
+    async def test_restart_with_no_online_state_does_not_fetch(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        adapter = self._adapter()
+        adapter._backfill_restart_window_checked = False
+
+        async def _fail_fetch(*_args, **_kwargs):
+            raise AssertionError("missing online state must not scan history")
+
+        adapter._api_get = AsyncMock(side_effect=_fail_fetch)
+        adapter._api_post = AsyncMock(side_effect=_fail_fetch)
+        assert await adapter._run_backfill_once() == 0
+        assert adapter._backfill_offline_window is None
+
+    @pytest.mark.asyncio
+    async def test_restart_window_uses_persisted_gap_not_six_hours(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        adapter = self._adapter()
+        adapter._backfill_restart_window_checked = False
+        last_online = self.NOW_MS - 20 * 60_000
+        state_path = tmp_path / "state"
+        state_path.mkdir(parents=True)
+        (state_path / "mattermost-backfill-online.json").write_text(
+            json.dumps({"last_online_ms": last_online, "reason": "connected"}), encoding="utf-8"
+        )
+        captured_since = {}
+
+        async def _api_get(path, params=None):
+            if path == "users/me/teams":
+                return []
+            if path == "users/me/channels":
+                return []
+            if path.startswith("channels/") and path.endswith("/posts"):
+                captured_since["since"] = (params or {}).get("since")
+            return {"order": [], "posts": {}}
+
+        adapter._api_get = AsyncMock(side_effect=_api_get)
+        adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
+        await adapter._run_backfill_once()
+        adapter._try_open_restart_backfill_window()
+        assert adapter._backfill_offline_window is not None
+        window_start, _window_end = adapter._backfill_offline_window
+        assert window_start == last_online - 60_000
+        assert window_start > self.NOW_MS - int(adapter._backfill_unreplied_lookback_seconds * 1000)
+
+    @pytest.mark.asyncio
+    async def test_restart_window_clamped_to_six_hour_lookback(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        adapter = self._adapter()
+        adapter._backfill_restart_window_checked = False
+        lookback_ms = int(adapter._backfill_unreplied_lookback_seconds * 1000)
+        stale_online = self.NOW_MS - lookback_ms - 3_600_000
+        state_path = tmp_path / "state"
+        state_path.mkdir(parents=True)
+        (state_path / "mattermost-backfill-online.json").write_text(
+            json.dumps({"last_online_ms": stale_online, "reason": "connected"}), encoding="utf-8"
+        )
+        adapter._api_get = AsyncMock(return_value=[])
+        adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
+        await adapter._run_backfill_once()
+        adapter._try_open_restart_backfill_window()
+        assert adapter._backfill_offline_window is not None
+        window_start, _ = adapter._backfill_offline_window
+        assert window_start == self.NOW_MS - lookback_ms
+
+    @pytest.mark.asyncio
+    async def test_dm_without_mention_is_replayed(self, monkeypatch):
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter = self._adapter()
+        recent_ms = self.NOW_MS - 5 * 60_000
+        self._open_window(adapter)
         adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
         adapter._api_get = AsyncMock(side_effect=lambda path, params=None: (
             [{"id": "team_1"}] if path == "users/me/teams" else
@@ -1354,9 +1441,10 @@ class TestMattermostOfflineBackfill:
 
     @pytest.mark.asyncio
     async def test_free_response_channel_without_mention_is_replayed(self, monkeypatch):
-        adapter = self._adapter({"free_response_channels": ["free_chan"]})
-        recent_ms = self.NOW_MS - 3_600_000
         monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter = self._adapter({"free_response_channels": ["free_chan"]})
+        recent_ms = self.NOW_MS - 5 * 60_000
+        self._open_window(adapter)
 
         async def _api_get(path, params=None):
             if path == "users/me/teams":
@@ -1379,8 +1467,9 @@ class TestMattermostOfflineBackfill:
 
     @pytest.mark.asyncio
     async def test_mention_required_channel_is_not_fetched(self, monkeypatch):
-        adapter = self._adapter({"require_mention": True})
         monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter = self._adapter({"require_mention": True})
+        self._open_window(adapter)
         adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
 
         async def _api_get(path, params=None):
@@ -1397,11 +1486,12 @@ class TestMattermostOfflineBackfill:
         assert adapter._handle_ws_event.await_count == 0
 
     @pytest.mark.asyncio
-    async def test_post_older_than_unreplied_lookback_is_not_replayed_at_watermark_zero(self, monkeypatch):
-        adapter = self._adapter()
-        lookback_ms = int(adapter._backfill_unreplied_lookback_seconds * 1000)
-        too_old_ms = self.NOW_MS - lookback_ms - 60_000
+    async def test_post_outside_offline_window_is_not_replayed(self, monkeypatch):
         monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter = self._adapter()
+        window_start = self.NOW_MS - 30 * 60_000
+        self._open_window(adapter, start_ms=window_start)
+        before_window_ms = window_start - 60_000
 
         async def _api_get(path, params=None):
             if path == "users/me/teams":
@@ -1409,10 +1499,9 @@ class TestMattermostOfflineBackfill:
             if path == "users/me/channels":
                 return [{"id": "dm_chan", "type": "D"}]
             if path == "channels/dm_chan/posts":
-                assert params and params.get("since", 0) >= self.NOW_MS - lookback_ms
                 return self._posts_payload([{
                     "id": "old_dm", "user_id": "user_123", "channel_id": "dm_chan",
-                    "message": "stale", "create_at": too_old_ms, "delete_at": 0,
+                    "message": "stale", "create_at": before_window_ms, "delete_at": 0,
                 }])
             return {}
 
@@ -1424,9 +1513,10 @@ class TestMattermostOfflineBackfill:
 
     @pytest.mark.asyncio
     async def test_post_with_later_bot_reply_is_not_replayed(self, monkeypatch):
-        adapter = self._adapter()
-        recent_ms = self.NOW_MS - 3_600_000
         monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter = self._adapter()
+        recent_ms = self.NOW_MS - 5 * 60_000
+        self._open_window(adapter)
         adapter._thread_has_bot_reply_after = AsyncMock(return_value=True)
 
         async def _api_get(path, params=None):
@@ -1449,9 +1539,10 @@ class TestMattermostOfflineBackfill:
 
     @pytest.mark.asyncio
     async def test_mention_search_replay_still_works(self, monkeypatch):
-        adapter = self._adapter()
-        recent_ms = self.NOW_MS - 3_600_000
         monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter = self._adapter()
+        recent_ms = self.NOW_MS - 5 * 60_000
+        self._open_window(adapter)
         mention_post = {
             "id": "mention_post", "user_id": "user_123", "channel_id": "gated_chan",
             "message": "@hermes-bot need help", "create_at": recent_ms, "delete_at": 0,
@@ -1479,3 +1570,93 @@ class TestMattermostOfflineBackfill:
         assert await adapter._run_backfill_once() == 1
         post = json.loads(adapter._handle_ws_event.await_args.args[0]["data"]["post"])
         assert post["id"] == "mention_post"
+
+    @pytest.mark.asyncio
+    async def test_ws_disconnect_reconnect_scans_gap_then_stops(self, monkeypatch):
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter = self._adapter()
+        gap_start = self.NOW_MS - 5 * 60_000
+        disconnect_ms = self.NOW_MS - 2 * 60_000
+        recent_ms = self.NOW_MS - 90_000
+        adapter._disconnect_started_ms = disconnect_ms
+
+        async def _api_get(path, params=None):
+            if path == "users/me/teams":
+                return []
+            if path == "users/me/channels":
+                return [{"id": "dm_chan", "type": "D"}]
+            if path == "channels/dm_chan/posts":
+                return self._posts_payload([{
+                    "id": "gap_dm", "user_id": "user_123", "channel_id": "dm_chan",
+                    "message": "during outage", "create_at": recent_ms, "delete_at": 0,
+                }])
+            return {}
+
+        adapter._api_get = AsyncMock(side_effect=_api_get)
+        adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
+        adapter._ws_session_connected = True
+        adapter._open_backfill_offline_window(gap_start, self.NOW_MS)
+
+        assert await adapter._run_backfill_once() == 1
+        assert adapter._backfill_offline_window is None
+
+        async def _fail_fetch(*_args, **_kwargs):
+            raise AssertionError("closed window must not fetch on next poll")
+
+        adapter._api_get = AsyncMock(side_effect=_fail_fetch)
+        adapter._api_post = AsyncMock(side_effect=_fail_fetch)
+        adapter._ws_session_connected = True
+        assert await adapter._run_backfill_once() == 0
+
+    @pytest.mark.asyncio
+    async def test_page_cap_continues_with_before_cursor(self, monkeypatch):
+        from plugins.platforms.mattermost.adapter import _BACKFILL_MAX_CHANNEL_PAGES
+
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        adapter = self._adapter()
+        self._open_window(adapter)
+        per_page = adapter._backfill_per_page
+        full_page = per_page
+        channel_id = "busy_chan"
+
+        def _post(post_id, created_ms):
+            return {
+                "id": post_id,
+                "user_id": "user_123",
+                "channel_id": channel_id,
+                "message": "busy",
+                "create_at": created_ms,
+                "delete_at": 0,
+            }
+
+        fetch_calls: list[dict] = []
+
+        async def _api_get(path, params=None):
+            if path == "users/me/teams":
+                return []
+            if path == "users/me/channels":
+                return [{"id": channel_id, "type": "D"}]
+            if path == f"channels/{channel_id}/posts":
+                fetch_calls.append(dict(params or {}))
+                page_idx = len(fetch_calls) - 1
+                order = [f"p{page_idx}_{i}" for i in range(full_page)]
+                posts = {
+                    pid: _post(pid, self.NOW_MS - 60_000 - page_idx * 1_000 - i)
+                    for i, pid in enumerate(order)
+                }
+                return {"order": order, "posts": posts}
+            return {}
+
+        adapter._api_get = AsyncMock(side_effect=_api_get)
+        adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
+
+        await adapter._run_backfill_once()
+        assert len(fetch_calls) == _BACKFILL_MAX_CHANNEL_PAGES
+        assert adapter._backfill_offline_window is not None
+        assert "before" not in fetch_calls[0]
+        oldest_id = f"p{_BACKFILL_MAX_CHANNEL_PAGES - 1}_{full_page - 1}"
+        assert adapter._backfill_channel_before[channel_id] == oldest_id
+
+        first_call_second_cycle = len(fetch_calls)
+        await adapter._run_backfill_once()
+        assert fetch_calls[first_call_second_cycle].get("before") == oldest_id
