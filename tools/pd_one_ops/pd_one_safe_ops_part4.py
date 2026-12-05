@@ -1051,9 +1051,9 @@ def build_parser():
         p.set_defaults(func=cmd_pptx_from_template)
         p = sub.add_parser(
             'pptx-company-convert',
-            help='Inspect, convert, or stress company-template PPTX migration without starting a model',
+            help='List, inspect, convert, or stress company-template PPTX migration (fingerprint-routed)',
         )
-        p.add_argument('--action', choices=['inspect', 'convert', 'stress'], default='inspect')
+        p.add_argument('--action', choices=['list', 'inspect', 'convert', 'stress'], default='inspect')
         p.add_argument('--source', help='Source PPTX under an approved PD One document root')
         p.add_argument('--out', help='Staged output .pptx for action=convert')
         p.add_argument('--artifacts-dir', help='Approved artifacts root for action=stress')
