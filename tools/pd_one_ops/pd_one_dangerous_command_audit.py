@@ -432,6 +432,52 @@ def _looks_like_office_docprops_inspect(command: str) -> bool:
     docprops_member = 'docprops' in text and 'core.xml' in text or ('docprops' in text and 'app.xml' in text)
     return 'zipfile' in text and office_suffix and docprops_member
 
+def _looks_like_pptx_python_visible_edit(command: str) -> bool:
+    text = command.lower()
+    if _looks_like_pptx_inspect(command):
+        return False
+    if _looks_like_pptx_exact_text_patch(command):
+        return False
+    in_roots = any(
+        marker in text
+        for marker in (
+            'cache/documents',
+            '/profiles/pdone/artifacts',
+            '/profiles/pdone/tmp',
+            'workspace-employee/out',
+        )
+    )
+    pptx_lib = any(marker in text for marker in ('from pptx import', 'presentation('))
+    editing = any(marker in text for marker in ('replacements', 'old_text', 'new_text', 'run.text', '.text =')) and any(
+        marker in text for marker in ('replace', 'patch', 'for old', 'pairs')
+    )
+    saving = any(marker in text for marker in ('save_presentation', 'prs.save', '.save('))
+    return in_roots and pptx_lib and '.pptx' in text and editing and saving
+
+def _looks_like_pptx_firm_generate(command: str) -> bool:
+    text = command.lower()
+    if _looks_like_pptx_company_convert(command):
+        return False
+    in_roots = any(
+        marker in text
+        for marker in (
+            'cache/documents',
+            '/profiles/pdone/artifacts',
+            '/profiles/pdone/tmp',
+            'workspace-employee/out',
+            '/profiles/pdone/templates',
+        )
+    )
+    if 'save_presentation' not in text:
+        return False
+    firm = any(
+        marker in text
+        for marker in ('load_firm_presentation', 'firm-template', 'layout_by_name', 'prepare_deck')
+    )
+    return in_roots and firm and 'add_slide' in text and any(
+        marker in text for marker in ('from pptx import', 'presentation(')
+    )
+
 def _looks_like_pptx_company_convert(command: str) -> bool:
     text = command.lower()
     in_roots = any(
@@ -755,9 +801,13 @@ def classify(tool: str, approval: str, error: str, command: str) -> tuple[str, s
             if _looks_like_docx_body_xml_inspection(command):
                 return _PdReturn(('docx_body_xml_inspection_execute_code', 'pd_one_docx_body_xml_inspect', 'Use the bounded admin-only DOCX body paragraph XML inspection wrapper instead of serializing WordprocessingML in execute_code.'))
             if _looks_like_pptx_exact_text_patch(command):
-                return _PdReturn(('pptx_exact_text_patch_execute_code', 'pd_one_pptx_exact_text_patch', 'Use the admin-only exact-text PPTX inspect/stage wrapper; require unique visible matches, preserve the source, and keep delivery separate.'))
+                return _PdReturn(('pptx_exact_text_patch_execute_code', 'pd_one_pptx', 'Use pd_one_pptx action=edit for bounded visible-text replacements; require unique matches, preserve the source, and keep delivery separate.'))
+            if _looks_like_pptx_python_visible_edit(command):
+                return _PdReturn(('pptx_python_visible_edit_execute_code', 'pd_one_pptx', 'Use pd_one_pptx action=edit for bounded visible-text replacements instead of ad hoc python-pptx run edits.'))
             if _looks_like_pptx_company_convert(command):
                 return _PdReturn(('pptx_company_convert_execute_code', 'pd_one_pptx_company_convert', 'Use the bounded company-template PPTX convert wrapper instead of ad hoc python-pptx firm-template migration; never overwrite sources or the sealed template.'))
+            if _looks_like_pptx_firm_generate(command):
+                return _PdReturn(('pptx_firm_generate_execute_code', 'pd_one_pptx', 'Use pd_one_pptx action=generate with a caller-supplied JSON spec; never author firm-template decks through execute_code.'))
             if _looks_like_pptx_from_template(command):
                 return _PdReturn(('pptx_from_template_execute_code', 'pd_one_pptx_from_template', 'Use the bounded PPTX-from-template wrapper to clone a POTX/PPTX or apply its theme/masters onto a source deck; never overwrite sources and keep Mattermost delivery separate.'))
             if _looks_like_pptx_inspect(command):

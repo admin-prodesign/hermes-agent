@@ -497,6 +497,9 @@ def PPTX_FROM_TEMPLATE_SCRIPT():
 
 def PPTX_COMPANY_CONVERT_SCRIPT():
     return ROOT() / 'tools/pd_one_pptx_company_convert.py'
+
+def PPTX_EMPLOYEE_SCRIPT():
+    return ROOT() / 'tools/pd_one_pptx.py'
 OFFICE_TO_PDF_INPUT_SUFFIXES = {'.csv', '.doc', '.docx', '.odp', '.ods', '.odt', '.ppt', '.pptx', '.rtf', '.xls', '.xlsm', '.xlsx'}
 HTML_TO_DOCX_INPUT_SUFFIXES = {'.html', '.htm'}
 OFFICE_VISUAL_QA_INPUT_SUFFIXES = {'.docx', '.pptx'}
