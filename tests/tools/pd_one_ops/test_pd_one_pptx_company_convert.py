@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import zipfile
@@ -18,6 +19,10 @@ from pptx.oxml.ns import qn
 
 from tools.pd_one_ops import pd_one_pptx_company_convert as company
 from tools.pd_one_ops import pd_one_pptx_ops as pptx_ops
+from tools.pd_one_ops import pd_one_pptx_picture_build as picture_build
+from tools.pd_one_ops import pd_one_pptx_picture_read as picture_read
+from tools.pd_one_ops import pd_one_pptx_text_picture as text_picture
+from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 REPO = Path(__file__).resolve().parents[3]
 FIRM_TEMPLATE = REPO / "profiles/pdone/skills/pd-one/pd-one-firm-template/firm-template.pptx"
@@ -112,20 +117,164 @@ def _slide_xml_text(path: Path) -> str:
         return archive.read("ppt/slides/slide1.xml").decode("utf-8")
 
 
+def test_picture_only_fingerprint(pdone_roots):
+    source = pdone_roots / "artifacts/picture_only_fp.pptx"
+    _write_picture_only(source, pdone_roots / "artifacts/pixel_fp.png")
+    fp = company.fingerprint_deck(source)
+    assert fp["deck_class"] == "picture_only"
+    assert fp["convert_path"] == "picture_read_native_build"
+
+
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
-def test_picture_only_convert_is_refused_without_model(pdone_roots):
+def test_picture_only_convert_blocked_when_reader_cannot_start(pdone_roots, monkeypatch):
     source = pdone_roots / "artifacts/picture_only.pptx"
+    out = pdone_roots / "artifacts/out_picture_only.pptx"
     _write_picture_only(source, pdone_roots / "artifacts/pixel.png")
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
-    result = company.convert_company(
-        source_path=source,
-        output_path=pdone_roots / "artifacts/out_picture_only.pptx",
-    )
+    monkeypatch.setattr(picture_read, "can_start_picture_reader", lambda: False)
+    result = company.convert_company(source_path=source, output_path=out)
     assert result["status"] == "blocked"
-    assert result["blocker"] == "picture_deck_needs_spec"
+    assert result["blocker"] == "picture_reader_unavailable"
     assert result["model_started"] is False
     assert result["picture_read_tokens"] == 0
+    assert not out.exists()
     assert hashlib.sha256(source.read_bytes()).hexdigest() == digest
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_picture_only_convert_builds_without_pasting_slide_png(pdone_roots, monkeypatch):
+    source = pdone_roots / "artifacts/picture_only_build.pptx"
+    out = pdone_roots / "artifacts/out_picture_only_build.pptx"
+    _write_picture_only(source, pdone_roots / "artifacts/pixel_build.png")
+    spec = {
+        "schema": "pd-one.pptx-slide-spec.v1",
+        "slide_index": 1,
+        "depicts": "cover",
+        "layout": "封面 Title",
+        "title": "測試標題",
+        "lines": ["內容一行"],
+    }
+
+    def _fake_read(_source, *, usage_path, specs_dir, call_fn=None):
+        specs_dir.mkdir(parents=True, exist_ok=True)
+        (specs_dir / "slide_01_spec.json").write_text(
+            json.dumps(spec, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        picture_read.append_usage_row(
+            usage_path,
+            {"slide_index": 1, "total_tokens": 1200, "status": "ok"},
+        )
+        return {
+            "status": "ok",
+            "picture_read_tokens": 1200,
+            "spec_count": 1,
+            "slide_count": 1,
+            "specs": [spec],
+            "usage_path": str(usage_path),
+            "specs_dir": str(specs_dir),
+        }
+
+    monkeypatch.setattr(picture_read, "can_start_picture_reader", lambda: True)
+    monkeypatch.setattr(picture_read, "read_picture_deck_specs", _fake_read)
+    result = company.convert_company(source_path=source, output_path=out, overwrite=True)
+    assert result["status"] == "ok"
+    assert result["picture_read_tokens"] == 1200
+    assert out.is_file()
+    assert picture_build.output_embedded_png_hashes(out).isdisjoint(
+        set(picture_build.source_slide_png_hashes(source).values())
+    )
+
+
+def test_job_and_slide_cap_constants():
+    assert picture_read.PICTURE_READ_JOB_CAP == 200_000
+    assert picture_read.PICTURE_READ_SLIDE_CAP == 40_000
+
+
+def test_job_cap_usage_row_blocks_next_slide(pdone_roots):
+    usage = pdone_roots / "artifacts/usage_at_cap.jsonl"
+    picture_read.append_usage_row(
+        usage,
+        {"slide_index": 1, "total_tokens": picture_read.PICTURE_READ_JOB_CAP},
+    )
+    assert picture_read.should_start_next_slide_read(usage) is False
+    calls: list[int] = []
+
+    def _boom(**_kwargs):
+        calls.append(1)
+        raise AssertionError("read should not run at job cap")
+
+    source = pdone_roots / "artifacts/cap_source.pptx"
+    _write_picture_only(source, pdone_roots / "artifacts/cap_pixel.png")
+    picture_read.read_picture_deck_specs(
+        source,
+        usage_path=usage,
+        specs_dir=pdone_roots / "artifacts/cap_specs",
+        call_fn=_boom,
+    )
+    assert calls == []
+
+
+def _colored_png(path: Path, color: tuple[int, int, int]) -> str:
+    from PIL import Image
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (24, 24), color).save(path)
+    return str(path)
+
+
+def _write_text_plus_two_pictures(path: Path, left_png: Path, right_png: Path) -> None:
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = "週報"
+    slide.shapes.add_picture(_colored_png(left_png, (200, 40, 40)), Inches(0.8), Inches(1.6), width=Inches(2.5))
+    slide.shapes.add_picture(_colored_png(right_png, (40, 40, 200)), Inches(4.0), Inches(1.6), width=Inches(2.5))
+    prs.save(str(path))
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_text_plus_two_pictures_keep_left_to_right_order(pdone_roots):
+    source = pdone_roots / "artifacts/two_pic.pptx"
+    out = pdone_roots / "artifacts/two_pic_out.pptx"
+    left = pdone_roots / "artifacts/two_pic_left.png"
+    right = pdone_roots / "artifacts/two_pic_right.png"
+    _write_text_plus_two_pictures(source, left, right)
+    fp = company.fingerprint_deck(source)
+    assert fp["deck_class"] == "text_plus_pictures"
+    src_prs = Presentation(str(source))
+    expected_hashes = text_picture.picture_blob_hashes_sorted(src_prs.slides[0].shapes)
+    company.convert_company(source_path=source, output_path=out, overwrite=True)
+    prs = Presentation(str(out))
+    keys = text_picture.picture_sort_keys(prs.slides[0].shapes)
+    assert len(keys) == 2
+    assert keys[0][1] < keys[1][1]
+    assert text_picture.picture_blob_hashes_sorted(prs.slides[0].shapes) == expected_hashes
+
+
+def test_swapping_pictures_fails_identity_order_check(pdone_roots):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_picture(
+        _colored_png(pdone_roots / "artifacts/id_left.png", (10, 120, 10)),
+        Inches(0.8),
+        Inches(1),
+        width=Inches(2),
+    )
+    slide.shapes.add_picture(
+        _colored_png(pdone_roots / "artifacts/id_right.png", (10, 10, 120)),
+        Inches(4),
+        Inches(1),
+        width=Inches(2),
+    )
+    before = text_picture.picture_blob_hashes_sorted(slide.shapes)
+    assert before != list(reversed(before))
+
+
+def test_list_action_names_convert_paths():
+    listed = company.list_company()
+    assert listed["action"] == "list"
+    assert "picture_only" in listed["convert_paths"]
+    assert listed["convert_paths"]["text_plus_pictures"]["path"] == "text_picture_preserve_bytes"
 
 
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")

@@ -995,13 +995,15 @@ def pd_one_pptx_exact_text_patch(input_path: str, replacements: list[list[str]],
     return run_json(cmd, timeout=300)
 
 def pd_one_pptx_company_convert(source_path: Optional[str]=None, action: str='inspect', output_path: Optional[str]=None, artifacts_dir: Optional[str]=None, source_sha256: Optional[str]=None, overwrite: bool=False) -> str:
-    """Inspect, convert, or stress company-template PPTX migration without starting a model.
+    """Inspect, list, convert, or stress company-template PPTX migration.
 
-    Picture-only decks are refused on convert. Sources and the firm template are never overwritten.
-  """
+    Convert routes by fingerprint: picture-only decks use capped per-slide vision reads then native
+    firm-template build; text-plus-picture decks preserve image bytes with layout nudges only;
+    text-only decks use standard reflow. Sources and the firm template are never overwritten.
+    """
     action = str(action or 'inspect').strip().lower()
-    if action not in {'inspect', 'convert', 'stress'}:
-        raise ValueError('action must be one of: inspect, convert, stress')
+    if action not in {'list', 'inspect', 'convert', 'stress'}:
+        raise ValueError('action must be one of: list, inspect, convert, stress')
     if action in {'inspect', 'convert'} and not source_path:
         raise ValueError('source_path is required for action=inspect and action=convert')
     if action == 'convert' and not output_path:

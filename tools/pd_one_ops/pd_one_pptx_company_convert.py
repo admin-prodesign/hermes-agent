@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Bounded company-template PPTX conversion without starting a model.
+"""Bounded company-template PPTX conversion with fingerprint routing.
 
-inspect — fingerprint slides; refuse picture-only decks on convert.
-convert — reflow onto the sealed firm template, deterministic repair, staged save.
+inspect — fingerprint slides and report which convert path applies.
+list    — action names plus fingerprint → path map (no paths).
+convert — picture-only: bounded vision specs + native build; text+picture: reflow + nudges;
+          text/chart-only: standard reflow (no model on the latter two).
 stress  — built-in fixtures, convert each, JSON pass/fail report (no employee source).
 """
 from __future__ import annotations
@@ -33,6 +35,23 @@ from tools.pd_one_ops.pd_one_pptx_ops import (
 
 CAPABILITY = 'pd_one_pptx_company_convert'
 MAX_SLIDES = 80
+
+CONVERT_PATH_BY_DECK_CLASS: dict[str, str] = {
+    'picture_only': 'picture_read_native_build',
+    'text_plus_pictures': 'text_picture_preserve_bytes',
+    'text_or_chart': 'standard_reflow_repair',
+}
+
+ACTION_REGISTRY: dict[str, str] = {
+    'list': 'Return action names and which deck fingerprint uses which convert path.',
+    'inspect': 'Fingerprint the source deck and report deck_class (caller does not choose the path).',
+    'convert': (
+        'Route by fingerprint: picture_only runs capped per-slide vision reads then native firm build; '
+        'text_plus_pictures preserves picture bytes with whitespace/overlap nudges only; '
+        'text_or_chart uses standard reflow (no model).'
+    ),
+    'stress': 'Run built-in stress fixtures through convert and write a JSON report.',
+}
 MIN_BODY_PT = 14.0
 MIN_TITLE_PT = 28.0
 
@@ -123,12 +142,20 @@ def fingerprint_deck(path: Path) -> dict[str, Any]:
     picture_only = all(
         row['picture_count'] == 1 and row['text_run_count'] == 0 for row in per_slide
     )
-    deck_class = 'picture_only' if picture_only else 'text_or_chart'
+    any_text = any(row['text_run_count'] > 0 for row in per_slide)
+    any_picture = any(row['picture_count'] > 0 for row in per_slide)
+    if picture_only:
+        deck_class = 'picture_only'
+    elif any_text and any_picture:
+        deck_class = 'text_plus_pictures'
+    else:
+        deck_class = 'text_or_chart'
     any_vert = any(row['title_has_vert'] for row in per_slide)
     any_worker = any(row['worker_notes_present'] for row in per_slide)
     return {
         'slide_count': len(per_slide),
         'deck_class': deck_class,
+        'convert_path': CONVERT_PATH_BY_DECK_CLASS.get(deck_class, 'standard_reflow_repair'),
         'slides': per_slide,
         'any_title_vert': any_vert,
         'worker_notes_present': any_worker,
@@ -140,6 +167,18 @@ def _template_hashes() -> tuple[dict[str, str], Path]:
     digest = _sha256(template)
     info = {'path': str(template), 'sha256': digest, 'sha256_before': digest, 'sha256_after': digest}
     return info, template
+
+
+def list_company() -> dict[str, Any]:
+    actions = {name: ACTION_REGISTRY[name] for name in ('list', 'inspect', 'convert', 'stress')}
+    paths = {
+        deck_class: {
+            'path': path,
+            'description': ACTION_REGISTRY['convert'],
+        }
+        for deck_class, path in CONVERT_PATH_BY_DECK_CLASS.items()
+    }
+    return _base_receipt(action='list', actions=actions, convert_paths=paths)
 
 
 def inspect_company(*, source_path: str | Path) -> dict[str, Any]:
@@ -480,6 +519,119 @@ def _reflow_stage(source: Path, template: Path, dest: Path) -> dict[str, Any]:
             tmp_path.unlink(missing_ok=True)
 
 
+def _convert_picture_only_deck(
+    *,
+    source: Path,
+    output: Path,
+    template_info: dict[str, str],
+    source_digest_before: str,
+    fp: dict[str, Any],
+) -> dict[str, Any]:
+    from tools.pd_one_ops.pd_one_pptx_picture_build import build_picture_deck
+    from tools.pd_one_ops.pd_one_pptx_picture_read import (
+        PICTURE_READ_JOB_CAP,
+        PICTURE_READ_SLIDE_CAP,
+        can_start_picture_reader,
+        read_picture_deck_specs,
+    )
+
+    if not can_start_picture_reader():
+        return _base_receipt(
+            action='convert',
+            status='blocked',
+            blocker='picture_reader_unavailable',
+            model_started=False,
+            picture_read_tokens=0,
+            fingerprint=fp,
+            caps={
+                'job_cap': PICTURE_READ_JOB_CAP,
+                'per_slide_cap': PICTURE_READ_SLIDE_CAP,
+            },
+            source={
+                'path': str(source),
+                'sha256': source_digest_before,
+                'sha256_before': source_digest_before,
+                'sha256_after': source_digest_before,
+            },
+            template=template_info,
+            convert_path=CONVERT_PATH_BY_DECK_CLASS['picture_only'],
+        )
+    usage_path = output.parent / f'.{output.stem}-picture-read-usage.jsonl'
+    specs_dir = output.parent / f'.{output.stem}-picture-specs'
+    if usage_path.exists():
+        usage_path.unlink()
+    read_result = read_picture_deck_specs(source, usage_path=usage_path, specs_dir=specs_dir)
+    tokens = int(read_result.get('picture_read_tokens') or 0)
+    specs = read_result.get('specs') or []
+    if not specs:
+        return _base_receipt(
+            action='convert',
+            status='blocked',
+            blocker='picture_read_failed',
+            model_started=bool(tokens),
+            picture_read_tokens=tokens,
+            fingerprint=fp,
+            picture_read=read_result,
+            caps={
+                'job_cap': PICTURE_READ_JOB_CAP,
+                'per_slide_cap': PICTURE_READ_SLIDE_CAP,
+            },
+            source={
+                'path': str(source),
+                'sha256': source_digest_before,
+                'sha256_before': source_digest_before,
+                'sha256_after': source_digest_before,
+            },
+            template=template_info,
+            convert_path=CONVERT_PATH_BY_DECK_CLASS['picture_only'],
+        )
+    try:
+        build_meta = build_picture_deck(specs, output=output, source=source)
+    except ValueError as exc:
+        return _base_receipt(
+            action='convert',
+            status='blocked',
+            blocker='picture_build_failed',
+            detail=str(exc),
+            model_started=True,
+            picture_read_tokens=tokens,
+            fingerprint=fp,
+            picture_read=read_result,
+            source={
+                'path': str(source),
+                'sha256': source_digest_before,
+                'sha256_before': source_digest_before,
+                'sha256_after': source_digest_before,
+            },
+            template=template_info,
+            convert_path=CONVERT_PATH_BY_DECK_CLASS['picture_only'],
+        )
+    source_digest_after = _sha256(source)
+    template_info['sha256_after'] = _sha256(resolve_firm_template())
+    return _base_receipt(
+        action='convert',
+        model_started=True,
+        picture_read_tokens=tokens,
+        fingerprint=fp,
+        picture_read=read_result,
+        picture_build=build_meta,
+        caps={
+            'job_cap': PICTURE_READ_JOB_CAP,
+            'per_slide_cap': PICTURE_READ_SLIDE_CAP,
+        },
+        convert_path=CONVERT_PATH_BY_DECK_CLASS['picture_only'],
+        source={
+            'path': str(source),
+            'sha256': source_digest_after,
+            'sha256_before': source_digest_before,
+            'sha256_after': source_digest_after,
+        },
+        template=template_info,
+        output=str(output),
+        output_sha256=build_meta.get('output_sha256'),
+    )
+
+
 def convert_company(
     *,
     source_path: str | Path,
@@ -503,22 +655,45 @@ def convert_company(
             expected_source_sha256=expected,
         )
     fp = fingerprint_deck(source)
-    if fp['deck_class'] == 'picture_only':
-        return _base_receipt(
-            action='convert',
-            status='blocked',
-            blocker='picture_deck_needs_spec',
-            fingerprint=fp,
-            source={
-                'path': str(source),
-                'sha256': source_digest_before,
-                'sha256_before': source_digest_before,
-                'sha256_after': source_digest_before,
-            },
-            template=template_info,
-        )
+    convert_path = fp.get('convert_path') or CONVERT_PATH_BY_DECK_CLASS.get(str(fp.get('deck_class')))
     if fp['slide_count'] > MAX_SLIDES:
         raise ValueError(f'slide count exceeds {MAX_SLIDES}')
+
+    if fp['deck_class'] == 'picture_only':
+        return _convert_picture_only_deck(
+            source=source,
+            output=output,
+            template_info=template_info,
+            source_digest_before=source_digest_before,
+            fp=fp,
+        )
+
+    if fp['deck_class'] == 'text_plus_pictures':
+        from tools.pd_one_ops.pd_one_pptx_text_picture import convert_text_plus_pictures
+
+        extra = convert_text_plus_pictures(
+            source=source,
+            template=template,
+            output=output,
+            source_slide_count=fp['slide_count'],
+        )
+        source_digest_after = _sha256(source)
+        template_info['sha256_after'] = _sha256(template)
+        return _base_receipt(
+            action='convert',
+            convert_path=convert_path,
+            source={
+                'path': str(source),
+                'sha256': source_digest_after,
+                'sha256_before': source_digest_before,
+                'sha256_after': source_digest_after,
+            },
+            template=template_info,
+            output=str(output),
+            output_sha256=extra['save'].get('sha256'),
+            fingerprint=fp,
+            **extra,
+        )
 
     from pptx import Presentation
 
@@ -538,6 +713,7 @@ def convert_company(
     template_info['sha256_after'] = _sha256(template)
     return _base_receipt(
         action='convert',
+        convert_path=convert_path,
         source={
             'path': str(source),
             'sha256': source_digest_after,
@@ -796,6 +972,8 @@ def run_action(
     overwrite: bool = False,
 ) -> dict[str, Any]:
     action = str(action or 'inspect').strip().lower()
+    if action == 'list':
+        return list_company()
     if action == 'inspect':
         if source_path is None:
             raise ValueError('source_path is required for action=inspect')
@@ -813,4 +991,4 @@ def run_action(
         if artifacts_dir is None:
             raise ValueError('artifacts_dir is required for action=stress')
         return stress_company(artifacts_dir=artifacts_dir)
-    raise ValueError('action must be one of: inspect, convert, stress')
+    raise ValueError('action must be one of: list, inspect, convert, stress')
