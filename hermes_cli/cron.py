@@ -221,6 +221,9 @@ def _last_run_display(job: dict[str, Any]) -> str:
         # Agent succeeded but the result never reached the user — not green; last_error is None.
         return color(f"ran, but the result was not delivered ({_short_reason(job.get('last_delivery_error'))}). "
                      f"{_delivery_fix_hint(job)}", Colors.YELLOW)
+    if last_status == "token_budget_exceeded":
+        # The cap worked: the output was delivered and the schedule still advances.
+        return color(f"stopped at token budget ({_short_reason(job.get('last_error'))})", Colors.YELLOW)
     display = color(f"{last_status}: {job.get('last_error', '?')}", Colors.RED)
     streak = int(job.get("failure_streak") or 0)
     if streak >= 2:
@@ -251,6 +254,7 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
          if job.get("no_agent") else ""),
         ("Timezone", job.get("timezone")),
         ("Grace", f"{job['grace_minutes']} min" if job.get("grace_minutes") is not None else ""),
+        ("Token budget", _token_budget_label(job)),
         ("Workdir", job.get("workdir")),
         ("Python", job.get("interpreter")),
         ("Last run", f"{job.get('last_run_at', '?')}  {_last_run_display(job)}"
@@ -265,6 +269,21 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
         _next_run_row(job),
         ("Deliver", deliver if isinstance(deliver, str) else ", ".join(deliver)),
     ] + [(label, value) for label, value in optional if value]
+
+
+def _token_budget_label(job: dict[str, Any]) -> str:
+    """List/detail text for a positive ``max_tokens``, or "" when the job is uncapped.
+
+    Reads through the store normalizer so a hand-edited ``"2000000"`` still displays, and a
+    corrupt value stays blank instead of crashing the listing. Bools are not a budget
+    (``True`` is an ``int``).
+    """
+    from cron.jobs_time import read_max_tokens
+
+    budget = read_max_tokens(job.get("max_tokens"))
+    if budget is None:
+        return ""
+    return f"{budget:,} tokens per run"
 
 
 def _short_reason(text: Any, limit: int = 120) -> str:
@@ -707,7 +726,8 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
     issues: list[str] = []
     last_status = str(job.get("last_status") or "").strip().lower()
     # "delivery_failed" = the agent run succeeded; the delivery issue below reports it.
-    if last_status and last_status not in {"ok", "delivery_failed", "delivery_queued"}:
+    if last_status and last_status not in {
+            "ok", "delivery_failed", "delivery_queued", "token_budget_exceeded"}:
         issues.append(f"last run failed: {str(job.get('last_error') or 'unknown error').strip()}")
     if delivery_err := str(job.get("last_delivery_error") or "").strip():
         issues.append(f"last run finished but the result was not delivered ({_short_reason(delivery_err)}). "
@@ -783,7 +803,7 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"),
-                   ("wrap_response", "wrap_response"))
+                   ("wrap_response", "wrap_response"), ("max_tokens", "max_tokens"))
 
 
 def _job_api_kwargs(args) -> dict[str, Any]:
@@ -807,6 +827,8 @@ def _print_job_details(job_data: dict[str, Any]) -> None:
     for key, template in _JOB_DETAIL_LINES:
         if job_data.get(key):
             print(template.format(job_data[key]))
+    if label := _token_budget_label(job_data):
+        print(f"  Token budget: {label}")
 
 
 def cron_create(args):
@@ -923,6 +945,9 @@ def _run_outcome(job: dict[str, Any]) -> str:
     if job.get("execution_mode") == "background":
         return "Running in background."
     if job.get("executed"):
+        if job.get("last_status") == "token_budget_exceeded":
+            return (f"Ran now: stopped at the token budget; output was delivered. "
+                    f"{_short_reason(job.get('last_error'))}")
         if not job.get("execution_success") and job.get("last_status") == "cancelled":
             return "Ran now: cancelled."
         return f"Ran now: {'succeeded' if job.get('execution_success') else 'failed'}."

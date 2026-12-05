@@ -255,6 +255,18 @@ hermes cron edit market-open --grace-minutes 180  # run up to 3h late
 
 `0` means never catch up; `--grace-minutes ""` restores the computed window. It only applies to cron expressions — `once` and `interval` schedules have no missed wall clock to catch up on.
 
+## Token budget
+
+`--max-tokens N` caps one run of a job at N tokens. The count is the same total Hermes already bills for the run: uncached input, cached input, and output, added up across every model call in that run. Omit the flag, or clear it, and the job is uncapped — the same as a job created before this option existed.
+
+```bash
+hermes cron create "0 9 * * 1-5" "Morning brief" --max-tokens 2000000
+hermes cron edit market-open --max-tokens 2000000
+hermes cron edit market-open --max-tokens 0    # clear the cap ("" works too)
+```
+
+When a run reaches the cap it stops before the next model call. The call that crossed the cap finishes first, including any tool calls it already started. The output so far is still delivered, with a short note that the budget stopped the run. `hermes cron list` shows the stop as `token_budget_exceeded` (tokens used and the budget). The job stays on its schedule; this is not a failure.
+
 ## Editing jobs
 
 You do not need to delete and recreate jobs just to change them.

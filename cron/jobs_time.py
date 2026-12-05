@@ -1,9 +1,13 @@
-"""Per-job ``timezone`` and ``grace_minutes`` knobs (sibling of ``cron/jobs.py``).
+"""Per-job ``timezone``, ``grace_minutes`` and ``max_tokens`` knobs (sibling of ``cron/jobs.py``).
 
 A job may pin its own IANA ``timezone``: its cron expression is then that zone's WALL CLOCK,
 independent of the profile's configured zone. Absent/None means "inherit the profile", so a
 store written before this field existed keeps byte-identical behaviour. ``grace_minutes``
 overrides the computed half-period catch-up window for one job (``0`` = never catch up).
+
+``max_tokens`` is an optional per-run token cap. Absent/None is unlimited, the same as a
+job written before the field existed. On edit, ``0`` and ``""`` clear it; create rejects
+anything that is not a positive integer.
 
 Behaviour lives here, not in the facade: ``cron/jobs.py`` is already past the file-lines
 ratchet. The facade keeps the call sites (``compute_next_run``, the due scan, and every write
@@ -28,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 TIMEZONE_KEY = "timezone"
 GRACE_KEY = "grace_minutes"
+MAX_TOKENS_KEY = "max_tokens"
 
 # ``0`` is a real value ("skip a missed occurrence instead of running it late"); a whole day is
 # the most a late run can usefully be.
@@ -143,6 +148,63 @@ def grace_seconds_override(grace_minutes: Any) -> Optional[int]:
         _warn_once(GRACE_KEY, grace_minutes, str(exc))
         return None
     return None if minutes is None else minutes * 60
+
+
+def normalize_max_tokens(value: Any, *, clear_zero: bool = False) -> Optional[int]:
+    """Per-run token cap. None/"" means unlimited (the key is not stored).
+
+    ``0`` clears the cap only when ``clear_zero`` is set (``hermes cron edit --max-tokens 0``).
+    On create, ``0`` is rejected: a budget is a positive integer or absent. Bools are rejected
+    because ``True == 1`` (the same trap ``grace_minutes`` documents for ``0 == False``).
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("max_tokens must be a positive integer (tokens per run), not a boolean.")
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if not text.lstrip("+-").isdigit():
+            raise ValueError(f"max_tokens must be a positive integer, not {value!r}.")
+        value = text
+    try:
+        tokens = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"max_tokens must be a positive integer, not {value!r}.") from exc
+    if isinstance(value, float) and value != tokens:
+        raise ValueError(f"max_tokens must be a positive integer, not {value!r}.")
+    if tokens == 0 and clear_zero:
+        return None
+    if tokens <= 0:
+        raise ValueError("max_tokens must be greater than 0 (on edit, pass 0 to clear the cap).")
+    return tokens
+
+
+def read_max_tokens(value: Any) -> Optional[int]:
+    """Positive budget, or None when unset.
+
+    A corrupt stored value is unlimited (warned once) so one hand-edited job cannot kill
+    the tick it is read in. Create and update reject that value before it is written.
+    """
+    try:
+        return normalize_max_tokens(value)
+    except ValueError as exc:
+        key = f"{MAX_TOKENS_KEY}:{value!r}"
+        if key not in _warned:
+            _warned.add(key)
+            logger.warning(
+                "Job max_tokens %r is invalid (%s); this run is unlimited. "
+                "Fix or clear it with `hermes cron edit --max-tokens 0`.",
+                value, exc)
+        return None
+
+
+def prune_max_tokens(record: dict[str, Any]) -> None:
+    """A cleared budget is stored by dropping the key, not as null (same spelling as the
+    other optional knobs: an absent key means unlimited)."""
+    if MAX_TOKENS_KEY in record and record.get(MAX_TOKENS_KEY) is None:
+        record.pop(MAX_TOKENS_KEY, None)
 
 
 def prune_inherited_knobs(record: dict[str, Any]) -> None:

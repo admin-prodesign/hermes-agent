@@ -1730,6 +1730,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "interpreter": _normalize_job_optional_text,
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
+    "max_tokens": jobs_time.normalize_max_tokens,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
 }
@@ -1745,6 +1746,8 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     # ``in {None, "", False}`` test — ``0 == False`` would silently clear it.
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
+    # ``0`` and ``""`` clear the cap. ``0`` is not a real budget (unlike grace_minutes).
+    "max_tokens": lambda v: jobs_time.normalize_max_tokens(v, clear_zero=True),
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
 }
@@ -1801,6 +1804,7 @@ def create_job(
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
+    max_tokens: Optional[int] = None,
     wrap_response: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
@@ -1814,7 +1818,9 @@ def create_job(
     interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
-    (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it."""
+    (0 = never catch up). max_tokens: optional per-run cap on input + output tokens, cached
+    input included (None = unlimited). wrap_response: None inherits cron.wrap_response, a bool
+    overrides it."""
     if not isinstance(paused, bool):
         raise ValueError("paused must be a boolean.")
     if paused_reason is not None and not isinstance(paused_reason, str):
@@ -1906,6 +1912,7 @@ def create_job(
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("max_tokens", f["max_tokens"]),
     ):
         if value is not None:
             job[key] = value
@@ -2110,6 +2117,8 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
                 updated.get("schedule") or {}, updated.get("timezone"),
                 updated.get("grace_minutes"))
             jobs_time.prune_inherited_knobs(updated)
+        if "max_tokens" in updates:
+            jobs_time.prune_max_tokens(updated)
         if "schedule" in updates:
             _apply_schedule_update(updated, updates, job_id)
             # next_run_at now follows the new schedule; a stale quota_hold_until would only shield
@@ -2371,8 +2380,16 @@ def _record_run_outcome(
     job["last_status"] = status or (
         "error" if not success else ("delivery_failed" if delivery_failed else "ok"))
     cancelled = status == "cancelled"  # an operator stop is not a failure
-    job["last_error"] = None if success or cancelled else jobs_error_text.sanitize_persisted_error(error)
-    if success:
+    # A token-budget stop is a completed run (the schedule advances, no failure streak)
+    # that still keeps its reason. A plain success would otherwise clear last_error.
+    budget_stop = status == "token_budget_exceeded"
+    if budget_stop:
+        job["last_error"] = (
+            jobs_error_text.sanitize_persisted_error(error) or "token budget exceeded")
+    else:
+        job["last_error"] = (
+            None if success or cancelled else jobs_error_text.sanitize_persisted_error(error))
+    if success or budget_stop:
         # Healthy run: drop the alert-once dedup markers so a FUTURE break re-alerts, and clear
         # the forward-failure stamp so it only describes CURRENT auto-fire health.
         job.pop("preflight_alerted", None)

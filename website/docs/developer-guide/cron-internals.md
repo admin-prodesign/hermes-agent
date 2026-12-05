@@ -101,6 +101,9 @@ Desktop routine inspector) maps each literal explicitly — a consumer must neve
 | `error` | Agent run failed | `last_error` |
 | `delivery_failed` | Agent run succeeded, but the output never reached its target | `last_delivery_error` (`last_error` is `null`) |
 | `blocked_config` | Pre-dispatch validation refused to burn a run | `last_error` |
+| `token_budget_exceeded` | The run reached its optional `max_tokens` cap and stopped before another model call. Output so far is still delivered, with a short note. Not a failure: the schedule advances and `failure_streak` stays 0 | `last_error` (tokens used and the budget) |
+
+`max_tokens` is an optional top-level job field (a positive integer). Absent means unlimited, and a `jobs.json` written before the field existed loads unchanged — the key is omitted rather than stored as null. The cap counts `session_total_tokens`: uncached input + cache read + cache write + output, the same total the turn loop already records from `CanonicalUsage`. Cached input is included because that is how a call is already priced. The check runs at the start of the next iteration, so the call that crosses the cap finishes, including its tool calls. A final answer that itself overshoots is annotated after the run. The stop is not booked as `delivery_queued`, so the delivery write-back cannot rewrite it to `ok`. Delegated child agents keep their own session counters and are not included; MoA advisor tokens already sit in the parent total.
 
 ### Queued delivery lifecycle and write-back
 
