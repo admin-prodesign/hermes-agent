@@ -210,12 +210,32 @@ def deliver_webhook_neo(
     return neo.post_json_webhook(payload, dry_run=dry_run, url=url, home=home)
 
 
-def deliver_neo_target(home: Path, target: str, event: dict[str, Any], *, dry_run: bool) -> bool:
+def _route_mention(route: dict[str, Any] | None) -> str:
+    if not isinstance(route, dict):
+        return ''
+    primary = route.get('primary')
+    if not isinstance(primary, dict):
+        return ''
+    return str(primary.get('mention') or '')
+
+
+def deliver_neo_target(
+    home: Path,
+    target: str,
+    event: dict[str, Any],
+    *,
+    dry_run: bool,
+    route: dict[str, Any] | None = None,
+) -> bool:
     platform, rest = validate_target(target if ':' in target else f'mattermost:{target}')
     if platform == 'webhook':
         return deliver_webhook_neo(rest, event, dry_run=dry_run, home=home)
     if platform == 'mattermost':
-        message = str(event.get('summary') or event.get('message') or json.dumps(event, ensure_ascii=False))
+        message = render_message(
+            str(event.get('summary') or ''),
+            str(event.get('message') or ''),
+            _route_mention(route),
+        )
         receipt = deliver_mattermost(rest, message, dry_run)
         if isinstance(receipt, bool):
             return receipt
@@ -269,7 +289,9 @@ def flush_held(
             keep.append(entry)
             continue
         event = entry.get('event') if isinstance(entry.get('event'), dict) else {}
-        if deliver_neo_target(home, str(targets[0]), event, dry_run=dry_run):
+        if deliver_neo_target(
+            home, str(targets[0]), event, dry_run=dry_run, route=route
+        ):
             released += 1
         else:
             keep.append(entry)
@@ -351,7 +373,9 @@ def send_route(
             targets = [target]
     if not targets:
         raise SystemExit(f'route {route_name!r} has no targets')
-    ok = deliver_neo_target(home, str(targets[0]), event, dry_run=dry_run)
+    ok = deliver_neo_target(
+        home, str(targets[0]), event, dry_run=dry_run, route=route
+    )
     return {'status': 'delivered' if ok else 'failed', 'correlation_key': correlation, 'target': targets[0]}
 
 
