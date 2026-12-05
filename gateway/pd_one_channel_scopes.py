@@ -261,15 +261,17 @@ def build_scope_prompt(scope: dict[str, Any] | None, *, channel_id: str | None =
         )
     if workspace:
         lines.append(f"workspace: {workspace}")
-    if toolsets:
-        lines.append(f"allowed_toolsets: {', '.join(toolsets)}")
     if skills:
         lines.append(f"preferred_skills: {', '.join(skills)}")
     lines.extend(
         [
-            "This is a hard channel boundary for PD One/OpenClaw parity.",
-            "Only perform work within this channel scope and the exact sender-id policy context.",
-            "If the request exceeds this channel scope, refuse briefly or ask for an admin-approved handoff instead of using broader tools.",
+            "Channel scope gates disclosure, routing, and writes into this room.",
+            "It does not remove tools from the session toolbox.",
+            "The session toolbox is the platform list plus the reviewed PD One extensions. Tools follow the exact sender.",
+            "Do not refuse a document or sheet write because an old room tool list omits a tool.",
+            "If the exact sender already has edit rights on that exact file, use the typed writer.",
+            "Still refuse disclosure, sharing, deletes, moves, credentials, gateway, and policy changes that the sender policy denies.",
+            "If the request exceeds this channel's disclosure or write scope, refuse briefly or ask for an admin-approved handoff. Do not refuse because a tool is not on the old room list.",
         ]
     )
     if "pd_one_wiki" in toolsets:

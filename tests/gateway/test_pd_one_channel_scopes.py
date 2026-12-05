@@ -309,9 +309,15 @@ def test_build_scope_prompt_contains_hard_boundary_and_paths():
     assert "finance" in prompt
     assert "finance-channel" in prompt
     assert _FINANCE_WORKSPACE in prompt
-    assert "file, skills" in prompt
     assert "Finance only." in prompt
-    assert "If the request exceeds this channel scope" in prompt
+    assert "allowed_toolsets:" not in prompt
+    assert "file, skills" not in prompt
+    assert "If the request exceeds this channel scope" not in prompt
+    assert "hard channel boundary" not in prompt.lower()
+    assert "does not remove tools from the session toolbox" in prompt
+    assert "disclosure, routing, and writes" in prompt
+    assert "Do not refuse because a tool is not on the old room list" in prompt
+    assert "typed writer" in prompt
 
 
 def test_build_scope_prompt_instructs_wiki_candidate_emission_when_toolset_enabled():
