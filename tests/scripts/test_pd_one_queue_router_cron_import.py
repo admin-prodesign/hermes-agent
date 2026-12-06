@@ -30,17 +30,7 @@ def test_router_children_import_from_scheduled_script_cwd(tmp_path):
     assert {node.name for node in functions} == names
     functions_source = ast.unparse(ast.Module(body=functions, type_ignores=[]))
 
-    router_tree = ast.parse((repo / "scripts/pd_one_notification_router.py").read_text())
-    router_main = next(node for node in router_tree.body
-                       if isinstance(node, ast.FunctionDef) and node.name == "main")
-    parser_nodes = []
-    for node in router_main.body:
-        parser_nodes.append(node)
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "args" for target in node.targets
-        ):
-            break
-    parser_source = ast.unparse(ast.Module(body=parser_nodes, type_ignores=[]))
+    router_module_import = "from scripts.pd_one_notification_router import build_parser\n"
 
     home = tmp_path / "hermes"
     scripts = home / "scripts"
@@ -49,8 +39,6 @@ def test_router_children_import_from_scheduled_script_cwd(tmp_path):
     # Reproduce the release shim's in-process sys.path bootstrap. This MUST NOT
     # leak into children; cwd must make the child's `-m scripts...` import work.
     prefix = r'''from __future__ import annotations
-import argparse
-import logging
 import json
 import os
 from pathlib import Path
@@ -67,7 +55,7 @@ ESCALATION_ROUTE = "pd_one_failure_escalations"
 RECEIPT_ROUTE = "pd_one_admin_receipts"
 MAX_ALERTS_PER_RUN = 1
 '''
-    prefix += "\nPARSER_SOURCE = " + repr(parser_source) + "\n"
+    prefix += "\n" + router_module_import
     suffix = r'''
 real_run = subprocess.run
 calls = []
@@ -81,18 +69,8 @@ def import_only(cmd, **kwargs):
     assert result.returncode == 0, result.stderr
     assert kwargs.get("cwd") == str(HERMES_AGENT)
     assert "--config" in result.stdout
-    parser_env = {
-        "logging": logging, "argparse": argparse, "Path": Path,
-        "DEFAULT_CONFIG": Path("/unused"), "DEFAULT_STATE_DIR": Path("/unused"),
-        "SEVERITY_ORDER": {"info": 0, "error": 2}, "__doc__": "parser-only check",
-    }
-    saved_argv = sys.argv
-    try:
-        sys.argv = [cmd[2], *cmd[3:]]
-        exec(PARSER_SOURCE, parser_env)
-    finally:
-        sys.argv = saved_argv
-    calls.append(parser_env["args"].command)
+    parsed = build_parser().parse_args(cmd[3:])
+    calls.append(parsed.command)
     return SimpleNamespace(returncode=0, stdout="{}", stderr="")
 subprocess = SimpleNamespace(run=import_only)
 acquire_lock = lambda: 123

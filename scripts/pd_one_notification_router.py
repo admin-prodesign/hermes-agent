@@ -711,15 +711,32 @@ def audit(registry_path: Path) -> dict[str, Any]:
     return {'status': 'ok' if not errors else 'error', 'routes': sorted(registry['routes']), 'errors': errors}
 
 
-def main() -> int:
-    logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
+def _add_global_options(
+    parser: argparse.ArgumentParser,
+    *,
+    suppress_defaults: bool = False,
+) -> None:
+    """Register global flags on both the root parser and every subparser.
+
+    Attaching the same options with ``argparse.SUPPRESS`` defaults to every
+    subparser lets callers place ``--config``, ``--state-dir``, ``--hermes-home``,
+    and ``--dry-run`` either before or after the subcommand without clobbering
+    values parsed before the subcommand.
+    """
+    sup = argparse.SUPPRESS
+    parser.add_argument('--config', type=Path, default=sup if suppress_defaults else DEFAULT_CONFIG)
+    parser.add_argument('--state-dir', type=Path, default=sup if suppress_defaults else DEFAULT_STATE_DIR)
+    parser.add_argument('--hermes-home', default=sup if suppress_defaults else None)
+    parser.add_argument('--dry-run', action='store_true', default=sup if suppress_defaults else False)
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument('--state-dir', type=Path, default=DEFAULT_STATE_DIR)
-    parser.add_argument('--hermes-home', default=None)
-    parser.add_argument('--dry-run', action='store_true')
+    _add_global_options(parser, suppress_defaults=False)
+    shared = argparse.ArgumentParser(add_help=False)
+    _add_global_options(shared, suppress_defaults=True)
     sub = parser.add_subparsers(dest='command', required=True)
-    send = sub.add_parser('send', help='Send through a named route')
+    send = sub.add_parser('send', parents=[shared], help='Send through a named route')
     send.add_argument('--route', required=True)
     send.add_argument('--event-id')
     send.add_argument('--correlation-key', default='')
@@ -730,14 +747,19 @@ def main() -> int:
     group.add_argument('--body-file', type=Path)
     send.add_argument('--json', help='Event JSON object (Neo hold / webhook route API)')
     send.add_argument('--force', action='store_true')
-    flush = sub.add_parser('flush', help='Release held Mattermost messages and flush pending retries')
+    flush = sub.add_parser('flush', parents=[shared], help='Release held Mattermost messages and flush pending retries')
     flush.add_argument('--route', required=True)
-    ack = sub.add_parser('ack', help='Acknowledge a correlation key (suppress Mattermost release)')
+    ack = sub.add_parser('ack', parents=[shared], help='Acknowledge a correlation key (suppress Mattermost release)')
     ack.add_argument('--correlation-key', required=True)
-    is_acked = sub.add_parser('is-acked', help='Return whether a correlation key was acked')
+    is_acked = sub.add_parser('is-acked', parents=[shared], help='Return whether a correlation key was acked')
     is_acked.add_argument('--correlation-key', required=True)
-    sub.add_parser('audit')
-    args = parser.parse_args()
+    sub.add_parser('audit', parents=[shared])
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
+    args = build_parser().parse_args(argv)
     home = resolve_hermes_home(Path(args.hermes_home) if args.hermes_home else hermes_home_from_config(args.config))
     if args.command == 'audit':
         result = audit(args.config)

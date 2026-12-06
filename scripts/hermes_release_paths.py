@@ -72,3 +72,43 @@ def resolve_release_root() -> Path | None:
 def log_fallback(detail: str) -> None:
     """Cron captures stderr. Logging is not configured for these profile scripts."""
     print(f"hermes release script: {detail}", file=sys.stderr)
+
+
+def build_router_invocation(
+    router_args: list[str],
+    *,
+    fallback_python: str | None = None,
+    fallback_script: Path | None = None,
+) -> tuple[list[str], str | None]:
+    """Return ``(argv, cwd)`` for running ``pd_one_notification_router`` from the release root.
+
+    Falls back to ``fallback_script`` (with ``cwd=None``) and logs on stderr when no
+    release checkout is installed.
+    """
+    release = resolve_release_root()
+    if release is not None:
+        venv_python = release / ".venv" / "bin" / "python"
+        if venv_python.is_file():
+            python_bin = str(venv_python)
+        elif fallback_python and Path(fallback_python).is_file():
+            python_bin = fallback_python
+        else:
+            python_bin = sys.executable
+        return [
+            python_bin,
+            "-m",
+            "scripts.pd_one_notification_router",
+            *router_args,
+        ], str(release)
+    if fallback_script is None:
+        raise FileNotFoundError("notification router release copy missing and no fallback_script provided")
+    log_fallback(
+        "notification router release copy missing; "
+        f"falling back to {fallback_script}"
+    )
+    python_bin = (
+        fallback_python
+        if fallback_python and Path(fallback_python).is_file()
+        else sys.executable
+    )
+    return [python_bin, str(fallback_script), *router_args], None

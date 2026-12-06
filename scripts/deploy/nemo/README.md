@@ -396,8 +396,8 @@ Supervisor push (reads `state/hermes_autonomous_supervisor/state.json`):
 .venv/bin/python -m scripts.hermes_autonomous_supervisor tick --dry-run
 ```
 
-Router dry-run (synthetic failure event). Parent flags (`--config`, `--state-dir`,
-`--dry-run`, `--hermes-home`) go before the `send` subcommand:
+Router dry-run (synthetic failure event). Global flags (`--config`, `--state-dir`,
+`--dry-run`, `--hermes-home`) are accepted either before or after the subcommand:
 
 ```bash
 .venv/bin/python -m scripts.pd_one_notification_router \

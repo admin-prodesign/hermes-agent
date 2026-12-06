@@ -1,7 +1,7 @@
 """Failure-autofix pages must hit the Neo hold before Mattermost.
 
-The gate's router argv is what production runs. Parent options after ``send``
-make argparse exit 2, so these tests fail if that order comes back.
+The gate's router argv is what production runs. Global options work both before
+and after ``send`` so flag ordering can no longer silently drop pages.
 """
 
 from __future__ import annotations
@@ -221,9 +221,10 @@ def test_first_pass_page_uses_argv_that_parses(
     assert "mattermost" not in neo_before_mattermost
 
 
-def test_config_after_send_is_rejected_by_the_router(
+def test_config_after_send_is_accepted_and_holds_before_mattermost(
     tmp_path: Path, monkeypatch, capsys, neo_before_mattermost
 ) -> None:
+    """Historical PR #103 order (``send`` before ``--config``/``--state-dir``) now parses and holds."""
     routes = _routes(tmp_path)
     monkeypatch.setenv("HERMES_AGENT_DIR", str(REPO))
     argv, _cwd = first_pass.router_send_argv(
@@ -232,13 +233,14 @@ def test_config_after_send_is_rejected_by_the_router(
         config=routes,
         state_dir=tmp_path / "state",
     )
-    bad = _flags_after_send(argv)
-    assert bad.index("send") < bad.index("--config")
-    assert bad.index("send") < bad.index("--state-dir")
-    code, payload = _run_router(bad, capsys)
-    assert code == 2
-    assert payload.get("status") != "held"
-    assert neo_before_mattermost == []
+    after_send = _flags_after_send(argv)
+    assert after_send.index("send") < after_send.index("--config")
+    assert after_send.index("send") < after_send.index("--state-dir")
+    code, payload = _run_router(after_send, capsys)
+    assert code == 0, payload
+    assert payload.get("status") == "held"
+    assert neo_before_mattermost[0] == "neo"
+    assert "mattermost" not in neo_before_mattermost
 
 
 def test_router_argv_falls_open_to_the_profile_script(
@@ -281,7 +283,7 @@ def test_supervisor_router_argv_holds_before_mattermost(
     assert "mattermost" not in neo_before_mattermost
 
 
-def test_synced_profile_router_script_holds_and_rejects_flags_after_send(
+def test_synced_profile_router_script_holds_for_flags_before_and_after_send(
     tmp_path: Path,
 ) -> None:
     home = tmp_path / "hermes"
@@ -324,9 +326,9 @@ def test_synced_profile_router_script_holds_and_rejects_flags_after_send(
     )
     assert held.returncode == 0, held.stderr
     assert '"status": "held"' in held.stdout
-    bad = _flags_after_send(base)
-    rejected = subprocess.run(
-        bad,
+    after_send = _flags_after_send(base)
+    held_after = subprocess.run(
+        after_send,
         cwd=tmp_path,
         env=env,
         text=True,
@@ -334,8 +336,8 @@ def test_synced_profile_router_script_holds_and_rejects_flags_after_send(
         timeout=30,
         check=False,
     )
-    assert rejected.returncode == 2
-    assert "unrecognized arguments" in rejected.stderr
+    assert held_after.returncode == 0, held_after.stderr
+    assert '"status": "held"' in held_after.stdout
 
 
 def test_sync_leaves_the_profile_script_when_the_release_file_is_missing(
