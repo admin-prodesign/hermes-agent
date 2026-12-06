@@ -134,12 +134,36 @@ def _third_party_roots(root: Path) -> set[str]:
     return {r.lower() for r in roots}
 
 
+def _load_moves_for_root(root: Path) -> dict[str, str]:
+    """Read ``MOVES`` from *root* when scanning another checkout; fall back to local ``MOVES``."""
+    moves_path = root / "hermes_agent" / "compat" / "moves.py"
+    if not moves_path.is_file():
+        return MOVES
+    try:
+        tree = ast.parse(moves_path.read_text(encoding="utf-8-sig"), filename=str(moves_path))
+        for stmt in tree.body:
+            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id == "MOVES" and stmt.value is not None:
+                parsed = ast.literal_eval(stmt.value)
+                if isinstance(parsed, dict):
+                    return parsed
+            elif isinstance(stmt, ast.Assign):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name) and target.id == "MOVES":
+                        parsed = ast.literal_eval(stmt.value)
+                        if isinstance(parsed, dict):
+                            return parsed
+    except (OSError, SyntaxError, ValueError):
+        return MOVES
+    return MOVES
+
+
 @dataclass
 class ScanContext:
     root: Path
     files: list[str] = field(default_factory=list)
     first_party: set[str] = field(default_factory=set)
     third_party: set[str] = field(default_factory=set)
+    moves: dict[str, str] = field(default_factory=lambda: dict(MOVES))
 
     @classmethod
     def build(cls, root: Path, *, include_tests: bool) -> ScanContext:
@@ -151,6 +175,7 @@ class ScanContext:
             files=files,
             first_party=_top_level_packages(root, files),
             third_party=_third_party_roots(root),
+            moves=_load_moves_for_root(root),
         )
 
 
@@ -174,15 +199,15 @@ def _module_path(ctx: ScanContext, module: str) -> Path | None:
     return None
 
 
-def _remapped(module: str) -> str:
-    return current_name(module, MOVES) or module
+def _remapped(module: str, moves: dict[str, str] | None = None) -> str:
+    return current_name(module, MOVES if moves is None else moves) or module
 
 
 def _resolve_absolute(ctx: ScanContext, module: str) -> tuple[str, str]:
     """Return (kind, detail) where kind is ok|third_party|unresolved."""
     if not module:
         return "unresolved", "empty module"
-    target = _remapped(module)
+    target = _remapped(module, ctx.moves)
     top = target.split(".", 1)[0]
     if _module_path(ctx, target) is not None:
         return "ok", target
@@ -286,7 +311,7 @@ def _moved_prefixes(root: Path) -> set[str]:
 
 _MCP_SDK_IMPORT = re.compile(r"^\s*(?:from\s+mcp(?:\.\w+)*\s+import|import\s+mcp(?:\.\w+)*\b)")
 _MCP_PATH_HARDEN = re.compile(
-    r"_strip_script_directory_from_sys_path|_ensure_release_root|del sys\.path\[0\]",
+    r"sys\.path\[:\]\s*=|del\s+sys\.path\[0\]|sys\.path\.pop\(0\)|sys\.path\.remove\(",
 )
 
 
@@ -312,8 +337,9 @@ def mcp_sdk_shadow_guards(root: Path) -> list[str]:
         if not _MCP_PATH_HARDEN.search(path.read_text(encoding="utf-8-sig", errors="replace")):
             rel = path.relative_to(root).as_posix()
             errors.append(
-                f"{rel}: imports the mcp SDK but lacks sys.path hardening; "
-                "tools/mcp/ shadows the SDK when launched by path",
+                f"{rel}: imports the mcp SDK without sys.path hardening; tools/mcp/ shadows the SDK "
+                "when launched by path — strip the script directory via _strip_script_directory_from_sys_path() "
+                "or _ensure_release_root() before importing mcp",
             )
     return errors
 
@@ -409,6 +435,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {mod}: {len(third_party[mod])} site(s)")
     if len(third_party) > 40:
         print(f"  ... and {len(third_party) - 40} more")
+    shadow_errors = mcp_sdk_shadow_guards(root)
+    print("\n=== tools/*.py MCP launch scripts without mcp SDK shadow guards ===")
+    if shadow_errors:
+        for line in shadow_errors:
+            print(f"  {line}")
+    else:
+        print("(none)")
+    failures = list(unresolved) + list(shadow_errors)
     if args.overlay_audit:
         print("\n=== Overlay audit (house vs upstream v0.23.6) ===")
         house_strays, bad_imports = overlay_audit(ctx)
@@ -424,16 +458,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(line)
         else:
             print("  (none)")
-        shadow_errors = mcp_sdk_shadow_guards(root)
-        print("tools/*.py MCP launch scripts without mcp SDK shadow guards:")
-        if shadow_errors:
-            for line in shadow_errors:
-                print(f"  {line}")
-        else:
-            print("  (none)")
-        unresolved = sorted(set(unresolved) | set(bad_imports) | set(shadow_errors))
-    if unresolved:
-        print(f"\nFAIL: {len(unresolved)} unresolved first-party import(s)")
+        failures = sorted(set(failures) | set(bad_imports))
+    if failures:
+        print(f"\nFAIL: {len(failures)} house import/shadow violation(s)")
         return 1
     print("\nOK")
     return 0
