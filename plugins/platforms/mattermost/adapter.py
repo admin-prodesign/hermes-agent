@@ -30,6 +30,7 @@ from gateway.platforms._shared import (
     extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
     send_error
 )
+from plugins.platforms.mattermost import backfill_cursor
 from plugins.platforms.mattermost.pd_one_data_access import (
     _pd_one_drive_writer_in_place_edits,
     _pd_one_summarize_data_access,
@@ -624,7 +625,11 @@ class MattermostAdapter(BasePlatformAdapter):
             window_start = self._clamp_backfill_window_start_ms(self._disconnect_started_ms - overlap_ms)
             self._open_backfill_offline_window(window_start, now_ms)
             self._disconnect_started_ms = None
-        self._persist_backfill_online_ms(now_ms, "connected")
+            self._backfill_restart_window_checked = True
+        else:
+            self._ensure_restart_backfill_window()
+        if not self._backfill_offline_window_active():
+            self._persist_backfill_online_ms(now_ms, "connected")
 
         async for raw_msg in self._ws:
             if self._closing:
@@ -1695,22 +1700,16 @@ class MattermostAdapter(BasePlatformAdapter):
         return data if isinstance(data, dict) else None
 
     def _persist_backfill_online_ms(self, last_online_ms: int, reason: str) -> None:
-        payload = {"last_online_ms": int(last_online_ms), "reason": reason}
-        path = self._ensure_backfill_online_state_dir()
-        if not self._heal_backfill_online_state_file_path(path):
-            return
-        try:
-            path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-            self._backfill_last_online_persist_at = time.time()
-        except OSError as exc:
-            logger.warning("Mattermost: failed to persist backfill online state: %s", exc)
+        backfill_cursor.persist_online_ms(self, last_online_ms, reason)
+
+    def _persist_replayed_post_ids(self) -> None:
+        backfill_cursor.persist_replayed_post_ids(self)
+
+    def _ensure_restart_backfill_window(self) -> None:
+        backfill_cursor.ensure_restart_window(self)
 
     def _maybe_persist_backfill_online_while_connected(self) -> None:
-        if not self._ws_session_connected:
-            return
-        if time.time() - self._backfill_last_online_persist_at < self._backfill_interval_seconds:
-            return
-        self._persist_backfill_online_ms(int(time.time() * 1000), "connected")
+        backfill_cursor.maybe_persist_while_connected(self)
 
     def _clamp_backfill_window_start_ms(self, window_start_ms: int) -> int:
         lookback_ms = int(self._backfill_unreplied_lookback_seconds * 1000)
@@ -1821,12 +1820,9 @@ class MattermostAdapter(BasePlatformAdapter):
         if not self._bot_username:
             return 0
 
-        if self._ws_session_connected:
+        self._ensure_restart_backfill_window()
+        if self._ws_session_connected and not self._backfill_offline_window_active():
             self._maybe_persist_backfill_online_while_connected()
-
-        if not self._backfill_restart_window_checked:
-            self._backfill_restart_window_checked = True
-            self._try_open_restart_backfill_window()
 
         if not self._backfill_offline_window_active():
             return 0
@@ -1939,6 +1935,7 @@ class MattermostAdapter(BasePlatformAdapter):
             replayed += 1
 
         if replayed:
+            self._persist_replayed_post_ids()
             logger.info("Mattermost: replayed %d missed post candidate(s) via REST backfill", replayed)
 
         channels_complete = (

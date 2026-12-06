@@ -1609,6 +1609,54 @@ class TestMattermostOfflineBackfill:
         assert await adapter._run_backfill_once() == 0
 
     @pytest.mark.asyncio
+    async def test_restart_delivers_gap_post_once_and_a_new_process_does_not_repeat_it(
+        self, monkeypatch, tmp_path,
+    ):
+        """Downtime catch-up delivers a missed post once, including across a process restart."""
+        monkeypatch.setattr(time, "time", lambda: self.NOW_MS / 1000)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        last_online = self.NOW_MS - 20 * 60_000
+        post_ms = self.NOW_MS - 10 * 60_000
+        writer = self._adapter()
+        writer._persist_backfill_online_ms(last_online, "disconnect")
+
+        def _wire(adapter):
+            adapter._backfill_restart_window_checked = False
+            adapter._ws_session_connected = True
+            adapter._thread_has_bot_reply_after = AsyncMock(return_value=False)
+            adapter._handle_ws_event = AsyncMock()
+
+            async def _api_get(path, params=None):
+                if path == "users/me/teams":
+                    return []
+                if path == "users/me/channels":
+                    return [{"id": "dm_chan", "type": "D"}]
+                if path == "channels/dm_chan/posts":
+                    return self._posts_payload([{
+                        "id": "gap_dm",
+                        "user_id": "user_123",
+                        "channel_id": "dm_chan",
+                        "message": "sent while the bot was down",
+                        "create_at": post_ms,
+                        "delete_at": 0,
+                    }])
+                return {}
+
+            adapter._api_get = AsyncMock(side_effect=_api_get)
+            adapter._api_post = AsyncMock(return_value={"order": [], "posts": {}})
+
+        _wire(writer)
+        assert await writer._run_backfill_once() == 1
+        assert json.loads(writer._handle_ws_event.await_args.args[0]["data"]["post"])["id"] == "gap_dm"
+        writer._ws_session_connected = False
+        assert await writer._run_backfill_once() == 0
+
+        restarted = self._adapter()
+        _wire(restarted)
+        assert await restarted._run_backfill_once() == 0
+        restarted._handle_ws_event.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_page_cap_continues_with_before_cursor(self, monkeypatch):
         from plugins.platforms.mattermost.adapter import _BACKFILL_MAX_CHANNEL_PAGES
 
