@@ -5,10 +5,8 @@ No model, no picture reads, no source or sealed-template overwrite.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import logging
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +19,7 @@ from tools.pd_one_ops.pd_one_pptx_ops import (
     _sha256,
     inspect_or_stage_many,
     load_firm_presentation,
+    load_prepare_deck_module,
     resolve_firm_template,
     save_presentation,
 )
@@ -81,26 +80,7 @@ def _require_output(path: str | Path, *, overwrite: bool) -> Path:
 
 
 def _prepare_deck_module() -> Any:
-    candidates = [
-        Path(__file__).resolve().parents[2]
-        / 'profiles/pdone/skills/pd-one/pd-one-firm-template/scripts/prepare_deck.py',
-    ]
-    try:
-        from tools.pd_one_ops.pd_one_pptx_ops import ROOT
-
-        candidates.insert(0, ROOT() / 'skills/pd-one/pd-one-firm-template/scripts/prepare_deck.py')
-    except Exception:
-        _LOGGER.exception('pd one pptx prepare_deck root lookup failed')
-    for script in candidates:
-        if script.is_file():
-            spec = importlib.util.spec_from_file_location('pd_one_prepare_deck', script)
-            if spec is None or spec.loader is None:
-                continue
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[spec.name] = module
-            spec.loader.exec_module(module)
-            return module
-    raise FileNotFoundError('prepare_deck.py not found for PPTX generate')
+    return load_prepare_deck_module('pd_one_prepare_deck')
 
 
 def _begin_authoring_presentation() -> tuple[Any, Any]:

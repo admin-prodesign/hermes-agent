@@ -15,6 +15,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
+from terminal_backends.dbus_session_env import mcp_safe_dbus_session_env
 from tools.mcp.common import _env_ref_name, _prepend_path
 
 logger = logging.getLogger("tools.mcp.client")
@@ -206,13 +207,7 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
     env = {
         key: value for key, value in os.environ.items()
         if key in _SAFE_ENV_KEYS or key.upper() in _SAFE_ENV_KEYS_CASE_INSENSITIVE or key.startswith("XDG_")}
-    from terminal_backends.dbus_session_env import mcp_safe_dbus_session_bus_address
-
-    dbus_address = mcp_safe_dbus_session_bus_address()
-    if dbus_address is not None:
-        env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address
-        if not env.get("XDG_RUNTIME_DIR"):
-            env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+    env.update(mcp_safe_dbus_session_env(env))
     # Source-tagged names are process-wide (any profile's hydration tags them) while os.environ
     # holds only the LAUNCH profile's values, so the value must come from the active profile's
     # secret scope; a profile that lacks the name gets nothing, never another profile's token.

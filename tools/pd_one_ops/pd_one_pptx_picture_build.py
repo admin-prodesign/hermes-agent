@@ -3,37 +3,21 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import re
-import sys
 import zipfile
 from pathlib import Path
 from typing import Any
 
-from tools.pd_one_ops.pd_one_pptx_ops import load_firm_presentation, save_presentation
+from tools.pd_one_ops.pd_one_pptx_ops import (
+    load_firm_presentation,
+    load_prepare_deck_module,
+    save_presentation,
+)
 from tools.pd_one_ops.pd_one_pptx_picture_read import validate_slide_spec
 
-def _prepare_deck_module() -> Any:
-    candidates = [
-        Path(__file__).resolve().parents[2]
-        / 'profiles/pdone/skills/pd-one/pd-one-firm-template/scripts/prepare_deck.py',
-    ]
-    try:
-        from tools.pd_one_ops.pd_one_pptx_ops import ROOT
 
-        candidates.insert(0, ROOT() / 'skills/pd-one/pd-one-firm-template/scripts/prepare_deck.py')
-    except Exception:
-        pass
-    for script in candidates:
-        if script.is_file():
-            spec = importlib.util.spec_from_file_location('pd_one_prepare_deck_build', script)
-            if spec is None or spec.loader is None:
-                continue
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[spec.name] = module
-            spec.loader.exec_module(module)
-            return module
-    raise FileNotFoundError('prepare_deck.py not found for native picture build')
+def _prepare_deck_module() -> Any:
+    return load_prepare_deck_module('pd_one_prepare_deck_build')
 
 
 def source_slide_png_hashes(source: Path) -> dict[int, str]:
