@@ -194,6 +194,7 @@ class MattermostAdapter(BasePlatformAdapter):
         self._backfill_channels_past_window_start: set[str] = set()
         self._backfill_restart_window_checked = False
         self._backfill_last_online_persist_at = 0.0
+        self._backfill_online_state_empty_dir_healed = False
         self._ws_session_connected = False
         self._disconnect_started_ms: Optional[int] = None
 
@@ -1653,7 +1654,35 @@ class MattermostAdapter(BasePlatformAdapter):
     def _ensure_backfill_online_state_dir(self) -> Path:
         from hermes_constants import mkdir_under_hermes_home
 
-        return mkdir_under_hermes_home(self._backfill_online_state_file())
+        path = self._backfill_online_state_file()
+        mkdir_under_hermes_home(path.parent)
+        return path
+
+    def _heal_backfill_online_state_file_path(self, path: Path) -> bool:
+        if not path.is_dir():
+            return True
+        try:
+            if any(path.iterdir()):
+                logger.warning(
+                    "Mattermost: backfill online state path is a non-empty directory, skipping persist: %s",
+                    path,
+                )
+                return False
+            path.rmdir()
+        except OSError as exc:
+            logger.warning(
+                "Mattermost: failed to remove empty backfill online state directory %s: %s",
+                path,
+                exc,
+            )
+            return False
+        if not self._backfill_online_state_empty_dir_healed:
+            logger.info(
+                "Mattermost: removed empty backfill online state directory left by a prior bug: %s",
+                path,
+            )
+            self._backfill_online_state_empty_dir_healed = True
+        return True
 
     def _load_backfill_online_state(self) -> Optional[dict[str, Any]]:
         path = self._backfill_online_state_file()
@@ -1668,6 +1697,8 @@ class MattermostAdapter(BasePlatformAdapter):
     def _persist_backfill_online_ms(self, last_online_ms: int, reason: str) -> None:
         payload = {"last_online_ms": int(last_online_ms), "reason": reason}
         path = self._ensure_backfill_online_state_dir()
+        if not self._heal_backfill_online_state_file_path(path):
+            return
         try:
             path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
             self._backfill_last_online_persist_at = time.time()
