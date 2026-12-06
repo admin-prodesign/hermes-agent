@@ -24,7 +24,9 @@ class _PdUnset:
     def __repr__(self):
         raise UnboundLocalError('pd one local used before assignment')
 _PdUnset = _PdUnset()
+import importlib.util
 import logging
+from hermes_cli._startup_fast import project_root_str
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import difflib
 import hashlib
@@ -621,4 +623,32 @@ def inspect_or_stage_many(*, action: str, input_path: str | Path, replacements: 
     _pd_result = _pd_phase_2()
     if isinstance(_pd_result, _PdReturn):
         return _pd_result.value
-__all__ = ['inspect_or_stage_many', 'load_firm_presentation', 'resolve_firm_template', 'save_presentation']
+def load_prepare_deck_module(module_name: str = 'pd_one_prepare_deck') -> Any:
+    """Load the firm-template ``prepare_deck.py`` helper from the active profile or install root."""
+    candidates = [
+        Path(project_root_str())
+        / 'profiles/pdone/skills/pd-one/pd-one-firm-template/scripts/prepare_deck.py',
+    ]
+    try:
+        candidates.insert(0, ROOT() / 'skills/pd-one/pd-one-firm-template/scripts/prepare_deck.py')
+    except Exception:
+        logging.getLogger('pd_one_ops').exception('pd one pptx prepare_deck root lookup failed')
+    for script in candidates:
+        if script.is_file():
+            spec = importlib.util.spec_from_file_location(module_name, script)
+            if spec is None or spec.loader is None:
+                continue
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            return module
+    raise FileNotFoundError(f'prepare_deck.py not found for {module_name}')
+
+
+__all__ = [
+    'inspect_or_stage_many',
+    'load_firm_presentation',
+    'load_prepare_deck_module',
+    'resolve_firm_template',
+    'save_presentation',
+]

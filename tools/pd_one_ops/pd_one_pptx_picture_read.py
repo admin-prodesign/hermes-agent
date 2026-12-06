@@ -55,7 +55,7 @@ def usage_total_tokens(usage_path: Path | None) -> int:
     if usage_path is None or not usage_path.is_file():
         return 0
     total = 0
-    for line in usage_path.read_text(encoding='utf-8').splitlines():
+    for line in usage_path.read_text(encoding='utf-8-sig').splitlines():
         line = line.strip()
         if not line:
             continue

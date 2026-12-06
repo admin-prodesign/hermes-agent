@@ -7,6 +7,7 @@ import socket
 import pytest
 
 from terminal_backends import dbus_session_env as dbus_env
+from tools.mcp.config import _build_safe_env
 
 
 def _bind_user_bus(path):
@@ -61,3 +62,42 @@ def test_mcp_safe_dbus_accepts_canonical_address_when_socket_ready(monkeypatch):
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", expected)
     monkeypatch.setattr(dbus_env, "_user_bus_socket_ready", lambda bus_path=None: True)
     assert dbus_env.mcp_safe_dbus_session_bus_address() == expected
+
+
+@pytest.mark.platforms("linux")
+def test_mcp_safe_dbus_session_env_populates_address_and_xdg_runtime_dir(monkeypatch):
+    uid = os.getuid()
+    expected = f"unix:path=/run/user/{uid}/bus"
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", expected)
+    monkeypatch.setattr(dbus_env, "_user_bus_socket_ready", lambda bus_path=None: True)
+    assert dbus_env.mcp_safe_dbus_session_env({}) == {
+        "DBUS_SESSION_BUS_ADDRESS": expected,
+        "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+    }
+    assert dbus_env.mcp_safe_dbus_session_env({"XDG_RUNTIME_DIR": "/custom/runtime"}) == {
+        "DBUS_SESSION_BUS_ADDRESS": expected,
+    }
+
+
+def test_dbus_helpers_fail_closed_when_uid_unavailable(monkeypatch):
+    monkeypatch.setattr(dbus_env, "_linux_uid", lambda: None)
+    assert dbus_env._user_bus_socket_path() is None
+    assert dbus_env.current_user_dbus_session_bus_address() is None
+    assert dbus_env.mcp_safe_dbus_session_bus_address() is None
+    assert dbus_env.mcp_safe_dbus_session_env({}) == {}
+
+
+@pytest.mark.platforms("linux")
+def test_build_safe_env_uses_mcp_safe_dbus_session_env(monkeypatch):
+    uid = os.getuid()
+    address = f"unix:path=/run/user/{uid}/bus"
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", address)
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(dbus_env, "_user_bus_socket_ready", lambda bus_path=None: True)
+    env = _build_safe_env(None)
+    assert env["DBUS_SESSION_BUS_ADDRESS"] == address
+    assert env["XDG_RUNTIME_DIR"] == f"/run/user/{uid}"
+
+    monkeypatch.setattr(dbus_env, "_linux_uid", lambda: None)
+    env_no_uid = _build_safe_env(None)
+    assert "DBUS_SESSION_BUS_ADDRESS" not in env_no_uid

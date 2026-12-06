@@ -68,7 +68,7 @@ def load_webhook_secrets_env(home: Path | None = None) -> None:
             mode,
         )
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
             stripped = line.strip()
             if not stripped or stripped.startswith("#"):
                 continue
