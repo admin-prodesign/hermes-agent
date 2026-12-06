@@ -1049,7 +1049,6 @@ def _router_cwd() -> str:
 
 
 def _router_cmd(home: Path, *args: str) -> list[str]:
-    # --hermes-home is a parent option. After the subcommand, argparse exits 2.
     return [
         sys.executable,
         '-m',

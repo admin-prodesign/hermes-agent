@@ -50,9 +50,9 @@ except ImportError:  # script next to the page module (~/.hermes/scripts copy)
         render_needs_decision_page,
     )
 try:
-    from scripts.hermes_release_paths import log_fallback, resolve_release_root
+    from scripts.hermes_release_paths import build_router_invocation, resolve_release_root
 except ImportError:  # profile copy under ~/.hermes/scripts
-    from hermes_release_paths import log_fallback, resolve_release_root
+    from hermes_release_paths import build_router_invocation, resolve_release_root
 
 RECEIPT_PATH = Path(
     os.environ.get(
@@ -157,10 +157,9 @@ def router_send_argv(
 ) -> tuple[list[str], str | None]:
     """Argv and cwd for one escalation page.
 
-    ``--config`` and ``--state-dir`` are parent options. Placing them after
-    ``send`` makes argparse exit 2, and the page is dropped. When a release
-    checkout is installed, run its router (``python -m`` with that checkout as
-    cwd) so ``pre_targets`` is honored. Otherwise log and exec the profile copy.
+    When a release checkout is installed, run its router (``python -m`` with that
+    checkout as cwd) so ``pre_targets`` is honored. Otherwise log and exec the
+    profile copy.
     """
     config_path = config or Path(
         os.environ.get(
@@ -178,8 +177,11 @@ def router_send_argv(
     run_id = str(alert.get("run_id") or int(time.time()))
     event_id = f"failure-autofix-page:{source}:{run_id}"[:180]
     title = f"Failure autofix needs decision: {source}"[:120]
-    flags = ["--config", str(config_path), "--state-dir", str(state_path)]
-    send = [
+    router_args = [
+        "--config",
+        str(config_path),
+        "--state-dir",
+        str(state_path),
         "send",
         "--route",
         ESCALATION_ROUTE,
@@ -194,22 +196,11 @@ def router_send_argv(
         "--body",
         markdown,
     ]
-    release = resolve_release_root()
-    if release is not None:
-        venv_python = release / ".venv" / "bin" / "python"
-        if venv_python.is_file():
-            python_bin = str(venv_python)
-        elif Path(NOTIFICATION_ROUTER_PYTHON).is_file():
-            python_bin = NOTIFICATION_ROUTER_PYTHON
-        else:
-            python_bin = sys.executable
-        return [python_bin, "-m", "scripts.pd_one_notification_router", *flags, *send], str(release)
-    log_fallback(
-        "notification router release copy missing; "
-        f"falling back to {NOTIFICATION_ROUTER}"
+    return build_router_invocation(
+        router_args,
+        fallback_python=NOTIFICATION_ROUTER_PYTHON,
+        fallback_script=NOTIFICATION_ROUTER,
     )
-    python_bin = NOTIFICATION_ROUTER_PYTHON if Path(NOTIFICATION_ROUTER_PYTHON).is_file() else sys.executable
-    return [python_bin, str(NOTIFICATION_ROUTER), *flags, *send], None
 
 
 def _maybe_page(alert: dict[str, Any], markdown: str) -> dict[str, Any]:
