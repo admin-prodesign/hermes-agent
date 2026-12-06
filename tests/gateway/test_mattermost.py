@@ -1660,3 +1660,47 @@ class TestMattermostOfflineBackfill:
         first_call_second_cycle = len(fetch_calls)
         await adapter._run_backfill_once()
         assert fetch_calls[first_call_second_cycle].get("before") == oldest_id
+
+
+# ---------------------------------------------------------------------------
+# Backfill online state file (mkdir + self-heal)
+# ---------------------------------------------------------------------------
+
+class TestMattermostBackfillOnlineStatePersist:
+    """Regression: state file path must be a file, not a directory."""
+
+    def test_persist_writes_json_file_under_hermes_home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        adapter = _make_adapter()
+        adapter._persist_backfill_online_ms(1_700_000_000_000, "connected")
+        path = tmp_path / "state" / "mattermost-backfill-online.json"
+        assert path.is_file()
+        assert not path.is_dir()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["last_online_ms"] == 1_700_000_000_000
+        assert data["reason"] == "connected"
+
+    def test_persist_heals_empty_preexisting_directory(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        state_dir = tmp_path / "state"
+        state_dir.mkdir(parents=True)
+        bogus = state_dir / "mattermost-backfill-online.json"
+        bogus.mkdir()
+        adapter = _make_adapter()
+        adapter._persist_backfill_online_ms(42, "disconnect")
+        assert bogus.is_file()
+        assert json.loads(bogus.read_text(encoding="utf-8"))["last_online_ms"] == 42
+
+    def test_persist_skips_non_empty_preexisting_directory(self, tmp_path, monkeypatch, caplog):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        state_dir = tmp_path / "state"
+        state_dir.mkdir(parents=True)
+        bogus = state_dir / "mattermost-backfill-online.json"
+        bogus.mkdir()
+        (bogus / "stale.txt").write_text("leave me", encoding="utf-8")
+        adapter = _make_adapter()
+        with caplog.at_level("WARNING"):
+            adapter._persist_backfill_online_ms(99, "connected")
+        assert bogus.is_dir()
+        assert (bogus / "stale.txt").read_text(encoding="utf-8") == "leave me"
+        assert any("non-empty directory" in r.message for r in caplog.records)
