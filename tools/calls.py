@@ -146,6 +146,15 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     # session (clarify in a subagent) must not be told to "call it directly".
     underlying_name, underlying_args, err = ts.resolve_underlying_call(args, ts.session_tool_names(current_defs))
     if err or not underlying_name:
+        direct = ts.directly_listed_target(args, current_defs)
+        if direct is not None:
+            dn, da = direct
+            catalog_read = ts.bridge_catalog_read_kind(dn)
+            if catalog_read == "search":
+                return ts.dispatch_tool_search(da, current_tool_defs=current_defs, call=call), None
+            if catalog_read == "describe":
+                return ts.dispatch_tool_describe(da, current_tool_defs=current_defs, call=call), None
+            return None, direct
         return tool_error(err or "tool_call could not be resolved"), None
     if underlying_name == ts.CONNECTOR_BATCH_SENTINEL:
         if not ts.connections_in_scope(current_defs):
@@ -155,13 +164,14 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     # registry; also require membership in the session-scoped catalog.
     # Session-gated GUI tools fail fast with their real reason (#120413):
     # tool_search can never surface them in this session.
-    if underlying_name not in ts.scoped_deferrable_names(current_defs):
+    if underlying_name not in ts.scoped_tool_names(current_defs):
         return tool_error(ts.scope_block_reason(underlying_name)), None
     # Validate against the deferred tool's concrete schema — the generic
     # ``arguments: object`` bridge schema can't enforce it.
-    probe_err = ts.validate_deferred_call_args(underlying_name, underlying_args)
-    if probe_err is not None:
-        return probe_err, None
+    if ts.is_deferrable_tool_name(underlying_name, ts.load_config_readonly().effective_defer_tools):
+        probe_err = ts.validate_deferred_call_args(underlying_name, underlying_args)
+        if probe_err is not None:
+            return probe_err, None
     return None, (underlying_name, underlying_args)
 
 
