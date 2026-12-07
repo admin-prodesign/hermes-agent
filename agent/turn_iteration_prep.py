@@ -349,9 +349,11 @@ def cron_token_budget_exhausted(agent: Any) -> bool:
     Delegated child agents keep their own session counters and are not rolled in.
 
     Only an agent with a positive int ``_cron_max_tokens`` is gated (cron sets it in
-    ``_construct_cron_agent``'s caller). Every other session is unchanged. The check
-    runs at the start of the next iteration, so the crossing call — including its tool
-    calls — finishes first. A single turn that itself overshoots stops right after it.
+    ``arm_cron_token_budget``). Warn-mode runs — fewer than two fires in any 24h, or
+    ``max_tokens_mode: warn`` — are not armed, so this predicate stays false and the
+    turn runs to completion. Every other session is unchanged. The check runs at the
+    start of the next iteration, so the crossing call — including its tool calls —
+    finishes first. A single turn that itself overshoots stops right after it.
     """
     budget = getattr(agent, "_cron_max_tokens", None)
     if not isinstance(budget, int) or isinstance(budget, bool) or budget <= 0:
@@ -369,10 +371,11 @@ def cron_token_budget_note(used: int, budget: int) -> str:
 
 
 def _apply_cron_token_budget(agent: Any, final_response: Any) -> Any:
-    """``(final_response, exit_reason)`` when the cron cap is spent, else None.
+    """``(final_response, exit_reason)`` when the armed cron cap is spent, else None.
 
     The note is the turn's final response so the finalizer does not treat a trailing
     tool row as a failed ``pending_tool_result`` (that would discard the run).
+    Warn-mode runs never arm ``_cron_max_tokens``, so they fall through here and finish.
     """
     if not cron_token_budget_exhausted(agent):
         return None
@@ -448,7 +451,8 @@ def begin_iteration(
             )
         return _verdict("break")
 
-    # Cron per-job token cap. Checked before this iteration's provider call, after the
+    # Cron per-job token cap, stop mode only. Warn-mode runs are not armed, so they
+    # fall through and finish. Checked before this iteration's provider call, after the
     # previous iteration's tools have finished, so the crossing call is not torn mid-tool.
     _budget_stop = _apply_cron_token_budget(agent, final_response)
     if _budget_stop is not None:
