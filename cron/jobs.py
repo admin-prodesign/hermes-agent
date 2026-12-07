@@ -2368,7 +2368,7 @@ def note_fire_forward_failure(job_id: str, detail: str) -> bool:
 
 def _record_run_outcome(
     job: dict[str, Any], success: bool, error: Optional[str], delivery_error: Optional[str],
-    status: Optional[str], now: str,
+    status: Optional[str], now: str, token_budget_warning: Optional[dict] = None,
 ) -> None:
     """Stamp one completed run onto *job*: status fields, failure streak, alert markers, claims."""
     job["last_run_at"] = now
@@ -2406,6 +2406,14 @@ def _record_run_outcome(
         # call. Delivery failures keep their own sticky last_delivery_error.
         job["last_failure"] = {"at": now, "detail": jobs_error_text.sanitize_persisted_error(error) or (status or "run failed")}
     job["last_delivery_error"] = jobs_error_text.sanitize_persisted_error(delivery_error)
+    # Warn mode crossed max_tokens without becoming a failure or a hard stop. ``at`` matches
+    # last_run_at so a reader can see they describe the same run. Stop mode does not set this.
+    if token_budget_warning:
+        job["last_token_budget_warning"] = {
+            "at": now,
+            "used": token_budget_warning.get("used"),
+            "budget": token_budget_warning.get("budget"),
+        }
     # Clear both claims: the run is over, so the job is claimable again.
     job["fire_claim"] = None
     job.pop("pending_slot", None)
@@ -2479,6 +2487,7 @@ def mark_job_run(
     ladder_rung: bool = False,
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
+    token_budget_warning: Optional[dict] = None,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2501,6 +2510,10 @@ def mark_job_run(
     it on every tick. ``recover_consumed_fire`` lets a scheduled sparse cron recover its
     consumed fire when the provider reopens; manual runs retain the natural schedule
     (cron/quota_hold.py, #89376).
+
+    ``token_budget_warning``: a warn-mode run crossed ``max_tokens``. Persist
+    ``last_token_budget_warning`` (``{at, used, budget}``) and leave ``last_status``
+    as a normal success. The hard stop is a different status (``token_budget_exceeded``).
     """
     def apply(jobs, _i, job):
         if execution_id is not None and execution_id in job.get("canonical_completions", []):
@@ -2515,7 +2528,8 @@ def mark_job_run(
         now = _hermes_now().isoformat()
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
-        _record_run_outcome(job, success, error, delivery_error, status, now)
+        _record_run_outcome(
+            job, success, error, delivery_error, status, now, token_budget_warning)
         job.update(held)  # a run-now queued mid-run is its own fire, not this one
         if execution_id is not None:  # retire ids recovery can no longer replay; latest stays last
             from cron.scheduler_authority import replayable_completions as live

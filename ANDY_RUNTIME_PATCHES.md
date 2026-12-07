@@ -73,6 +73,15 @@ House commits on main since the v0.23.5 overlay merge (`9707ed7a03..fb603bfa16`,
 - `a9b15c2682` Fix runtime drift release-root lookup through symlinked interpreters (#118)
 - `d82e376eba` Write AppSheet notification groups on HR_Employees, not Settings formulas (#119)
 
+## KEEP — rare cron jobs warn on the token cap instead of stopping
+
+House behavior. A cron job whose schedule fires fewer than twice in any 24h window, and a job with explicit `max_tokens_mode: warn`, must not be hard-stopped when it crosses `max_tokens`. The run finishes, `last_status` stays `ok`, `failure_streak` stays 0, and the job records `last_token_budget_warning` `{at, used, budget}`. This process posts nothing; the nemo tripwire owns the PD Error channel. `max_tokens_mode: stop`, a schedule that fires twice a day or more, and a schedule that cannot be parsed keep today's hard stop and `token_budget_exceeded`.
+
+- `cron/jobs_time.py` — `fires_per_24h` (croniter; interval is `1440/minutes`; once is 1; unparseable is None) and `resolve_max_tokens_mode` (`auto|stop|warn`, default `auto`)
+- `cron/scheduler_bookkeeping.py` — warn mode does not arm `_cron_max_tokens`; an over-budget warn run stamps `_token_budget_warning` instead of `_token_budget_stop` and logs a WARNING
+- `agent/turn_iteration_prep.py` — `cron_token_budget_exhausted` / `_apply_cron_token_budget` still stop only an armed cap, so an unarmed warn run finishes the turn
+- `cron/jobs.py` — run bookkeeping persists `last_token_budget_warning` on the same write as `last_status`
+
 ## KEEP scorecard (v0.23.5 rebase)
 
 Conflicted, kept (1 content conflict). None were skipped.
