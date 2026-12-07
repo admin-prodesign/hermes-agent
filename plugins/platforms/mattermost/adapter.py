@@ -2088,20 +2088,22 @@ class MattermostAdapter(BasePlatformAdapter):
             channel_context=channel_context, recall_posts=recall_posts))
 
 
-# --- Plugin standalone-send (out-of-process cron delivery via Mattermost REST) ---
+def _standalone_media_path(media: Any) -> str:
+    """str, {"path": ...}, or (path, is_voice) tuple/list. send_voice uploads it."""
+    if isinstance(media, dict):
+        media = media.get("path")
+    elif isinstance(media, (tuple, list)):
+        media = media[0] if media else ""
+    return os.fspath(media) if isinstance(media, (str, os.PathLike)) else ""
+
 
 async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Optional[str] = None,
                            media_files: Optional[list] = None, force_document: bool = False) -> dict[str, Any]:
-    """Send via the Mattermost v4 REST API without a live gateway adapter (out-of-process cron).
-
-    Token/URL: ``pconfig`` with env fallback. ``media_files`` upload via ``POST /files`` and attach by
-    file_id; ``thread_id`` becomes ``root_id``. ``force_document`` is signature parity only (unused).
-    """
+    """REST send without a live adapter. ``thread_id`` is ``root_id``; ``force_document`` is unused."""
     try:
         import aiohttp
     except ImportError:
         return send_error("aiohttp not installed. Run: pip install aiohttp")
-
     base_url, token = _url_and_token(pconfig)
     base_url, token = base_url.rstrip("/"), token.strip()
     if not base_url or not token:
@@ -2115,14 +2117,12 @@ async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Op
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60), **_sess_kw) as session:
             file_ids: list[str] = []
             for media in media_files or []:
-                file_path = media.get("path") if isinstance(media, dict) else media
+                file_path = _standalone_media_path(media)
                 if not file_path or not os.path.exists(file_path):
                     continue
+                payload_bytes = await asyncio.to_thread(Path(file_path).read_bytes)
                 form = _build_file_upload_form(
-                    chat_id,
-                    await asyncio.to_thread(Path(file_path).read_bytes),
-                    os.path.basename(file_path),
-                )
+                    chat_id, payload_bytes, os.path.basename(file_path))
                 async with session.post(f"{base_url}/api/v4/files", data=form, headers=upload_headers,
                                         **_req_kw) as upload_resp:
                     if upload_resp.status not in {200, 201}:
