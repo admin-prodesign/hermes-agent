@@ -149,3 +149,8 @@ v0.23.4 merge (on top of #106's adaptations): `scripts/check` failed on ruff unt
 ```
 git reset --hard fb603bfa16
 ```
+
+## KEEP (not yet in a rebase scorecard)
+
+- `plugins/platforms/mattermost/adapter.py` `_standalone_send`: cron MEDIA items arrive as `(path, is_voice)`. Accept a str, `{"path": ...}`, or a `(path, is_voice)` tuple/list before `os.path.exists`. Live `send_voice` ignores `is_voice` and uploads the file (`_send_local_file`); the standalone path does the same. Without this, `hermes cron run` raises `stat: path should be string, bytes, os.PathLike or integer, not tuple` and posts nothing (PD One cron, 2026-12-07, PDF/PNG `MEDIA:` lines).
+
