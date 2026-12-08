@@ -204,6 +204,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 persist_user_timestamp=prepared.persist_user_timestamp,
                 persist_user_display_kind=prepared.persist_user_display_kind,
                 reply_expected=event.reply_expected,
+                memory_recall=prepared.memory_recall,
                 persist_user_display_metadata={
                     "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
                     **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)},
@@ -820,10 +821,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 platform_only = {_gateway_platform_value(item) for item in require_platform_override_for}
                 if (
                     current_platform in platform_only
-                    and not _has_platform_display_override(user_config, platform_key, setting)
+                    and not _has_platform_display_override(user_config, platform_key, setting, chat_id=source.chat_id)
                 ):
                     return "off"
-            value = resolve_display_setting(user_config, platform_key, setting, default)
+            value = resolve_display_setting(user_config, platform_key, setting, default, chat_id=source.chat_id)
             if isinstance(value, str) and value.strip().lower() == "generic":
                 return "generic" if allow_generic else "off"
             return "raw" if bool(value) else "off"
@@ -913,9 +914,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         # Auto-cleanup of temporary progress bubbles needs a real ``delete_message`` (getattr on the
         # adapter type, so a fake adapter without it means "can't delete", not a crash).
-        _cleanup_progress = bool(
-            disp.resolve_display_setting(disp.user_config, disp.platform_key, "cleanup_progress")
-        )
+        _cleanup_progress = bool(disp.resolve_display_setting(
+            disp.user_config, disp.platform_key, "cleanup_progress", chat_id=source.chat_id))
         _cleanup_adapter = self._delivery_adapter_for(source) if _cleanup_progress else None
         if _cleanup_adapter is not None and getattr(type(_cleanup_adapter), "delete_message", None) in (
             None, BasePlatformAdapter.delete_message,
@@ -972,7 +972,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         for status / approval / stream sends (Feishu topics need the triggering message id via the
         reply API, so carry it as a fallback). Slack and Buzz honour the user's reply_in_thread
         opt-out: never synthesise a thread for progress, or every later reply inherits it."""
-        from gateway.run import _non_conversational_metadata, _resolve_progress_thread_id
+        from gateway.run import (
+            _mattermost_progress_thread_route,
+            _non_conversational_metadata,
+            _resolve_progress_thread_id,
+        )
         is_buzz = str(getattr(source.platform, "value", source.platform) or "").lower() == "buzz"
         _progress_reply_in_thread = True
         _adapter = self._delivery_adapter_for(source) if source.platform == Platform.SLACK or is_buzz else None
@@ -988,9 +992,16 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     )
             except Exception:
                 _progress_reply_in_thread = True
-        _progress_thread_id = _resolve_progress_thread_id(
-            source.platform, source.thread_id, event_message_id, reply_in_thread=_progress_reply_in_thread,
-        )
+        _mm_reply_to = None
+        if source.platform == Platform.MATTERMOST:
+            _progress_thread_id, _mm_reply_to = _mattermost_progress_thread_route(
+                source_thread_id=source.thread_id,
+                event_message_id=event_message_id,
+            )
+        else:
+            _progress_thread_id = _resolve_progress_thread_id(
+                source.platform, source.thread_id, event_message_id, reply_in_thread=_progress_reply_in_thread,
+            )
         # Relay Discord auto-thread lane: the connector stamps prospective_thread_id at ingest.
         _relay_prospective_thread_id = (
             str(getattr(source, "prospective_thread_id", None))
@@ -1023,10 +1034,15 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             or _relay_prospective_thread_id
             else None
         )
+        if source.platform == Platform.MATTERMOST and _mm_reply_to:
+            _progress_reply_to = _mm_reply_to
         _status_thread_metadata = (
             {"thread_id": _progress_thread_id, "reply_to_message_id": event_message_id}
-            if _reply_anchored and source.thread_id and event_message_id else self._thread_metadata_for_progress(
-                source, event_message_id, _progress_thread_id, _relay_prospective_thread_id))
+            if _reply_anchored and source.thread_id and event_message_id
+            else self._thread_metadata_for_progress(
+                source, event_message_id, _progress_thread_id, _relay_prospective_thread_id,
+            )
+        )
         return _progress_metadata, _progress_reply_to, _status_thread_metadata
 
     async def _run_agent_write_tool_log(self, log_queue: Any) -> None:
@@ -1688,10 +1704,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 # A drained human turn re-pins its channel inputs; make them durable like a first turn.
                 await self._persist_prompt_pins(next_session_key, session_id)
             next_message_type = getattr(pending_event, "message_type", None)
+            from agent.memory_recall_query import recall_input_for_event
+            next_memory_recall = recall_input_for_event(pending_event)
         else:
             # Event-less interrupt/steer follow-ups continue the effective prompt
             # of the turn they are recursively following.
             next_channel_prompt = turn_ctx.channel_prompt
+            next_memory_recall = None
 
         # Clear the prior turn's streaming-TTS completion marker so the recursive turn isn't suppressed (#60671).
         _clear_adapter = self._delivery_adapter_for(source)
@@ -1738,6 +1757,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     reply_expected=next_reply_expected, persist_user_display_metadata={
                         **display_metadata_for_event(pending_event),
                         **reply_expected_metadata(next_reply_expected), **diagnostic_metadata(pending_event)} or None,
+                    memory_recall=next_memory_recall,
                 )
         except asyncio.CancelledError:
             await _run_followup_processing_hook(
@@ -1959,9 +1979,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             _elapsed_mins = int((time.time() - _notify_start) // 60)
             # Terse heartbeat by default; the iteration counter is gated on busy_ack_detail.
             _status_detail = ""
-            _want_iteration_detail = bool(
-                disp.resolve_display_setting(disp.user_config, disp.platform_key, "busy_ack_detail", True)
-            )
+            _want_iteration_detail = bool(disp.resolve_display_setting(
+                disp.user_config, disp.platform_key, "busy_ack_detail", True,
+                chat_id=source.chat_id))
             _a = self._agent_activity_summary(agent_holder[0])
             with suppress(Exception):
                 if _a:
@@ -2016,6 +2036,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         reply_expected: Optional[bool] = None,
         scheduled_heartbeat: bool = False,
         title_user_message: Optional[str] = None,
+        memory_recall: Optional[Any] = None,
     ) -> dict[str, Any]:
         """Run the agent; returns the full run_conversation result dict.
 
@@ -2059,6 +2080,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             reply_expected=reply_expected,
             persist_user_display_metadata=persist_user_display_metadata, scheduled_heartbeat=scheduled_heartbeat,
             voice_turn=str(getattr(message_type, "value", message_type) or "").lower() == "voice",
+            memory_recall=memory_recall,
         )
         _status_thread_metadata = self._run_agent_bind_turn_wiring(
             turn_ctx, turn_runner, source, event_message_id, disp._native_slack_task_cards,

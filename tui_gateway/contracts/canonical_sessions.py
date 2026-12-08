@@ -6,13 +6,21 @@ from typing import Literal
 
 from pydantic import Field, RootModel
 
-from .base import JsonValue, Params, Result
+from gateway.session_policy import SURFACES
+
+from .base import JsonValue, Params, Result, WireEnum
 from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
                         SessionInventoryFields)
 from .registry import canonical_method
+
+# ``source`` keys must match ``gateway.session_policy.SURFACES`` (see tests below).
+SessionCreateSource = WireEnum(
+    'SessionCreateSource',
+    {key: key for key in sorted(SURFACES)},
+)
 
 
 class CanonicalSessionParams(ProfileParams):
@@ -21,7 +29,7 @@ class CanonicalSessionParams(ProfileParams):
 
 class CanonicalCreateParams(ProfileParams):
     request_id: str | None = None
-    source: Literal['cli', 'tui', 'gui', 'acp', 'tool', 'oneshot'] = 'cli'
+    source: SessionCreateSource = SessionCreateSource.cli
     cwd: str | None = None
     # The sessions-row ``cwd`` when it differs from the execution ``cwd`` (the classic CLI records
     # main's stamp: the launch dir, ``""`` = none); ``cwd`` stays where the tools run.

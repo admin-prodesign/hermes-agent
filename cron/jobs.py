@@ -1736,6 +1736,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "interpreter": _normalize_job_optional_text,
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
+    "max_tokens": jobs_time.normalize_max_tokens,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
 }
@@ -1751,6 +1752,8 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     # ``in {None, "", False}`` test — ``0 == False`` would silently clear it.
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
+    # ``0`` and ``""`` clear the cap. ``0`` is not a real budget (unlike grace_minutes).
+    "max_tokens": lambda v: jobs_time.normalize_max_tokens(v, clear_zero=True),
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
 }
@@ -1807,6 +1810,7 @@ def create_job(
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
+    max_tokens: Optional[int] = None,
     wrap_response: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
@@ -1820,7 +1824,9 @@ def create_job(
     interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
-    (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it."""
+    (0 = never catch up). max_tokens: optional per-run cap on input + output tokens, cached
+    input included (None = unlimited). wrap_response: None inherits cron.wrap_response, a bool
+    overrides it."""
     if not isinstance(paused, bool):
         raise ValueError("paused must be a boolean.")
     if paused_reason is not None and not isinstance(paused_reason, str):
@@ -1912,6 +1918,7 @@ def create_job(
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("max_tokens", f["max_tokens"]),
     ):
         if value is not None:
             job[key] = value
@@ -2117,6 +2124,8 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
                 updated.get("schedule") or {}, updated.get("timezone"),
                 updated.get("grace_minutes"))
             jobs_time.prune_inherited_knobs(updated)
+        if "max_tokens" in updates:
+            jobs_time.prune_max_tokens(updated)
         if "schedule" in updates:
             _apply_schedule_update(updated, updates, job_id)
             # next_run_at now follows the new schedule; a stale quota_hold_until would only shield
@@ -2388,6 +2397,7 @@ def note_fire_forward_failure(job_id: str, detail: str) -> bool:
 def _record_run_outcome(
     job: dict[str, Any], success: bool, error: Optional[str], delivery_error: Optional[str],
     status: Optional[str], now: str, *, silent: bool = False,
+    token_budget_warning: Optional[dict] = None,
 ) -> None:
     """Stamp one completed run onto *job*: status fields, failure streak, alert markers, claims.
 
@@ -2405,8 +2415,16 @@ def _record_run_outcome(
     job["last_status"] = status or (
         "error" if not success else ("delivery_failed" if delivery_failed else "ok"))
     cancelled = status == "cancelled"  # an operator stop is not a failure
-    job["last_error"] = None if success or cancelled else jobs_error_text.sanitize_persisted_error(error)
-    if success:
+    # A token-budget stop is a completed run (the schedule advances, no failure streak)
+    # that still keeps its reason. A plain success would otherwise clear last_error.
+    budget_stop = status == "token_budget_exceeded"
+    if budget_stop:
+        job["last_error"] = (
+            jobs_error_text.sanitize_persisted_error(error) or "token budget exceeded")
+    else:
+        job["last_error"] = (
+            None if success or cancelled else jobs_error_text.sanitize_persisted_error(error))
+    if success or budget_stop:
         # Healthy run: drop the alert-once dedup markers so a FUTURE break re-alerts, and clear
         # the forward-failure stamp so it only describes CURRENT auto-fire health.
         job.pop("preflight_alerted", None)
@@ -2423,6 +2441,14 @@ def _record_run_outcome(
         job["last_failure"] = {"at": now, "detail": jobs_error_text.sanitize_persisted_error(error) or (status or "run failed")}
     if delivery_failed or not (silent or status == "delivery_queued"):  # no send finished yet
         job["last_delivery_error"] = jobs_error_text.sanitize_persisted_error(delivery_error)
+    # Warn mode crossed max_tokens without becoming a failure or a hard stop. ``at`` matches
+    # last_run_at so a reader can see they describe the same run. Stop mode does not set this.
+    if token_budget_warning:
+        job["last_token_budget_warning"] = {
+            "at": now,
+            "used": token_budget_warning.get("used"),
+            "budget": token_budget_warning.get("budget"),
+        }
     # Clear both claims: the run is over, so the job is claimable again.
     job["fire_claim"] = None
     job.pop("pending_slot", None)
@@ -2497,6 +2523,7 @@ def mark_job_run(
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
     silent: bool = False,
+    token_budget_warning: Optional[dict] = None,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2519,6 +2546,10 @@ def mark_job_run(
     it on every tick. ``recover_consumed_fire`` lets a scheduled sparse cron recover its
     consumed fire when the provider reopens; manual runs retain the natural schedule
     (cron/quota_hold.py, #89376).
+
+    ``token_budget_warning``: a warn-mode run crossed ``max_tokens``. Persist
+    ``last_token_budget_warning`` (``{at, used, budget}``) and leave ``last_status``
+    as a normal success. The hard stop is a different status (``token_budget_exceeded``).
     """
     def apply(jobs, _i, job):
         if execution_id is not None and execution_id in job.get("canonical_completions", []):
@@ -2533,7 +2564,9 @@ def mark_job_run(
         now = _hermes_now().isoformat()
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
-        _record_run_outcome(job, success, error, delivery_error, status, now, silent=silent)
+        _record_run_outcome(
+            job, success, error, delivery_error, status, now,
+            silent=silent, token_budget_warning=token_budget_warning)
         job.update(held)  # a run-now queued mid-run is its own fire, not this one
         if execution_id is not None:  # retire ids recovery can no longer replay; latest stays last
             from cron.scheduler_authority import replayable_completions as live

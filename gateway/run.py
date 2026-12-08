@@ -37,6 +37,7 @@ from agent.conversation_compression import (
     COMPRESSION_REFUSED_WOULD_GROW_WARNING, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
     PRE_API_COMPRESSION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
+from gateway.display_config import has_display_override
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
@@ -805,6 +806,22 @@ def _approval_send_outcome(future, timeout: float) -> str:
     return "failed"
 
 
+def _mattermost_progress_thread_route(
+    *,
+    source_thread_id: Optional[str],
+    event_message_id: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    """Return Mattermost progress/status route as (thread_id, reply_to).
+
+    Mattermost only sets ``source.thread_id`` for posts that are already replies.
+    A root-channel mention has no source thread yet, but synthetic progress/status
+    posts must still use the triggering post as ``root_id``.
+    """
+    thread_id = source_thread_id or event_message_id
+    reply_to = event_message_id if event_message_id else None
+    return thread_id, reply_to
+
+
 def _resolve_progress_thread_id(
     platform: Any, source_thread_id: Any, event_message_id: Any, *, reply_in_thread: bool = True
 ) -> Optional[str]:
@@ -827,16 +844,11 @@ def _resolve_progress_thread_id(
     return None
 
 
-def _has_platform_display_override(user_config: dict, platform_key: str, setting: str) -> bool:
-    """Return True when display.platforms.<platform> explicitly sets setting."""
-    display = user_config.get("display") if isinstance(user_config, dict) else None
-    if not isinstance(display, dict):
-        return False
-    platforms = display.get("platforms")
-    if not isinstance(platforms, dict):
-        return False
-    platform_cfg = platforms.get(platform_key)
-    return isinstance(platform_cfg, dict) and setting in platform_cfg
+def _has_platform_display_override(
+    user_config: dict, platform_key: str, setting: str, *, chat_id: Any = None,
+) -> bool:
+    """True when the platform, or this chat's channel override, sets ``setting``."""
+    return has_display_override(user_config, platform_key, setting, chat_id)
 
 
 def _resolve_gateway_display_bool(

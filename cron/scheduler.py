@@ -448,6 +448,7 @@ def _merge_mcp_into_per_job_toolsets(per_job: list[str], cfg: dict) -> list[str]
     if "no_mcp" in per_job:
         return result
     # lazy: avoid heavy hermes_cli import at module load; shares MCP-membership with gateway/CLI
+    from hermes_cli.tools_config import toolsets_request_no_tools
     from tools.toolsets import enabled_mcp_server_names
     enabled_mcp = enabled_mcp_server_names(cfg)
     # A job names an MCP server by its TOOLSET name (``mcp-<server>``) or by the bare alias the
@@ -456,8 +457,12 @@ def _merge_mcp_into_per_job_toolsets(per_job: list[str], cfg: dict) -> list[str]
     # A server that is CONFIGURED but disabled still counts as named: it is the user's selection, it
     # stays off, and it must not fall through to every enabled server either - the same rule the
     # interactive resolver follows (hermes_cli.tools_config._merge_mcp_servers).
-    configured = cfg.get("mcp_servers") if isinstance(cfg.get("mcp_servers"), dict) else {}
+    configured = (cfg or {}).get("mcp_servers") if isinstance((cfg or {}).get("mcp_servers"), dict) else {}
     known = enabled_mcp | {str(name) for name in configured}
+    # An empty native toolset (``bot_room``) opted out of tools. Do not inject every enabled
+    # MCP server, including generated list_prompts / list_resources utilities.
+    if toolsets_request_no_tools(per_job, known):
+        return result
     if set(result) & (known | {f"mcp-{name}" for name in known}):
         return result
     for name in sorted(enabled_mcp):
@@ -536,7 +541,8 @@ from cron.executions import (
 from cron.scheduler_liveness import (
     ExecutionProgressStamper, _inactivity_watchdog_loop, raise_inactivity_timeout)
 from cron.scheduler_bookkeeping import (
-    _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
+    _BoundedCronSessionDB, _classify_delivery_outcome, arm_cron_token_budget,
+    end_and_release_cron_session, note_token_budget_stop)
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
@@ -2479,6 +2485,7 @@ def run_job(
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
+        arm_cron_token_budget(agent, job)
         _audit = _FireAudit(job, job_id, model)
 
         result = _run_agent_with_watchdog(
@@ -2490,6 +2497,7 @@ def run_job(
             # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
             # agent-declared failure marker keep their first-line/whole-response contract.
             final_response = f"{setup.fallback_notice}\n\n{final_response}"
+        final_response = note_token_budget_stop(job, result, final_response)
         # Keep final_response clean for delivery logic (empty = no delivery).
         logged_response = final_response if final_response else "(No response generated)"
         # Text-file reads normalize newlines; count the same characters the

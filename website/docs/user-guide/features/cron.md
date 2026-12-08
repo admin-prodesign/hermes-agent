@@ -255,6 +255,18 @@ hermes cron edit market-open --grace-minutes 180  # run up to 3h late
 
 `0` means never catch up; `--grace-minutes ""` restores the computed window. It only applies to cron expressions — `once` and `interval` schedules have no missed wall clock to catch up on.
 
+## Token budget
+
+`--max-tokens N` caps one run of a job at N tokens. The count is the same total Hermes already bills for the run: uncached input, cached input, and output, added up across every model call in that run. Omit the flag, or clear it, and the job is uncapped — the same as a job created before this option existed.
+
+```bash
+hermes cron create "0 9 * * 1-5" "Morning brief" --max-tokens 2000000
+hermes cron edit market-open --max-tokens 2000000
+hermes cron edit market-open --max-tokens 0    # clear the cap ("" works too)
+```
+
+When a run reaches the cap it stops before the next model call. The call that crossed the cap finishes first, including any tool calls it already started. The output so far is still delivered, with a short note that the budget stopped the run. `hermes cron list` shows the stop as `token_budget_exceeded` (tokens used and the budget). The job stays on its schedule; this is not a failure.
+
 ## Editing jobs
 
 You do not need to delete and recreate jobs just to change them.
@@ -1135,7 +1147,9 @@ Semantics:
 - `{"wakeAgent": false}` on the last line → silent tick (same gate LLM jobs use).
 - No tokens, no model, no provider fallback — the job never touches the inference layer.
 
-`.sh` / `.bash` files run under `bash` from `PATH` when available, otherwise `/bin/bash` (important on Windows Git Bash). Anything else runs under the current Python interpreter (`sys.executable`). `script` is always a **file**, never a command line: `--script "echo hi"` is refused at creation (write the command into `~/.hermes/scripts/hi.sh` and pass `hi.sh`). Scripts must resolve inside `$HERMES_HOME/scripts/` — relative names, absolute paths, and `~`-prefixed paths are accepted when the resolved target stays in that directory; paths that escape it are rejected. A Python `script` or `monitor_script` can also pin a user-managed venv (for packages the Hermes runtime doesn't carry) by passing `--interpreter ~/venvs/.../bin/python` at create/edit time — see [Using your own Python environment](../../guides/cron-script-only.md#using-your-own-python-environment). The Hermes-managed venv stays Hermes-owned; nothing is installed or restored automatically. The subprocess environment is sanitized (`_sanitize_subprocess_env`), so provider API credentials and other Hermes-managed secrets are **not** inherited by cron scripts.
+`.sh` / `.bash` files run under `bash` from `PATH` when available, otherwise `/bin/bash` (important on Windows Git Bash). Anything else runs under the release checkout's Python: the managed-store dependency environment when one is recorded, otherwise the checkout's `.venv` or `venv` (`releases/current/.venv` on a release host), otherwise the interpreter that is running the gateway. That interpreter's `bin` directory is first on `PATH` for every script, including shell wrappers, so `python3` and `#!/usr/bin/env python3` resolve the same environment as a `.py` file. The shebang on the cron script itself is still not the interpreter selector. `script` is always a **file**, never a command line: `--script "echo hi"` is refused at creation (write the command into `~/.hermes/scripts/hi.sh` and pass `hi.sh`). Scripts must resolve inside `$HERMES_HOME/scripts/` — relative names, absolute paths, and `~`-prefixed paths are accepted when the resolved target stays in that directory; paths that escape it are rejected. A Python `script` or `monitor_script` can also pin a user-managed venv (for packages the Hermes runtime doesn't carry) by passing `--interpreter ~/venvs/.../bin/python` at create/edit time — see [Using your own Python environment](../../guides/cron-script-only.md#using-your-own-python-environment). That pin's `bin` is first on `PATH` instead of the release venv. The Hermes-managed venv stays Hermes-owned; nothing is installed or restored automatically. The subprocess environment is sanitized (`_sanitize_subprocess_env`), so provider API credentials and other Hermes-managed secrets are **not** inherited by cron scripts.
+
+A script whose file contains `cwa.gov.tw` or `dgpa.gov.tw`, or whose name contains `typhoon`, fetches those hosts (and their subdomains) with certificate and hostname verification left on and only `ssl.VERIFY_X509_STRICT` cleared. Other hosts keep the default strict context.
 
 #### Giving a script a credential
 

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from typing import List, Tuple
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
+from terminal_backends.dbus_session_env import mcp_safe_dbus_session_env
 from tools.mcp.models import _env_ref_name, _prepend_path
 import json
 import logging
@@ -950,6 +951,9 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
     env = {
         key: value for key, value in os.environ.items()
         if key in _SAFE_ENV_KEYS or key.upper() in _SAFE_ENV_KEYS_CASE_INSENSITIVE or key.startswith("XDG_")}
+    # AppSheet editor cookies need the user's session bus. A foreign DBUS_SESSION_BUS_ADDRESS
+    # (MCP env strips the session bus) must not be forwarded; only the canonical user socket is.
+    env.update(mcp_safe_dbus_session_env(env))
     source_names = secret_source_names()
     withheld = hermes_consumed_credentials(source_names) if source_names else ()
     for key in source_names:

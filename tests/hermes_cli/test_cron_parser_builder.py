@@ -55,3 +55,20 @@ def test_cron_timezone_and_grace_flags():
     assert edited.grace_minutes == ""
 
     assert parser.parse_args(["cron", "edit", "j"]).timezone is None
+
+
+def test_cron_max_tokens_flag_survives_as_text_and_reaches_the_api():
+    """``--max-tokens`` stays a string so ``0`` and ``""`` reach the normalizer (clear on edit)."""
+    from hermes_cli.cron import _job_api_kwargs
+
+    parser = _build()
+    created = parser.parse_args(
+        ["cron", "create", "every 1h", "hi", "--max-tokens", "2000000"])
+    assert created.max_tokens == "2000000"
+    assert _job_api_kwargs(created)["max_tokens"] == "2000000"
+
+    cleared = parser.parse_args(["cron", "edit", "j", "--max-tokens", "0"])
+    blank = parser.parse_args(["cron", "edit", "j", "--max-tokens", ""])
+    assert _job_api_kwargs(cleared)["max_tokens"] == "0"
+    assert _job_api_kwargs(blank)["max_tokens"] == ""
+    assert parser.parse_args(["cron", "edit", "j"]).max_tokens is None
