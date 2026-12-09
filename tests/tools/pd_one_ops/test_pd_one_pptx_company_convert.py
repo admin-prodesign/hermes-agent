@@ -125,6 +125,61 @@ def test_picture_only_fingerprint(pdone_roots):
     assert fp["convert_path"] == "picture_read_native_build"
 
 
+def test_picture_only_fingerprint_when_one_slide_has_two_pictures(pdone_roots):
+    root = pdone_roots / "artifacts"
+    source = root / "capacity_track_fp.pptx"
+    pngs = [root / f"cap_slide_{i}.png" for i in range(1, 12)]
+    pngs[3] = root / "cap_slide_4_a.png"
+    extra = root / "cap_slide_4_extra.png"
+    prs = Presentation()
+    for slide_num in range(1, 12):
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        slide.shapes.add_picture(
+            _colored_png(pngs[slide_num - 1], (slide_num * 10, 50, 90)),
+            Inches(1),
+            Inches(1),
+            width=Inches(4),
+        )
+        if slide_num == 4:
+            slide.shapes.add_picture(
+                _colored_png(extra, (200, 40, 40)),
+                Inches(5),
+                Inches(1),
+                width=Inches(3),
+            )
+    prs.save(str(source))
+    with zipfile.ZipFile(source, "r") as zin:
+        names = zin.namelist()
+        slide_xmls = {
+            name: zin.read(name).decode("utf-8").replace("<a:t>", "").replace("</a:t>", "")
+            for name in names
+            if name.startswith("ppt/slides/slide") and name.endswith(".xml")
+        }
+        rest = {name: zin.read(name) for name in names if name not in slide_xmls}
+    with zipfile.ZipFile(source, "w") as zout:
+        for name, payload in rest.items():
+            zout.writestr(name, payload)
+        for name, xml in slide_xmls.items():
+            zout.writestr(name, xml.encode("utf-8"))
+    fp = company.fingerprint_deck(source)
+    assert fp["slide_count"] == 11
+    assert fp["slides"][3]["picture_count"] == 2
+    assert all(row["text_run_count"] == 0 for row in fp["slides"])
+    assert fp["deck_class"] == "picture_only"
+    assert fp["convert_path"] == "picture_read_native_build"
+
+
+def test_part0_exports_pptx_loader_script_names():
+    import tools.pd_one_ops.pd_one_safe_ops_part0 as part0
+
+    assert "PPTX_COMPANY_CONVERT_SCRIPT" in part0.__all__
+    assert "PPTX_EMPLOYEE_SCRIPT" in part0.__all__
+    from tools.pd_one_ops.pd_one_safe_ops_part0 import PPTX_COMPANY_CONVERT_SCRIPT, PPTX_EMPLOYEE_SCRIPT
+
+    assert PPTX_COMPANY_CONVERT_SCRIPT().name == "pd_one_pptx_company_convert.py"
+    assert PPTX_EMPLOYEE_SCRIPT().name == "pd_one_pptx.py"
+
+
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
 def test_picture_only_convert_blocked_when_reader_cannot_start(pdone_roots, monkeypatch):
     source = pdone_roots / "artifacts/picture_only.pptx"
