@@ -1,4 +1,4 @@
-"""Text-plus-picture company convert: preserve image bytes, nudge layout only (no model)."""
+"""Text-plus-picture company convert: per-picture classify, keep photographs or rebuild natively."""
 
 from __future__ import annotations
 

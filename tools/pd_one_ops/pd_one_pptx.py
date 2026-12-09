@@ -248,17 +248,6 @@ def action_convert(
     from tools.pd_one_ops import pd_one_pptx_company_convert as company
 
     source = _require_path(source_path, INPUT_ROOTS(), 'source')
-    fp = company.fingerprint_deck(source)
-    if fp.get('deck_class') == 'picture_only':
-        return _base_receipt(
-            action='convert',
-            status='blocked',
-            blocker='picture_deck_needs_spec',
-            fingerprint=fp,
-            convert_path=fp.get('convert_path'),
-            guidance='Classify and read each slide picture, save slide specs, then build natively without repasting slide PNGs.',
-            source={'path': str(source), 'sha256': _sha256(source)},
-        )
     result = company.run_action(
         action='convert',
         source_path=source_path,

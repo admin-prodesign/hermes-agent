@@ -166,16 +166,22 @@ def test_edit_refuses_non_unique_match_and_preserves_source(pdone_roots):
 
 
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
-def test_convert_refuses_picture_only(pdone_roots):
+def test_convert_picture_only_delegates_to_company_path(pdone_roots, monkeypatch):
+    from tools.pd_one_ops import pd_one_pptx_picture_read as picture_read
+
     source = pdone_roots / "artifacts/picture_only_unified.pptx"
+    out = pdone_roots / "artifacts/picture_only_out.pptx"
     _write_picture_only(source, pdone_roots / "artifacts/pixel_unified.png")
+    monkeypatch.setattr(picture_read, "can_start_picture_reader", lambda: False)
     result = unified.action_convert(
         source_path=source,
-        output_path=pdone_roots / "artifacts/picture_only_out.pptx",
+        output_path=out,
     )
     assert result["status"] == "blocked"
-    assert result["blocker"] == "picture_deck_needs_spec"
+    assert result["blocker"] == "picture_reader_unavailable"
+    assert result.get("delegated_from") == company.CAPABILITY
     assert result["picture_read_tokens"] == 0
+    assert not out.exists()
 
 
 def test_audit_redirects_python_pptx_generate_to_pd_one_pptx():

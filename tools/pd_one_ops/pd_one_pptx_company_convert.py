@@ -140,7 +140,7 @@ def fingerprint_deck(path: Path) -> dict[str, Any]:
         raise ValueError('deck has no slides')
     per_slide = [{'slide_index': idx, **_slide_fingerprint(xml)} for idx, xml in slides]
     picture_only = all(
-        row['picture_count'] == 1 and row['text_run_count'] == 0 for row in per_slide
+        row['picture_count'] >= 1 and row['text_run_count'] == 0 for row in per_slide
     )
     any_text = any(row['text_run_count'] > 0 for row in per_slide)
     any_picture = any(row['picture_count'] > 0 for row in per_slide)
