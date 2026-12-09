@@ -40,7 +40,8 @@ Usage: cutover.sh --build NAME [options]
   --runtime-link PATH     Repeatable. Symlink into a release to retarget. Default:
                           deploy.cutover.runtime_links in <home>/config.yaml, else every
                           existing <home>/runtime/current and <releases>/runtime/current.
-  --skip-gate             Do not wait for a quiet window.
+  --skip-gate             Do not wait for a quiet window. Refused unless the autodeploy
+                          worker is the caller (it holds deploy.lock and passes it in).
   --skip-restart          Do not systemctl restart (also skips the adapter gate and verify).
   --canary                Restart and verify the top-level profile (PD Neo) first, then the
                           others; a failed stage rolls everything back before pdone restarts.
@@ -155,6 +156,11 @@ done
 
 [[ -n "${home}" ]] || die "pass --hermes-home or set HERMES_HOME"
 [[ -n "${build}" ]] || die "pass --build"
+# Before any check or swap, so a hand cutover cannot overlap the worker.
+hold_deploy_lock "${home}"
+if [[ "${skip_gate}" == "1" && "${nemo_deploy_from_worker}" != "1" ]]; then
+  die "--skip-gate is only available to the autodeploy worker"
+fi
 if [[ -z "${releases}" ]]; then
   releases="${home}/releases"
 fi

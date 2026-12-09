@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -53,9 +54,12 @@ def live(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _cutover(home: Path, record: Path, code: int) -> subprocess.CompletedProcess[str]:
+    for path in (home / "state.db", home / "profiles" / "pdone" / "state.db"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sqlite3.connect(path).close()
     env = {**os.environ, "NEMO_PYTHON": sys.executable, "SELFTEST_RECORD": str(record), "SELFTEST_EXIT": str(code)}
     argv = ["bash", str(NEMO / "cutover.sh"), "--hermes-home", str(home), "--build", "new", "--sha", "b" * 40,
-            "--unit-dir", str(home / "units"), "--skip-preflight", "--skip-gate", "--skip-restart",
+            "--unit-dir", str(home / "units"), "--skip-preflight", "--skip-restart",
             "--skip-health", "--skip-postcheck", "--selftest-allow-missing", "freecadcmd"]
     return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120, check=False)
 

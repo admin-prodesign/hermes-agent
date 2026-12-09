@@ -23,8 +23,8 @@ import pytest
 
 from scripts.deploy.nemo import autodeploy, poll
 from scripts.deploy.nemo.autodeploy import (
-    Config, Hooks, _script_env, build_name, check_drift, fetch_main, on_main, run_once, run_script,
-    script_failure_detail,
+    Config, Hooks, _script_env, build_name, check_drift, claim_deploy_lock, fetch_main, held_lock_fd,
+    on_main, run_once, run_script, script_failure_detail,
 )
 from scripts.deploy.nemo.autodeploy_units import UnitOptions, render
 from scripts.deploy.nemo.changes import NOOP, RESTART, SKILLS, classify
@@ -116,12 +116,23 @@ def _write_db(path: Path, message_at: float) -> None:
     conn.close()
 
 
-def _cutover(home: Path, build: str, *extra: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "NEMO_PYTHON": sys.executable, "NEMO_DEPLOY_SOCKET_PROFILES": ""}
+def _quiet(home: Path) -> None:
+    """Empty profile databases: the idle gate's first look is quiet."""
+    for path in (home / "state.db", home / "profiles" / "pdone" / "state.db"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sqlite3.connect(path).close()
+
+
+def _cutover(home: Path, build: str, *extra: str, env: dict[str, str] | None = None,
+             pass_fds: tuple[int, ...] = ()) -> subprocess.CompletedProcess[str]:
+    child = {**os.environ, "NEMO_PYTHON": sys.executable, "NEMO_DEPLOY_SOCKET_PROFILES": ""}
+    if env:
+        child.update(env)
     argv = ["bash", str(NEMO / "cutover.sh"), "--hermes-home", str(home), "--build", build,
             "--sha", "b" * 40, "--unit-dir", str(home / "units"), "--skip-preflight", "--skip-selftest",
             "--skip-postcheck", "--skip-adapter-gate", *extra]
-    return subprocess.run(argv, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False)
+    return subprocess.run(argv, env=child, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=120, check=False, pass_fds=pass_fds)
 
 
 class _Health(BaseHTTPRequestHandler):
@@ -280,7 +291,8 @@ def test_cutover_rolls_back_when_health_fails(tmp_path: Path) -> None:
     home, releases = _live_home(tmp_path, SHA_A)
     _release(releases, "new")
     dead = "http://127.0.0.1:9/health"
-    proc = _cutover(home, "new", "--skip-gate", "--skip-restart", "--gateway-health", dead,
+    _quiet(home)
+    proc = _cutover(home, "new", "--skip-restart", "--gateway-health", dead,
                     "--dashboard-health", dead, "--health-timeout", "1", "--health-interval", "0.2")
     assert proc.returncode == 1
     assert "rolling back" in proc.stderr
@@ -292,10 +304,138 @@ def test_cutover_stays_on_the_new_release_when_healthy(tmp_path: Path, running_s
     home, releases = _live_home(tmp_path, SHA_A)
     _release(releases, "new")
     ok = running_server(ThreadingHTTPServer(("127.0.0.1", 0), _Health)) + "/health"
-    proc = _cutover(home, "new", "--skip-gate", "--skip-restart", "--gateway-health", ok,
+    _quiet(home)
+    proc = _cutover(home, "new", "--skip-restart", "--gateway-health", ok,
                     "--dashboard-health", ok, "--health-timeout", "10")
     assert proc.returncode == 0, proc.stderr
     assert os.readlink(releases / "current") == "new"
+
+
+_HOLD_LOCK = """
+import fcntl, sys
+fh = open(sys.argv[1], "a+")
+fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+sys.stdout.write("held\\n")
+sys.stdout.flush()
+sys.stdin.read()
+"""
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_cutover_refuses_when_another_deploy_holds_the_lock(tmp_path: Path) -> None:
+    home, releases = _live_home(tmp_path, SHA_A)
+    _release(releases, "new")
+    _quiet(home)
+    lock = autodeploy.lock_path(home)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_LOCK, str(lock)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "held"
+        proc = _cutover(home, "new", "--skip-restart", "--skip-health")
+    finally:
+        holder.kill()
+        holder.wait(timeout=10)
+    assert proc.returncode != 0, proc.stderr
+    assert "another deploy holds" in proc.stderr and "deploy.lock" in proc.stderr
+    assert os.readlink(releases / "current") == "old"
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_skip_gate_is_refused_outside_the_autodeploy_worker(tmp_path: Path) -> None:
+    home, releases = _live_home(tmp_path, SHA_A)
+    _release(releases, "new")
+    proc = _cutover(home, "new", "--skip-gate", "--skip-restart", "--skip-health",
+                    env={"NEMO_AUTODEPLOY_WORKER": "1"})
+    assert proc.returncode != 0, proc.stderr
+    assert "--skip-gate is only available to the autodeploy worker" in proc.stderr
+    assert os.readlink(releases / "current") == "old"
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_worker_skip_gate_runs_while_the_worker_holds_the_lock(tmp_path: Path) -> None:
+    home, releases = _live_home(tmp_path, SHA_A)
+    _release(releases, "new")
+    with autodeploy.deploy_lock(autodeploy.lock_path(home)) as held:
+        assert held
+        fd = held_lock_fd()
+        assert fd is not None
+        proc = _cutover(
+            home, "new", "--skip-gate", "--skip-restart", "--skip-health",
+            env=_script_env(), pass_fds=(fd,),
+        )
+    assert proc.returncode == 0, proc.stderr
+    assert os.readlink(releases / "current") == "new"
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_claim_deploy_lock_reuses_a_held_fd_and_reports_contention(tmp_path: Path) -> None:
+    lock = tmp_path / "deploy.lock"
+    first = open(lock, "a+")
+    try:
+        assert claim_deploy_lock(first.fileno(), lock) == "acquired"
+        assert claim_deploy_lock(first.fileno(), lock) == "inherited"
+        other = subprocess.run(
+            [sys.executable, "-c",
+             "import os, sys\n"
+             "from pathlib import Path\n"
+             "from scripts.deploy.nemo.autodeploy import claim_deploy_lock\n"
+             "fd = os.open(sys.argv[1], os.O_RDWR)\n"
+             "print(claim_deploy_lock(fd, Path(sys.argv[1])))\n",
+             str(lock)],
+            capture_output=True, text=True, timeout=20, check=False,
+            env={**os.environ, "PYTHONPATH": str(ROOT)},
+        )
+    finally:
+        first.close()
+    assert other.returncode == 0, other.stderr
+    assert other.stdout.strip() == "busy"
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_rollback_skips_restore_when_current_points_elsewhere(tmp_path: Path) -> None:
+    home = tmp_path / "hermes"
+    releases = home / "releases"
+    for name in ("old", "new", "newer"):
+        (releases / name).mkdir(parents=True)
+    os.symlink("newer", releases / "current")
+    unit = tmp_path / "hermes.service"
+    unit.write_text("LIVE\n", encoding="utf-8")
+    backup = home / "upgrade-audits" / "new" / "units" / "hermes.service"
+    backup.parent.mkdir(parents=True)
+    backup.write_text("OLD\n", encoding="utf-8")
+    manifest = {
+        "build": "new", "previous": "old", "releases": str(releases),
+        "units": [{"path": str(unit), "backup": str(backup)}], "configs": [],
+        "links": [{"path": str(releases / "current"), "kind": "symlink", "value": "old"}],
+    }
+    path = home / "upgrade-audits" / "new" / "manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    proc = subprocess.run(
+        ["bash", str(NEMO / "rollback.sh"), "--manifest", str(path), "--no-restart"],
+        env={**os.environ, "NEMO_PYTHON": sys.executable},
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "skipping rollback restore" in proc.stderr
+    assert "rolled back" not in proc.stdout
+    assert os.readlink(releases / "current") == "newer"
+    assert unit.read_text(encoding="utf-8") == "LIVE\n"
+
+    os.unlink(releases / "current")
+    os.symlink("new", releases / "current")
+    proc = subprocess.run(
+        ["bash", str(NEMO / "rollback.sh"), "--manifest", str(path), "--no-restart"],
+        env={**os.environ, "NEMO_PYTHON": sys.executable},
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "skipping rollback restore" not in proc.stderr
+    assert os.readlink(releases / "current") == "old"
+    assert unit.read_text(encoding="utf-8") == "OLD\n"
 
 
 def _queue(home: Path, sha: str) -> None:
@@ -320,10 +460,15 @@ class _Recorder:
             return 0
         if self.cutover_code is not None:
             return self.cutover_code
-        env = {**os.environ, "NEMO_PYTHON": sys.executable}
+        env = _script_env()
+        env["NEMO_PYTHON"] = sys.executable
         # The fake releases carry no tools/ package for the PD One selftest.
         argv = [*argv, "--unit-dir", str(self.home / "units"), "--skip-selftest"]
-        return subprocess.run(argv, env=env, timeout=120, check=False).returncode
+        fd = held_lock_fd()
+        kwargs: dict = {}
+        if fd is not None:
+            kwargs["pass_fds"] = (fd,)
+        return subprocess.run(argv, env=env, timeout=120, check=False, **kwargs).returncode
 
     def sync(self, release: Path, _home: Path, profiles: tuple[str, ...]) -> list[dict]:
         self.synced.append(release)
@@ -366,6 +511,82 @@ def test_worker_keeps_failed_build_dir_and_does_not_prune_on_cutover_failure(tmp
     assert status["result"] == "failed"
     assert new in refused_shas(home)
     assert _poll(home, releases, mirror).action == "refused"
+
+
+def _restart_hooks(releases: Path, home: Path, *, swap: bool, reported: str | None) -> tuple[Hooks, list]:
+    """Build a release, optionally point current at it, and answer gateway SHA probes."""
+    seen: list[tuple[str, bool]] = []
+
+    def script(argv: list[str]) -> int:
+        if argv[1].endswith("build.sh"):
+            build = argv[argv.index("--build") + 1]
+            _release(releases, build)
+            write_manifest(home / "upgrade-audits" / build / "manifest.json",
+                           {"build": build, "sha": argv[argv.index("--sha") + 1]})
+            return 0
+        if not argv[1].endswith("cutover.sh"):
+            return 1
+        build = argv[argv.index("--build") + 1]
+        sha = argv[argv.index("--sha") + 1]
+        if swap:
+            link = releases / "current"
+            if link.is_symlink() or link.exists():
+                link.unlink()
+            os.symlink(build, link)
+        write_manifest(home / "upgrade-audits" / build / "manifest.json", {
+            "build": build, "sha": sha, "releases": str(releases),
+            "restarted": [{"unit": "hermes-gateway.service", "user": True, "action": "restart"},
+                          {"unit": "hermes-dashboard.service", "user": True, "action": "restart"}],
+        })
+        return 0
+
+    def gateway_sha(unit: str, user: bool) -> str | None:
+        seen.append((unit, user))
+        return reported
+
+    return Hooks(script=script, sync=lambda *_a, **_k: [], disk_free=lambda _p: 100.0,
+                 gateway_sha=gateway_sha), seen
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_post_cutover_sha_mismatch_is_a_failure_and_the_poll_retries(tmp_path: Path, origin) -> None:
+    work, mirror, base = origin
+    new = _commit(work, {"agent/core.py": "X = 8\n"}, "code")
+    _git(work, "push", "-q", "origin", "main")
+    home, releases = _live_home(tmp_path, base)
+    _queue(home, new)
+    hooks, seen = _restart_hooks(releases, home, swap=False, reported="a" * 40)
+    outcome = run_once(Config(home=home, mirror=mirror, releases=releases), hooks)
+    assert outcome.result == "failed", outcome
+    assert outcome.result != "deployed"
+    assert "HERMES_RUNTIME_SHA" in outcome.detail
+    assert "hermes-gateway.service" in outcome.detail
+    assert seen == [("hermes-gateway.service", True)]
+    assert os.readlink(releases / "current") == "old"
+    assert running_build(releases) == "old"
+    status = json.loads((home / "deploy" / "status.json").read_text(encoding="utf-8-sig"))
+    assert status["result"] == "failed" and "HERMES_RUNTIME_SHA" in status["detail"]
+    last = json.loads((home / "deploy" / "history.jsonl").read_text(encoding="utf-8-sig").splitlines()[-1])
+    assert last["result"] == "failed"
+    assert new not in refused_shas(home)
+    assert _poll(home, releases, mirror).action == "queued"
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_post_cutover_matching_gateway_sha_is_recorded_deployed(tmp_path: Path, origin) -> None:
+    work, mirror, _base = origin
+    new = _commit(work, {"agent/core.py": "X = 11\n"}, "code")
+    _git(work, "push", "-q", "origin", "main")
+    home, releases = _live_home(tmp_path, _base)
+    _queue(home, new)
+    hooks, seen = _restart_hooks(releases, home, swap=True, reported=new[:12])
+    outcome = run_once(Config(home=home, mirror=mirror, releases=releases), hooks)
+    assert outcome.result == "deployed" and outcome.mode == RESTART, outcome
+    assert seen == [("hermes-gateway.service", True)]
+    assert os.readlink(releases / "current") == build_name(new)
+    assert running_build(releases) == build_name(new)
+    status = json.loads((home / "deploy" / "status.json").read_text(encoding="utf-8-sig"))
+    assert status["result"] == "deployed"
 
 
 # ---------------------------------------------------------------- no-restart path
