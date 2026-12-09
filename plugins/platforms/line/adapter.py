@@ -660,7 +660,7 @@ class LineAdapter(BasePlatformAdapter):
                     is_audio_media = media_type in {"audio", "voice"} or str(media_type).startswith("audio/")
                     if self.capture_transcribe_audio and is_audio_media and transcription is None:
                         try:
-                            from tools.transcription_tools import transcribe_audio
+                            from speech.transcription.transcriber import transcribe_audio
                             result = transcribe_audio(str(src))
                             transcription = {
                                 "success": bool(result.get("success")),

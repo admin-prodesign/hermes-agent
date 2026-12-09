@@ -18,7 +18,7 @@ from scripts.ci.scan_unresolved_imports import (
 )
 
 REPO = Path(__file__).resolve().parents[2]
-_MCP_CONFIG = REPO / "tools/mcp/config.py"
+_MCP_CHILD_ENV = REPO / "tools/mcp/transport.py"
 _PD_ONE_OPS = REPO / "tools/pd_one_ops"
 _SCAN_CTX = ScanContext.build(REPO, include_tests=False)
 
@@ -38,8 +38,9 @@ def _assert_first_party_imports_resolve(paths: list[Path]) -> None:
             assert kind != "unresolved", f"{path}: {module!r} -> {detail!r}"
 
 
-def test_tools_mcp_config_first_party_imports_resolve():
-    _assert_first_party_imports_resolve([_MCP_CONFIG])
+def test_tools_mcp_transport_first_party_imports_resolve():
+    """v1.0.0 moved ``_build_safe_env`` out of ``tools/mcp/config.py`` into transport."""
+    _assert_first_party_imports_resolve([_MCP_CHILD_ENV])
 
 
 def test_pd_one_ops_first_party_imports_resolve_recursively():

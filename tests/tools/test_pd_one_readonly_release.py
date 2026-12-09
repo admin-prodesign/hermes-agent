@@ -257,7 +257,7 @@ def test_external_interpreter_helpers_do_not_import_the_config_loader(release, t
 
 def test_stdio_mcp_child_gets_the_served_profile_home(install_root):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.mcp_tool_config import _build_safe_env
+    from tools.mcp.transport import _build_safe_env
 
     profile = install_root / "profiles" / "pdone"
     token = set_hermes_home_override(profile)

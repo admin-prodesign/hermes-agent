@@ -26,7 +26,8 @@ def test_bridge_unwraps_a_directly_listed_tool_for_local_dispatch():
         ["file"], None,
     )
     assert result is None
-    assert underlying == ("read_file", {"path": "/tmp/direct-listing-probe.txt"})
+    # needs_validation is false: a session-listed tool is not a deferred revival.
+    assert underlying == ("read_file", {"path": "/tmp/direct-listing-probe.txt"}, False)
 
 
 def test_handle_function_call_runs_search_files_through_tool_call(tmp_path, monkeypatch):

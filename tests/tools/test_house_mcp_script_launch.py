@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools"
 
 HOUSE_MCP_SCRIPTS: tuple[tuple[str, int], ...] = (
-    ("pd_one_safe_ops_mcp.py", 120),
+    # MCP_TOOLS (121) plus pd_one_appsheet_row_get, registered beside the catalog.
+    ("pd_one_safe_ops_mcp.py", 122),
     ("pd_one_worker_scheduling_mcp.py", 1),
 )
 

@@ -7,7 +7,7 @@ import socket
 import pytest
 
 from terminal_backends import dbus_session_env as dbus_env
-from tools.mcp.config import _build_safe_env
+from tools.mcp.transport import _build_safe_env
 
 
 def _bind_user_bus(path):
@@ -88,6 +88,13 @@ def test_dbus_helpers_fail_closed_when_uid_unavailable(monkeypatch):
 
 
 @pytest.mark.platforms("linux")
+def test_build_safe_env_drops_foreign_dbus_address(monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/untrusted-bus")
+    monkeypatch.setattr(dbus_env, "_user_bus_socket_ready", lambda bus_path=None: True)
+    assert "DBUS_SESSION_BUS_ADDRESS" not in _build_safe_env(None)
+
+
 def test_build_safe_env_uses_mcp_safe_dbus_session_env(monkeypatch):
     uid = os.getuid()
     address = f"unix:path=/run/user/{uid}/bus"

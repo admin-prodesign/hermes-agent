@@ -8,12 +8,29 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v0.23.6` (NousResearch/hermes-agent), annotated `da946250c0b2007b2a0b04efe51815849fa63ed3`, peeled `a6d60eda2aa6d0bf59189a79647ca8e35600a141` |
-| Before (previous main) | `fb603bfa16` (2026-12-03; #113 v0.23.5 overlay merge `9707ed7a03` plus #114–#119 pdapp gates and HR grant/AppSheet routing). |
-| After (rebase merge) | `50edc2f0db` — first parent the peeled tag, second parent the before SHA. |
-| Previous overlay | `v0.23.5` peeled `a428f5344f777ccafe389c79d5b09384abef1437` (PR #113, merge `4593136db8`). |
-| Method | checkout the peeled tag, branch `overlay/v0.23.6`, then `git merge --no-ff origin/main`. A linear `rebase --onto` would replay fork-only history or drop the overlay. Do not squash: the tag must stay an ancestor. |
-| Recorded before state | HEAD `fb603bfa16`; dirty list empty on this run. |
+| Destination tag | official `v1.0.0` (NousResearch/hermes-agent, 2026-12-08), annotated `c53eb4ed1981d8343aa7f64dbdf2444b3628a7a1`, peeled `2e0157dd930767521e3f9ed1a7f61a7b59a0576d` |
+| Before (previous main) | `a8a1ae8310` (fork main: v0.23.6 overlay plus #121 FEISHU, #122 dbus move, #123 MCP shadow fix, #141 rare-cron warn, #143 wrapped tool_call, and the Mattermost attachment KEEP). |
+| After (rebase merge) | `f284c01a46` — first parent the peeled tag `2e0157dd93`, second parent `a8a1ae8310`. |
+| Previous overlay | `v0.23.6` peeled `a6d60eda2aa6d0bf59189a79647ca8e35600a141` (PR #120, merge `50edc2f0db`). |
+| Method | checkout the peeled tag, branch `overlay/v1.0.0`, then `git merge --no-ff origin/main`. A linear `rebase --onto` would replay fork-only history or drop the overlay. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
+| Recorded before state | HEAD `a8a1ae8310`; dirty list empty on this run. |
+
+## KEEP scorecard (v1.0.0 rebase)
+
+Conflicted, kept. None were skipped. DROP none. UPSTREAM-NOW none.
+
+| Surface | Result |
+|---|---|
+| `agent/tool_executor.py` | v1.0.0 connector-batch sentinel stays wrapped. Main's directly-listed `tool_call` unwrap (#143) is applied first, with `session_tool_names`. |
+| `cron/jobs.py` | v1.0.0 `silent` / queued-delivery stamp kept. Main's `token_budget_warning` → `last_token_budget_warning` kept. Both keyword args. |
+| `cron/scheduler_bookkeeping.py` | v1.0.0 `finish_completed_run(..., adapters, loop)` kept. Main's warn-mode helpers (`arm_cron_token_budget`, `_record_token_budget_warning`) kept. Both `logging` and `os`. |
+| `hermes_cli/web_routers/chat_ws.py` | v1.0.0 `retirement` and `terminal_admission` kept. Main's `TerminalDepsUnavailable` kept. All three are used. |
+| `tools/calls.py` | v1.0.0 parked-MCP revival and `(name, args, needs_validation)` triple kept. Main's `directly_listed_target` unwrap returns `needs_validation=False`. |
+| `tui_gateway/contracts/canonical_sessions.py` | v1.0.0 `Field` kept. Main's `SessionCreateSource` built from `gateway.session_policy.SURFACES` (includes `pdapp-executor`) kept. |
+| `tools/mcp/config.py` | Deleted upstream (MCP client split, `61765a9684`). Not resurrected. House dbus injection moved to `tools/mcp/transport.py::_build_safe_env`. Compat name `tools.mcp_tool_config` already points at `tools.mcp.transport`. |
+| `tests/tools/mcp/test_mcp_tool.py` | Deleted upstream. House dbus cases already live in `tests/tools/test_dbus_session_env.py`, now importing `tools.mcp.transport`. |
+| `agent/secret_sources/base.py` | Auto-merge left two `ErrorKind.RATE_LIMITED` dict entries. Kept the single v1.0.0 sentence (the one that already wins on fork main). |
+| `uv.lock` / `pyproject.toml` | Auto-merged. House `[nemo]` extra unchanged. Upstream added `defusedxml==0.7.1` on Python 3.14+. No `uv lock` rerun (`uv` is not in this environment); the lock already names `defusedxml`. |
 
 ## Classification rule
 
@@ -124,19 +141,20 @@ None. Nothing in those classes was replayed, because there is nothing in those c
 
 ## Schema / `_config_version`
 
-`_config_version` on this tree is **56** (`hermes_cli/config_defaults.py`). Session DB `SCHEMA_VERSION` stays **33**, in `persistence/sqlite/_schema_ddl.py`.
+`_config_version` on this tree is **57** (`hermes_cli/config_defaults.py`). Fork main was **56**. The only new migration is 56 → 57: `delegation.max_iterations` is removed when it is still the old default `250` (unlimited, same as `agent.max_turns`). A value a profile set itself is kept. No config keys were removed. New keys that deep-merge: `onboarding.step`, `plugins.mcp_tools`.
 
-This rebase does not edit host or profile configs, does not set `prompt_caching.cache_ttl`, and does not replace `jobs.json`. Neo sets `cache_ttl` to the documented default `auto` on PD Neo and pdone host configs after deploy.
-
-Hosts still below 56 pick up upstream migrations from the v0.23.6 tag on first startup (`hermes_cli/config_migrations.py`).
+This rebase does not edit host or profile configs, does not set `prompt_caching.cache_ttl`, and does not replace `jobs.json`. pdneo and pdone pick up migration 57 on first startup if their stamp is below 57. They need a hand edit only if they were relying on the implicit 250 iteration cap and want that cap to stay: set `delegation.max_iterations` to a number that is not the stale default before upgrade, or set it again after the migration clears 250.
 
 ## Lockfiles
 
-`needs_manual`: no for house pins; `uv lock` was run once to fold v0.23.6 upstream dependency moves into the house closure.
+`needs_manual`: no for house pins. `uv` was not available here, so `uv.lock` is the auto-merge, not a fresh `uv lock`. Direct `[nemo]` pins are unchanged versus fork main.
 
-- `pyproject.toml` vs main at `fb603bfa16`: **changed** — upstream `[matrix]` / `[matrix-e2ee]` split, core `aiohttp`/`qrcode` on 3.14+, `pywinpty>=3.1.2`, and other v0.23.6 pins merged with house `[nemo]` / `[test]`.
-- `uv.lock` vs main at `fb603bfa16`: **changed** (regenerated).
-- `pm/lock.json` vs main at `fb603bfa16`: **changed** (upstream chromium pins from v0.23.6 tag auto-merged).
+- `pyproject.toml` vs main at `a8a1ae8310`: **changed** — core gains `defusedxml==0.7.1` when `python_version >= 3.14`. `requires-python` stays `>=3.11,<3.15`. No extra was added or removed. `dingtalk` / `wecom` are not extras (a comment notes dingtalk is a plugin).
+- `uv.lock` vs main at `a8a1ae8310`: **changed** — `semver` 3.1.0 → 3.2.0, `ty` 0.0.89 → 1.1.0. `defusedxml` is already in the lock.
+- `pm/lock.json` vs main at `a8a1ae8310`: **changed** — llama.cpp builds `b12144` → `b12969` (cpu, cuda, hip, metal, vulkan).
+- Node: `.nvmrc` stays `26`, root `package.json` `engines.node` stays `>=26`, `.python-version` stays `3.14`. Root devDependencies replace ESLint with oxlint 1.94.0, oxfmt 0.79.0, and tsrs 7.1.0-beta.tsrs2. `pnpm-lock.yaml` drops the ESLint/Babel 7 duplicate closure; `react-router` 8.4.0 → 8.5.2, `dompurify` 3.4.17 → 3.5.0, `ws` 8.22.0 → 8.23.0.
+- `website/package-lock.json`: `cross-spawn` 7.0.6 → 7.1.2, `dompurify` 3.4.17 → 3.5.0, `http-proxy-middleware` 2.0.10 → 2.0.12, `terser` 5.51.2 → 5.51.4, `ws` 8.22.0 → 8.23.0 (and 7.5.13 → 7.5.14).
+- `scripts/whatsapp-bridge/package-lock.json`: `ws` 8.22.0 → 8.23.0.
 
 ## CI adaptations on top of the merge
 
