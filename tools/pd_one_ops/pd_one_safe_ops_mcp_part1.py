@@ -968,15 +968,21 @@ def pd_one_docx_exact_text_patch(input_path: str, replacements: list[list[str]],
         cmd.append('--overwrite')
     return run_json(cmd, timeout=300)
 
-def pd_one_pptx(action: str, source_path: Optional[str]=None, output_path: Optional[str]=None, spec: Optional[str]=None, input_path: Optional[str]=None, replacements: Optional[list[list[str]]]=None, source_sha256: Optional[str]=None, overwrite: bool=False) -> str:
-    """Unified employee PPTX tool: list, convert, generate, or edit (no model).
+def pd_one_pptx(action: str, source_path: Optional[str]=None, output_path: Optional[str]=None, spec: Optional[str]=None, input_path: Optional[str]=None, replacements: Optional[list[list[str]]]=None, source_sha256: Optional[str]=None, overwrite: bool=False, slide_index: Optional[int]=None, picture_index: int=1, usage_path: Optional[str]=None) -> str:
+    """Unified employee PPTX tool: list, convert, classify_picture, generate, or edit.
 
-    convert delegates to company-template migration; generate authors from a JSON spec
-    with caller-supplied text only; edit stages unique visible-text replacements.
+    classify_picture performs one bounded vision call per embedded picture; convert
+    delegates to company-template migration; generate authors from a JSON spec with
+    caller-supplied text only; edit stages unique visible-text replacements.
     """
     action = str(action or '').strip().lower()
-    if action not in {'list', 'convert', 'generate', 'edit'}:
-        raise ValueError('action must be one of: list, convert, generate, edit')
+    if action not in {'list', 'convert', 'classify_picture', 'generate', 'edit'}:
+        raise ValueError('action must be one of: list, convert, classify_picture, generate, edit')
+    if action == 'classify_picture':
+        if not source_path or slide_index is None:
+            raise ValueError('source_path and slide_index are required for action=classify_picture')
+        if int(picture_index) < 1:
+            raise ValueError('picture_index must be >= 1')
     if action == 'convert':
         if not source_path or not output_path:
             raise ValueError('source_path and output_path are required for action=convert')
@@ -1005,6 +1011,12 @@ def pd_one_pptx(action: str, source_path: Optional[str]=None, output_path: Optio
             cmd += ['--replace', pair[0], pair[1]]
     if source_sha256:
         cmd += ['--source-sha256', source_sha256]
+    if slide_index is not None:
+        cmd += ['--slide-index', str(int(slide_index))]
+    if picture_index != 1:
+        cmd += ['--picture-index', str(int(picture_index))]
+    if usage_path:
+        cmd += ['--usage-path', usage_path]
     if overwrite:
         cmd.append('--overwrite')
     return run_json(cmd, timeout=600)

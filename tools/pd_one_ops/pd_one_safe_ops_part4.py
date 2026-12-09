@@ -147,6 +147,9 @@ def cmd_pptx(args: argparse.Namespace) -> None:
             replacements=args.replace,
             source_sha256=args.source_sha256,
             overwrite=bool(args.overwrite),
+            slide_index=args.slide_index,
+            picture_index=int(args.picture_index or 1),
+            usage_path=args.usage_path,
         )
     except (ValueError, RuntimeError, FileNotFoundError) as exc:
         logging.getLogger('pd_one_ops').exception('pd one command failed')
@@ -1064,10 +1067,13 @@ def build_parser():
             'pptx',
             help='Employee unified PPTX tool: list, convert, generate, or edit without starting a model',
         )
-        p.add_argument('--action', choices=['list', 'convert', 'generate', 'edit'], required=True)
-        p.add_argument('--source', help='Source PPTX for action=convert')
+        p.add_argument('--action', choices=['list', 'convert', 'classify_picture', 'generate', 'edit'], required=True)
+        p.add_argument('--source', help='Source PPTX for action=convert or classify_picture')
         p.add_argument('--input', help='Source PPTX for action=edit')
         p.add_argument('--out', help='Staged output .pptx for convert, generate, or edit')
+        p.add_argument('--slide-index', type=int, help='1-based slide index for action=classify_picture')
+        p.add_argument('--picture-index', type=int, default=1, help='1-based picture index on the slide for action=classify_picture')
+        p.add_argument('--usage-path', help='Optional JSONL usage ledger for picture vision caps')
         p.add_argument('--spec', help='JSON generate spec for action=generate')
         p.add_argument('--replace', nargs=2, action='append', metavar=('OLD_TEXT', 'NEW_TEXT'), help='Visible replacement pair for action=edit')
         p.add_argument('--source-sha256', help='Optional current source SHA-256 guard')
