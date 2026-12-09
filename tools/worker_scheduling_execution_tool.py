@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from agent.secret_scope import get_secret
-from tools.environments.local import build_subprocess_env
+from terminal_backends.local import build_subprocess_env
 from tools.registry import registry
 
 TOOLSET = "worker_scheduling_execution"
@@ -132,7 +132,7 @@ def worker_scheduling_execute(
         # The phrase is intent metadata, not authorization. Bind the write to
         # Hermes' actual session-scoped human approval gate so an LLM cannot
         # self-authorize by copying a magic string into its own tool call.
-        from tools.approval import request_tool_approval
+        from approval.gate import request_tool_approval
         decision = request_tool_approval(
             TOOL_NAME,
             f"Run live PD One worker-scheduling action: {action}",

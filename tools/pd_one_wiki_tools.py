@@ -14,7 +14,7 @@ from typing import Any
 
 from agent.secret_scope import get_secret
 from hermes_constants import get_hermes_home
-from tools.environments.local import build_subprocess_env
+from terminal_backends.local import build_subprocess_env
 from tools.registry import registry, tool_error, tool_result
 
 

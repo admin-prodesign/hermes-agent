@@ -376,7 +376,7 @@ def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dic
 def _recover_platform_native_toolsets(enabled_toolsets: set[str], platform: str, *, skip: set[str]) -> None:
     """Add non-configurable platform toolsets (discord, feishu_*) in place: in the default composite but not in
     CONFIGURABLE_TOOLSETS, so never in a checklist or saved list. Runs for BOTH ``_get_platform_tools`` branches."""
-    from toolsets import resolve_toolset, TOOLSETS
+    from tools.toolsets import resolve_toolset, TOOLSETS
 
     platform_tool_universe = set(resolve_toolset(_platform_default_toolset(platform)))
     configurable_tool_universe = {t for ts_key, _, _ in CONFIGURABLE_TOOLSETS for t in resolve_toolset(ts_key)}
@@ -418,7 +418,7 @@ def toolsets_request_no_tools(toolset_names: list[str], known_mcp: set[str]) -> 
     known = {str(name) for name in known_mcp}
     if any(_mcp_alias_name(name, known) in known for name in names):
         return False
-    from toolsets import resolve_toolset, validate_toolset
+    from tools.toolsets import resolve_toolset, validate_toolset
 
     for name in names:
         if not validate_toolset(name):
@@ -460,7 +460,7 @@ def _warn_all_invalid_platform_toolsets(platform: str, explicit: list, config: d
     (the kanban gate resolves every saved platform row) and on bypass launches that must not read profile
     plugin state; the resolver's manifest scan and plugin lookup run only for names those cannot place."""
     from hermes_cli.toolset_validation import is_known_platform_bundle, saved_toolset_resolver
-    from toolsets import validate_toolset
+    from tools.toolsets import validate_toolset
 
     if platform in _warned_invalid_platform_toolsets:
         return

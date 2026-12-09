@@ -240,7 +240,7 @@ class WebhookRouteProcessor:
             logger.warning("[webhook] post_script skipped: bash not found")
             return
         try:
-            from tools.environments.local import build_subprocess_env
+            from terminal_backends.local import build_subprocess_env
             popen_kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
             result = subprocess.run(
                 [interpreter, str(path)], check=False,
