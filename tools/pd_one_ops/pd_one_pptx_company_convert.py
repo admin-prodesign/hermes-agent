@@ -38,7 +38,7 @@ MAX_SLIDES = 80
 
 CONVERT_PATH_BY_DECK_CLASS: dict[str, str] = {
     'picture_only': 'picture_read_native_build',
-    'text_plus_pictures': 'text_picture_preserve_bytes',
+    'text_plus_pictures': 'text_picture_classify_keep_or_native',
     'text_or_chart': 'standard_reflow_repair',
 }
 
@@ -47,7 +47,7 @@ ACTION_REGISTRY: dict[str, str] = {
     'inspect': 'Fingerprint the source deck and report deck_class (caller does not choose the path).',
     'convert': (
         'Route by fingerprint: picture_only runs capped per-slide vision reads then native firm build; '
-        'text_plus_pictures preserves picture bytes with whitespace/overlap nudges only; '
+        'text_plus_pictures classifies each picture then keeps photographs or rebuilds designed regions natively; '
         'text_or_chart uses standard reflow (no model).'
     ),
     'stress': 'Run built-in stress fixtures through convert and write a JSON report.',
@@ -669,8 +669,34 @@ def convert_company(
         )
 
     if fp['deck_class'] == 'text_plus_pictures':
+        from tools.pd_one_ops.pd_one_pptx_picture_read import (
+            PICTURE_READ_JOB_CAP,
+            PICTURE_READ_SLIDE_CAP,
+            can_start_picture_reader,
+        )
         from tools.pd_one_ops.pd_one_pptx_text_picture import convert_text_plus_pictures
 
+        if not can_start_picture_reader():
+            return _base_receipt(
+                action='convert',
+                status='blocked',
+                blocker='picture_reader_unavailable',
+                model_started=False,
+                picture_read_tokens=0,
+                fingerprint=fp,
+                convert_path=convert_path,
+                caps={
+                    'job_cap': PICTURE_READ_JOB_CAP,
+                    'per_slide_cap': PICTURE_READ_SLIDE_CAP,
+                },
+                source={
+                    'path': str(source),
+                    'sha256': source_digest_before,
+                    'sha256_before': source_digest_before,
+                    'sha256_after': source_digest_before,
+                },
+                template=template_info,
+            )
         extra = convert_text_plus_pictures(
             source=source,
             template=template,
@@ -679,9 +705,12 @@ def convert_company(
         )
         source_digest_after = _sha256(source)
         template_info['sha256_after'] = _sha256(template)
+        read_tokens = int(extra.pop('picture_read_tokens', 0) or 0)
         return _base_receipt(
             action='convert',
             convert_path=convert_path,
+            model_started=bool(read_tokens),
+            picture_read_tokens=read_tokens,
             source={
                 'path': str(source),
                 'sha256': source_digest_after,

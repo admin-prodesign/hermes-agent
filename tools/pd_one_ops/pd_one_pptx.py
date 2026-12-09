@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Employee-facing unified PPTX tool: list, convert, generate, edit.
+"""Employee-facing unified PPTX tool: list, convert, classify_picture, generate, edit.
 
-No model, no picture reads, no source or sealed-template overwrite.
+convert and generate avoid vision; classify_picture uses one bounded vision call per request.
 """
 from __future__ import annotations
 
@@ -43,6 +43,9 @@ ACTION_REGISTRY: dict[str, dict[str, str]] = {
     },
     'convert': {
         'purpose': 'Stage company-template conversion from an approved source PPTX (never overwrites source).',
+    },
+    'classify_picture': {
+        'purpose': 'Classify one embedded picture (one vision call) and return keep vs convert disposition.',
     },
     'generate': {
         'purpose': 'Author a new deck from a caller-supplied JSON spec via the firm template.',
@@ -244,6 +247,18 @@ def action_convert(
 ) -> dict[str, Any]:
     from tools.pd_one_ops import pd_one_pptx_company_convert as company
 
+    source = _require_path(source_path, INPUT_ROOTS(), 'source')
+    fp = company.fingerprint_deck(source)
+    if fp.get('deck_class') == 'picture_only':
+        return _base_receipt(
+            action='convert',
+            status='blocked',
+            blocker='picture_deck_needs_spec',
+            fingerprint=fp,
+            convert_path=fp.get('convert_path'),
+            guidance='Classify and read each slide picture, save slide specs, then build natively without repasting slide PNGs.',
+            source={'path': str(source), 'sha256': _sha256(source)},
+        )
     result = company.run_action(
         action='convert',
         source_path=source_path,
@@ -254,6 +269,62 @@ def action_convert(
     result['capability'] = CAPABILITY
     result['delegated_from'] = company.CAPABILITY
     return result
+
+
+def action_classify_picture(
+    *,
+    source_path: str | Path,
+    slide_index: int,
+    picture_index: int = 1,
+    usage_path: str | Path | None = None,
+) -> dict[str, Any]:
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    from tools.pd_one_ops.pd_one_pptx_picture_class import (
+        picture_png_bytes,
+        run_classify_picture,
+        sorted_picture_shapes,
+    )
+
+    source = _require_path(source_path, INPUT_ROOTS(), 'source')
+    if source.suffix.lower() != '.pptx':
+        raise ValueError('source must be a .pptx')
+    if slide_index < 1 or picture_index < 1:
+        raise ValueError('slide_index and picture_index must be >= 1')
+    prs = Presentation(str(source))
+    if slide_index > len(prs.slides):
+        raise ValueError(f'slide_index {slide_index} exceeds slide_count {len(prs.slides)}')
+    slide = prs.slides[slide_index - 1]
+    pictures = sorted_picture_shapes(slide)
+    if picture_index > len(pictures):
+        raise ValueError(f'picture_index {picture_index} exceeds picture_count {len(pictures)}')
+    shape = pictures[picture_index - 1]
+    if shape.shape_type != MSO_SHAPE_TYPE.PICTURE:
+        raise ValueError('shape is not a picture')
+    usage = str(usage_path) if usage_path else None
+    result = run_classify_picture(
+        slide_index=slide_index,
+        picture_index=picture_index,
+        png_bytes=picture_png_bytes(shape),
+        usage_path=usage,
+    )
+    receipt = _base_receipt(
+        action='classify_picture',
+        status=result.get('status', 'blocked'),
+        source={'path': str(source), 'sha256': _sha256(source)},
+        slide_index=slide_index,
+        picture_index=picture_index,
+        model_started=bool(result.get('picture_read_tokens')),
+        picture_read_tokens=int(result.get('picture_read_tokens') or 0),
+    )
+    if result.get('blocker'):
+        receipt['blocker'] = result['blocker']
+    if result.get('classification'):
+        receipt['classification'] = result['classification']
+    if result.get('warning'):
+        receipt['warning'] = result['warning']
+    return receipt
 
 
 def action_generate(
@@ -345,6 +416,9 @@ def run_action(
     replacements: list[list[str]] | None = None,
     source_sha256: str | None = None,
     overwrite: bool = False,
+    slide_index: int | None = None,
+    picture_index: int = 1,
+    usage_path: str | Path | None = None,
 ) -> dict[str, Any]:
     action = str(action or '').strip().lower()
     if action not in ACTION_REGISTRY:
@@ -352,6 +426,15 @@ def run_action(
     _require_sha256(source_sha256)
     if action == 'list':
         return action_list()
+    if action == 'classify_picture':
+        if source_path is None or slide_index is None:
+            raise ValueError('source_path and slide_index are required for action=classify_picture')
+        return action_classify_picture(
+            source_path=source_path,
+            slide_index=int(slide_index),
+            picture_index=int(picture_index),
+            usage_path=usage_path,
+        )
     if action == 'convert':
         if source_path is None or output_path is None:
             raise ValueError('source_path and output_path are required for action=convert')

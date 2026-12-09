@@ -94,7 +94,7 @@ def _package_text(path: Path) -> str:
 def test_list_includes_core_actions():
     result = unified.action_list()
     names = set(result["actions"])
-    assert {"list", "convert", "generate", "edit"} <= names
+    assert {"list", "convert", "classify_picture", "generate", "edit"} <= names
     assert result["model_started"] is False
     assert result["picture_read_tokens"] == 0
 

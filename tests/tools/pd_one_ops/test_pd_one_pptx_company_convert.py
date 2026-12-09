@@ -233,7 +233,10 @@ def _write_text_plus_two_pictures(path: Path, left_png: Path, right_png: Path) -
 
 
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
-def test_text_plus_two_pictures_keep_left_to_right_order(pdone_roots):
+def test_text_plus_two_pictures_keep_left_to_right_order(pdone_roots, monkeypatch):
+    from tools.pd_one_ops import pd_one_pptx_picture_class as picture_class
+    from tools.pd_one_ops import pd_one_pptx_picture_read as picture_read
+
     source = pdone_roots / "artifacts/two_pic.pptx"
     out = pdone_roots / "artifacts/two_pic_out.pptx"
     left = pdone_roots / "artifacts/two_pic_left.png"
@@ -243,6 +246,16 @@ def test_text_plus_two_pictures_keep_left_to_right_order(pdone_roots):
     assert fp["deck_class"] == "text_plus_pictures"
     src_prs = Presentation(str(source))
     expected_hashes = text_picture.picture_blob_hashes_sorted(src_prs.slides[0].shapes)
+    monkeypatch.setattr(
+        picture_class,
+        "run_classify_picture",
+        lambda **_k: {
+            "status": "ok",
+            "picture_read_tokens": 0,
+            "classification": {"pixel_class": "photograph", "disposition": "keep"},
+        },
+    )
+    monkeypatch.setattr(picture_read, "can_start_picture_reader", lambda: True)
     company.convert_company(source_path=source, output_path=out, overwrite=True)
     prs = Presentation(str(out))
     keys = text_picture.picture_sort_keys(prs.slides[0].shapes)
@@ -274,7 +287,7 @@ def test_list_action_names_convert_paths():
     listed = company.list_company()
     assert listed["action"] == "list"
     assert "picture_only" in listed["convert_paths"]
-    assert listed["convert_paths"]["text_plus_pictures"]["path"] == "text_picture_preserve_bytes"
+    assert listed["convert_paths"]["text_plus_pictures"]["path"] == "text_picture_classify_keep_or_native"
 
 
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
