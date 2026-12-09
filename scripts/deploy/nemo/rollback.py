@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
-from scripts.deploy.nemo.release_swap import restore, swap_current
+from scripts.deploy.nemo.release_swap import current_is_build, current_target, restore, swap_current
 from scripts.deploy.nemo.units import restore_units
 
 
 def apply_rollback(manifest: dict) -> dict:
+    build = str(manifest.get("build") or "")
+    releases_raw = manifest.get("releases")
+    if build and releases_raw:
+        releases = Path(releases_raw)
+        if not current_is_build(releases, build):
+            current = current_target(releases)
+            reason = (
+                f"skipping rollback restore: releases/current points at {current or 'nothing'}, "
+                f"not {build}"
+            )
+            print(reason, file=sys.stderr)
+            return {"skipped": True, "reason": reason, "current": current, "build": build}
     restored_units = restore_units(list(manifest.get("units") or []))
     restored_configs: list[str] = []
     for item in manifest.get("configs") or []:

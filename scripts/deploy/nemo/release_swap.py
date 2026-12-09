@@ -22,6 +22,18 @@ def current_target(releases: Path) -> str | None:
     return None
 
 
+def current_is_build(releases: Path, build: str) -> bool:
+    """True when ``releases/current`` resolves to the ``build`` directory."""
+    link = releases / "current"
+    if not build or not link.is_symlink():
+        return False
+    try:
+        return link.resolve() == (releases / build).resolve()
+    except OSError:
+        raw = os.readlink(link)
+        return os.path.basename(raw.rstrip("/")) == build
+
+
 def _replace_symlink(link: Path, target: str) -> None:
     tmp = link.with_name(f".{link.name}-{os.getpid()}")
     if tmp.is_symlink() or tmp.exists():

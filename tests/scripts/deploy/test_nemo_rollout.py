@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -235,6 +236,9 @@ def _deploy(tmp_path: Path, extra_units: dict[str, dict] | None = None) -> dict:
     _release(releases, "new")
     write_manifest(home / "upgrade-audits" / "new" / "manifest.json", {"extra": _satisfied_extra()})
     os.symlink("old", releases / "current")
+    for db in (home / "state.db", home / "profiles" / "pdone" / "state.db"):
+        db.parent.mkdir(parents=True, exist_ok=True)
+        sqlite3.connect(db).close()
     (home / "runtime").mkdir()
     os.symlink("../releases/old", home / "runtime" / "current")
     unit_dir = tmp_path / ".config" / "systemd" / "user"
@@ -271,7 +275,7 @@ def _cutover(layout: dict, new_state: str | dict, *extra: str,
     env.pop("HERMES_HOME", None)
     argv = ["bash", str(NEMO / "cutover.sh"), "--hermes-home", str(layout["home"]), "--build", "new",
             "--sha", "b" * 40, "--unit-dir", str(layout["unit_dir"]), "--profile", "default",
-            "--profile", "pdone", "--skip-preflight", "--skip-selftest", "--skip-gate", "--skip-health",
+            "--profile", "pdone", "--skip-preflight", "--skip-selftest", "--skip-health",
             "--skip-postcheck", "--health-timeout", "3", "--health-interval", "0.2", "--restart-delay", "0",
             *extra]
     return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=300, check=False)

@@ -3,6 +3,10 @@
 Runs from ``releases/current`` as a oneshot systemd unit woken by a ``.path`` unit.
 It builds with ``build.sh`` and swaps with ``cutover.sh``, so the quiet-window gate,
 unit rewrite, health poll, and automatic rollback are the ones a hand deploy uses.
+The worker holds ``deploy.lock`` and passes that fd to cutover, which refuses
+``--skip-gate`` from anyone else. A cutover that returns 0 is recorded as deployed
+only when ``releases/current`` is the new build and each restarted gateway process
+reports that SHA.
 A deploy whose diff only touches docs or bundled skills swaps ``current`` without a
 restart (see ``changes.py``). Exit 75 from ``cutover.sh`` means the profiles never
 went quiet: nothing changed, and the next poll queues main again. A SHA that was
@@ -14,8 +18,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,13 +34,14 @@ from scripts.deploy.nemo.changes import RESTART, SKILLS, changed_paths, classify
 from scripts.deploy.nemo.drift import DriftReport, compare_tree, main_lag, tree_blobs, unit_drift
 from scripts.deploy.nemo.hot import sync_profiles
 from scripts.deploy.nemo.layout import (
-    DEFAULT_EXTRA, DEFAULT_POLL_S, DEFAULT_PROFILES, DEFAULT_QUIET_S, releases_dir,
+    DEFAULT_EXTRA, DEFAULT_POLL_S, DEFAULT_PROFILES, DEFAULT_QUIET_S, audit_dir, releases_dir,
     resolve_hermes_home,
 )
-from scripts.deploy.nemo.manifest import live_sha, release_dir_name, resolve_sha_in_mirror
+from scripts.deploy.nemo.manifest import live_sha, read_manifest, release_dir_name, resolve_sha_in_mirror
+from scripts.deploy.nemo.runtime_drift import unit_runtime
 from scripts.deploy.nemo.autodeploy_units import service_path_env
 from scripts.deploy.nemo.preflight import deploy_preflight, is_environment_failure
-from scripts.deploy.nemo.release_swap import current_target
+from scripts.deploy.nemo.release_swap import current_is_build, current_target
 from scripts.deploy.nemo.retention import keep_set, prune, running_build, set_running
 from scripts.deploy.nemo.source import Run, run_cmd
 from scripts.deploy.nemo.spool import (
@@ -44,6 +51,17 @@ from scripts.deploy.nemo.spool import (
 HERE = Path(__file__).resolve().parent
 GATE_BUSY = 75
 REFUSED_RESULTS = frozenset({"failed", "rejected"})
+# Set on children while this process holds deploy.lock. cutover.sh treats the
+# pair as the worker: it reuses the fd instead of locking again, and only then
+# accepts --skip-gate. A hand run that exports the name without the fd does not.
+WORKER_MARKER = "NEMO_AUTODEPLOY_WORKER"
+LOCK_FD_ENV = "NEMO_DEPLOY_LOCK_FD"
+LIVE_MISMATCH_PREFIX = "live release is not the target: "
+_GATEWAY_UNIT = re.compile(r"^hermes-gateway(?:-[A-Za-z0-9][A-Za-z0-9_.-]*)?\.service$")
+_SHA_TEXT = re.compile(r"[0-9a-f]{7,40}")
+_held_lock_fd: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "nemo_deploy_lock_fd", default=None,
+)
 MAIN_REF = "refs/nemo/deploy-main"
 DRIFT_MAIN_REF = "refs/nemo/drift-main"
 DEFAULT_GATE_TIMEOUT_S = 6 * 3600.0
@@ -98,6 +116,8 @@ class Hooks:
     script: Script | None = None
     sync: Callable[..., list[dict]] = sync_profiles
     disk_free: Callable[[Path], float] = lambda path: shutil.disk_usage(path).free / 1e9
+    # (unit, user) -> HERMES_RUNTIME_SHA the running gateway reports, or None.
+    gateway_sha: Callable[[str, bool], str | None] | None = None
 
 
 def build_name(sha: str) -> str:
@@ -107,6 +127,67 @@ def build_name(sha: str) -> str:
 
 def lock_path(home: Path) -> Path:
     return state_dir(home) / "deploy.lock"
+
+
+def held_lock_fd() -> int | None:
+    """Fd of the deploy lock held on this stack, if ``deploy_lock`` is active."""
+    return _held_lock_fd.get()
+
+
+def _make_inheritable(fd: int) -> None:
+    import fcntl
+
+    flags = fcntl.fcntl(fd, fcntl.F_GETFD)
+    fcntl.fcntl(fd, fcntl.F_SETFD, flags & ~fcntl.FD_CLOEXEC)
+
+
+def claim_deploy_lock(fd: int, lock: Path) -> str:
+    """Non-blocking claim on an already-open fd of ``lock``.
+
+    ``inherited`` — this fd already holds the lock (the worker passed it in).
+    ``acquired`` — this call took it. ``busy`` — another deploy holds it.
+    ``invalid`` — ``fd`` is not that file. The caller's fd is never unlocked.
+    A second open in this process contends with a lock we already hold, which
+    is how ``inherited`` is told apart from a fresh acquire.
+    """
+    import fcntl
+
+    try:
+        held = os.fstat(fd)
+        target = os.stat(lock)
+    except OSError:
+        return "invalid"
+    if (held.st_dev, held.st_ino) != (target.st_dev, target.st_ino):
+        return "invalid"
+    try:
+        probe = os.open(lock, os.O_RDWR)
+    except OSError:
+        return "invalid"
+    try:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            already_held = True
+        else:
+            already_held = False
+            fcntl.flock(probe, fcntl.LOCK_UN)
+    finally:
+        os.close(probe)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return "busy"
+    _make_inheritable(fd)
+    return "inherited" if already_held else "acquired"
+
+
+def claim_from_args(fd_text: str, lock_text: str) -> str:
+    """Shell entry: print a claim token instead of raising on a bad fd number."""
+    try:
+        fd = int(fd_text)
+    except ValueError:
+        return "invalid"
+    return claim_deploy_lock(fd, Path(lock_text))
 
 
 @contextlib.contextmanager
@@ -121,9 +202,11 @@ def deploy_lock(path: Path, *, blocking: bool = True) -> Iterator[bool]:
         except BlockingIOError:
             yield False
             return
+        token = _held_lock_fd.set(handle.fileno())
         try:
             yield True
         finally:
+            _held_lock_fd.reset(token)
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
@@ -131,7 +214,19 @@ def _script_env() -> dict[str, str]:
     env = dict(os.environ)
     env.setdefault("NEMO_PYTHON", sys.executable)
     env["PATH"] = service_path_env()
+    fd = _held_lock_fd.get()
+    if fd is not None:
+        env[WORKER_MARKER] = "1"
+        env[LOCK_FD_ENV] = str(fd)
     return env
+
+
+def _child_kwargs() -> dict:
+    """Env (and the lock fd) a cutover/rollback child needs while we hold the lock."""
+    fd = _held_lock_fd.get()
+    if fd is None:
+        return {"env": _script_env()}
+    return {"env": _script_env(), "pass_fds": (fd,)}
 
 
 def script_failure_detail(prefix: str, log: str | None = None) -> str:
@@ -150,12 +245,12 @@ def run_script(argv: list[str], timeout: float) -> int:
     _last_script_log = ""
     proc = subprocess.Popen(
         argv,
-        env=_script_env(),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
+        **_child_kwargs(),
     )
     chunks: list[str] = []
 
@@ -265,6 +360,61 @@ def _prepare_release(cfg: Config, item: Queued, build: str, hooks: Hooks, *, liv
     return None
 
 
+def _reported_sha_matches(reported: str | None, target: str) -> bool:
+    """True when the process SHA is the target or a 7+ hex prefix of it."""
+    if not reported or not target:
+        return False
+    got = reported.strip().lower()
+    want = target.strip().lower()
+    if _SHA_TEXT.fullmatch(got) is None or _SHA_TEXT.fullmatch(want) is None:
+        return False
+    if got == want:
+        return True
+    shorter, longer = (got, want) if len(got) <= len(want) else (want, got)
+    return longer.startswith(shorter)
+
+
+def _restarted_gateways(manifest: dict) -> list[tuple[str, bool]]:
+    found: list[tuple[str, bool]] = []
+    for item in manifest.get("restarted") or []:
+        if not isinstance(item, dict):
+            continue
+        unit = str(item.get("unit") or "")
+        if _GATEWAY_UNIT.fullmatch(unit):
+            found.append((unit, bool(item.get("user"))))
+    return found
+
+
+def _gateway_runtime_sha(cfg: Config, hooks: Hooks, unit: str, user: bool) -> str | None:
+    if hooks.gateway_sha is not None:
+        return hooks.gateway_sha(unit, user)
+    info = unit_runtime(unit, cfg.releases, user=user)
+    return None if info is None else info.env_sha
+
+
+def live_release_problem(cfg: Config, sha: str, build: str, mode: str, hooks: Hooks) -> str | None:
+    """Why the live release is not ``build``, or None when the cutover stuck.
+
+    ``releases/current`` must resolve to the build directory. A restart cutover
+    also requires every restarted gateway's ``HERMES_RUNTIME_SHA`` (the value
+    ``unit_runtime`` already reads from the process environment) to be ``sha``.
+    """
+    problems: list[str] = []
+    if not current_is_build(cfg.releases, build):
+        current = current_target(cfg.releases)
+        problems.append(f"releases/current points at {current or 'nothing'}, not {build}")
+    if mode == RESTART:
+        manifest = read_manifest(audit_dir(cfg.home, build) / "manifest.json")
+        for unit, user in _restarted_gateways(manifest):
+            reported = _gateway_runtime_sha(cfg, hooks, unit, user)
+            if not _reported_sha_matches(reported, sha):
+                shown = reported.strip() if isinstance(reported, str) and reported.strip() else "unset"
+                problems.append(f"{unit} reports HERMES_RUNTIME_SHA {shown}, not {sha}")
+    if not problems:
+        return None
+    return LIVE_MISMATCH_PREFIX + "; ".join(problems)
+
+
 def _cutover(cfg: Config, item: Queued, build: str, old_build: str | None, mode: str, hooks: Hooks) -> Outcome:
     old_sha = _expanded_sha(cfg, deployed_sha(cfg, old_build), hooks.git)
     code = hooks.script(cutover_argv(cfg, item.sha, build, old_sha, mode))
@@ -276,6 +426,10 @@ def _cutover(cfg: Config, item: Queued, build: str, old_build: str | None, mode:
         if live and os.path.basename(live) == build:
             return Outcome("failed", item.sha, build, mode, "cutover failed after the swap; check the host")
         return Outcome("failed", item.sha, build, mode, f"cutover exited {code}; still on {old_build}")
+    mismatch = live_release_problem(cfg, item.sha, build, mode, hooks)
+    if mismatch:
+        # Not refused: the poll compares main with releases/current and queues again.
+        return Outcome("failed", item.sha, build, mode, mismatch)
     if mode == RESTART:
         set_running(cfg.releases, build)
         return Outcome("deployed", item.sha, build, mode, "restarted")
@@ -354,7 +508,11 @@ def _finish(cfg: Config, item: Queued, outcome: Outcome) -> None:
         removed = prune(cfg.releases, keep_set(cfg.home, cfg.releases, with_previous=True), allow=True)
         if removed:
             print("pruned " + ", ".join(removed))
-    if outcome.result in REFUSED_RESULTS and not is_environment_failure(outcome.detail):
+    if (
+        outcome.result in REFUSED_RESULTS
+        and not is_environment_failure(outcome.detail)
+        and not outcome.detail.startswith(LIVE_MISMATCH_PREFIX)
+    ):
         refuse(cfg.home, item.sha, outcome.result, outcome.detail)
     _record(cfg, outcome)
     if outcome.alert:

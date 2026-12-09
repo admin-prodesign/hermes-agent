@@ -316,8 +316,10 @@ worker starts.
 
 - **Pause automatic deploys:** `systemctl --user stop hermes-deploy-poll.timer hermes-deploy.path`.
   `start` both to resume; the next poll queues `main` if it moved.
-- **Hand deploys:** pause first. `build.sh` and `cutover.sh` do not take the worker's
-  lock (`deploy/deploy.lock`).
+- **Hand deploys:** `cutover.sh` and `rollback.sh` hold `deploy/deploy.lock` for the
+  whole run and exit if another deploy already holds it. `--skip-gate` is refused
+  unless the autodeploy worker is the caller. Pause the poll timer when you want
+  the queue to wait instead of reporting busy.
 - **Retry a refused SHA:** `.venv/bin/python -m scripts.deploy.nemo.autodeploy retry <sha>`.
 - **Remove:** `install_autodeploy.sh uninstall` (add `--scope system` if installed so).
 

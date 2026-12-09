@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -182,6 +183,9 @@ def _fake_release(home: Path, *, bundle: bool) -> Path:
 
 
 def _run_cutover(home: Path, unit_dir: Path) -> subprocess.CompletedProcess[str]:
+    for db in (home / "state.db", home / "profiles" / "pdone" / "state.db"):
+        db.parent.mkdir(parents=True, exist_ok=True)
+        sqlite3.connect(db).close()
     env = os.environ.copy()
     env["HERMES_HOME"] = str(home)
     env["NEMO_PYTHON"] = sys.executable
@@ -197,7 +201,6 @@ def _run_cutover(home: Path, unit_dir: Path) -> subprocess.CompletedProcess[str]
             str(unit_dir),
             "--skip-preflight",
             "--skip-selftest",
-            "--skip-gate",
             "--skip-restart",
             "--skip-health",
             "--skip-postcheck",

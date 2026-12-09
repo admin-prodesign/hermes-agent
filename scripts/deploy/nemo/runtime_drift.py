@@ -213,9 +213,10 @@ def fetch_main(mirror: Path, sha: str, *, remote: str = "origin", run: GitRun | 
             raise RuntimeError(f"git fetch {sha[:10]}: {status}")
 
 
-def unit_runtime(unit: str, releases: Path) -> GatewayRuntime | None:
+def unit_runtime(unit: str, releases: Path, *, user: bool = True) -> GatewayRuntime | None:
+    scope = ["--user"] if user else []
     pid_text = subprocess.run(
-        ["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"],
+        ["systemctl", *scope, "show", unit, "-p", "MainPID", "--value"],
         capture_output=True, text=True, timeout=30, check=False,
     ).stdout.strip()
     if not pid_text or pid_text == "0":

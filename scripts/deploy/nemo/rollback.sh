@@ -10,6 +10,10 @@ usage() {
   cat <<'EOF'
 Usage: rollback.sh --manifest PATH [--no-restart] [--skip-verify] [--restart-delay SEC]
 
+Holds deploy.lock for the whole run (the autodeploy worker's lock is inherited).
+Exits non-zero when another deploy holds it. If releases/current no longer points
+at the build this manifest switched to, restore is skipped and nothing is restarted.
+
 Restores unit files, drop-ins, and configs from the backups named in the manifest,
 then puts back releases/current, previous, the runtime links, and .running. Then
 daemon-reload and restart the units the cutover restarted, each with the verb the
@@ -38,7 +42,34 @@ done
 
 [[ -n "${manifest}" ]] || die "pass --manifest"
 [[ -f "${manifest}" ]] || die "manifest missing: ${manifest}"
-nemo_python -m scripts.deploy.nemo.cli rollback --manifest "${manifest}"
+
+rollback_home() {
+  local manifest="$1"
+  local build_dir audits
+  build_dir="$(cd "$(dirname "${manifest}")" && pwd)"
+  audits="$(dirname "${build_dir}")"
+  if [[ "$(basename "${audits}")" == "upgrade-audits" ]]; then
+    dirname "${audits}"
+    return 0
+  fi
+  if [[ -n "${HERMES_HOME:-}" ]]; then
+    printf '%s\n' "${HERMES_HOME}"
+    return 0
+  fi
+  return 1
+}
+
+home="$(rollback_home "${manifest}")" || die "cannot find the Hermes home for ${manifest}"
+hold_deploy_lock "${home}"
+
+result="$(nemo_python -m scripts.deploy.nemo.cli rollback --manifest "${manifest}")" && status=0 || status=$?
+printf '%s\n' "${result}"
+if [[ "${status}" -ne 0 ]]; then
+  exit "${status}"
+fi
+if [[ "${result}" == *'"skipped": true'* ]]; then
+  exit 0
+fi
 if [[ "${no_restart}" != "1" ]]; then
   restart_units "${manifest}" "${restart_args[@]}"
 fi

@@ -28,6 +28,45 @@ die() {
   exit 1
 }
 
+# Hold <home>/deploy/deploy.lock until this process exits.
+# The autodeploy worker exports NEMO_DEPLOY_LOCK_FD (an inherited fd that already
+# holds the lock) and NEMO_AUTODEPLOY_WORKER=1. Re-locking that file would fail
+# or deadlock, so the fd is reused and never unlocked here. Anyone else takes a
+# non-blocking lock or exits. nemo_deploy_from_worker=1 only when both the
+# inherited hold and the worker marker are present; that is what allows --skip-gate.
+hold_deploy_lock() {
+  local home="$1"
+  local lock="${home}/deploy/deploy.lock"
+  local claim=""
+  nemo_deploy_from_worker=0
+  mkdir -p "${home}/deploy"
+  if [[ -n "${NEMO_DEPLOY_LOCK_FD:-}" ]]; then
+    nemo_lock_fd="${NEMO_DEPLOY_LOCK_FD}"
+  else
+    exec {nemo_lock_fd}>>"${lock}"
+  fi
+  if ! claim="$(nemo_python -c 'import sys; from scripts.deploy.nemo.autodeploy import claim_from_args; print(claim_from_args(sys.argv[1], sys.argv[2]))' "${nemo_lock_fd}" "${lock}")"; then
+    die "could not take ${lock}"
+  fi
+  case "${claim}" in
+    inherited)
+      export NEMO_DEPLOY_LOCK_FD="${nemo_lock_fd}"
+      if [[ "${NEMO_AUTODEPLOY_WORKER:-}" == "1" ]]; then
+        nemo_deploy_from_worker=1
+      fi
+      ;;
+    acquired)
+      export NEMO_DEPLOY_LOCK_FD="${nemo_lock_fd}"
+      ;;
+    busy)
+      die "another deploy holds ${lock}"
+      ;;
+    *)
+      die "refusing to continue; deploy lock fd is not ${lock}"
+      ;;
+  esac
+}
+
 # An interrupted build can leave audit files chmod a-w. Unlink before rewrite so
 # ``cp``, shell redirects, and Python writers can replace them on retry.
 audit_prepare() {
