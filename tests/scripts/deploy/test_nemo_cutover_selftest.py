@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from scripts.deploy.nemo.manifest import write_manifest
+from tests.scripts.deploy.idle_gateway import serve_gateway
 
 ROOT = Path(__file__).resolve().parents[3]
 NEMO = ROOT / "scripts" / "deploy" / "nemo"
@@ -57,6 +58,7 @@ def _cutover(home: Path, record: Path, code: int) -> subprocess.CompletedProcess
     for path in (home / "state.db", home / "profiles" / "pdone" / "state.db"):
         path.parent.mkdir(parents=True, exist_ok=True)
         sqlite3.connect(path).close()
+        serve_gateway(path.parent)
     env = {**os.environ, "NEMO_PYTHON": sys.executable, "SELFTEST_RECORD": str(record), "SELFTEST_EXIT": str(code)}
     argv = ["bash", str(NEMO / "cutover.sh"), "--hermes-home", str(home), "--build", "new", "--sha", "b" * 40,
             "--unit-dir", str(home / "units"), "--skip-preflight", "--skip-restart",

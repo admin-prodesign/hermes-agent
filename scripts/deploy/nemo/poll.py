@@ -22,7 +22,9 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from scripts.deploy.nemo.autodeploy import Config, deploy_lock, deployed_sha, lock_path
+from scripts.deploy.nemo.autodeploy import (
+    Config, deploy_lock, deployed_sha, lock_path, restart_still_waiting,
+)
 from scripts.deploy.nemo.manifest import main_matches_live
 from scripts.deploy.nemo.layout import releases_dir, resolve_hermes_home
 from scripts.deploy.nemo.release_swap import current_target
@@ -73,7 +75,13 @@ def _decide(cfg: Config, git: Run, timeout: float) -> PollResult:
     except PollError as exc:
         return PollResult("error", live=live, detail=str(exc))
     if main_matches_live(main, live or None):
-        return PollResult("live", main, live)
+        if not restart_still_waiting(cfg.home, main):
+            return PollResult("live", main, live)
+        queue = queue_dir(cfg.home)
+        if main in queued_shas(queue):
+            return PollResult("pending", main, live, "restart still waiting")
+        enqueue(queue, main, ref=MAIN)
+        return PollResult("queued", main, live, "restart deferred while profiles were busy")
     if main in refused_shas(cfg.home):
         return PollResult("refused", main, live, "refused earlier; `autodeploy.py retry` to try again")
     queue = queue_dir(cfg.home)

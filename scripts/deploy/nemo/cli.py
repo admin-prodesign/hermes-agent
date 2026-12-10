@@ -16,6 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from scripts.deploy.nemo.adapter_gate import ADAPTERS_FILE, PROBE_TIMEOUT_S, plan_probes, run_gate, summary
+from scripts.deploy.nemo.autodeploy import DEFAULT_GATE_TIMEOUT_S
 from scripts.deploy.nemo.cutover_steps import UnitProblems, apply_cutover, config_candidates, default_unit_dirs
 from scripts.deploy.nemo.freeze_diff import compare, constraint_drops, constraint_text, override_text
 from scripts.deploy.nemo.frontend import mark_preinstalled
@@ -228,7 +229,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         print(json.dumps(payload, sort_keys=True))
     if not ok:
         print("gate: profiles are not quiet", file=sys.stderr)
-        return 1
+        return 75
     return 0
 
 
@@ -550,6 +551,10 @@ def register(sub) -> None:
     rollout.add_argument("--restart-delay", type=float, default=None,
                          help=f"seconds between unit restarts; default deploy.cutover.restart_delay_s, "
                               f"else {DEFAULT_RESTART_DELAY_S:g}")
+    rollout.add_argument("--quiet", type=float, default=DEFAULT_QUIET_S)
+    rollout.add_argument("--poll", type=float, default=DEFAULT_POLL_S)
+    rollout.add_argument("--gate-timeout", type=float, default=DEFAULT_GATE_TIMEOUT_S)
+    rollout.add_argument("--stale-goal-s", type=float, default=DEFAULT_STALE_GOAL_S)
     rollout.set_defaults(func=cmd_rollout)
 
     restart_units = sub.add_parser(

@@ -8,10 +8,11 @@ The worker holds ``deploy.lock`` and passes that fd to cutover, which refuses
 only when ``releases/current`` is the new build and each restarted gateway process
 reports that SHA.
 A deploy whose diff only touches docs or bundled skills swaps ``current`` without a
-restart (see ``changes.py``). Exit 75 from ``cutover.sh`` means the profiles never
-went quiet: nothing changed, and the next poll queues main again. A SHA that was
-rejected or failed is refused, so the poller does not retry it until a newer
-commit lands or someone runs ``retry``.
+restart (see ``changes.py``). Exit 75 from ``cutover.sh`` means the profiles were
+not idle. Before the swap, nothing changed. After the swap, that restart stage was
+not run and nothing rolled back; the next poll queues the same SHA again. A SHA
+that was rejected or failed is refused, so the poller does not retry it until a
+newer commit lands or someone runs ``retry``.
 """
 
 from __future__ import annotations
@@ -310,6 +311,22 @@ def deployed_sha(cfg: Config, build: str | None) -> str | None:
     return live_sha(cfg.home, build)
 
 
+def restart_still_waiting(home: Path, sha: str) -> bool:
+    """True when the last deploy of ``sha`` deferred a restart after the release was linked.
+
+    The poller otherwise treats that SHA as live and never finishes the restart.
+    """
+    path = state_dir(home) / "status.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    waiting = str(payload.get("sha") or "")
+    return payload.get("result") == "waiting" and waiting.lower() == sha.lower()
+
+
 def release_ready(release: Path) -> bool:
     return (release / "pyproject.toml").is_file() and (release / ".venv" / "bin" / "python").exists()
 
@@ -461,15 +478,23 @@ def deploy(cfg: Config, item: Queued, hooks: Hooks) -> Outcome:
     old_build = current_target(cfg.releases)
     old_sha = _expanded_sha(cfg, deployed_sha(cfg, old_build), hooks.git)
     build = build_name(item.sha)
-    if old_sha and (old_sha == item.sha.lower() or item.sha.lower().startswith(old_sha)):
+    # A post-swap defer linked this SHA and exited 75 before every stage restarted.
+    # The next poll must cut over again instead of treating the link as a finished deploy.
+    waiting = restart_still_waiting(cfg.home, item.sha)
+    if not waiting and old_sha and (old_sha == item.sha.lower() or item.sha.lower().startswith(old_sha)):
         return Outcome("live", item.sha, build, detail="already live")
-    if old_build and os.path.basename(old_build) == build:
+    if not waiting and old_build and os.path.basename(old_build) == build:
         return Outcome("live", item.sha, build, detail="already live")
-    if old_sha and is_ancestor(cfg, item.sha, old_sha, hooks.git):
+    if not waiting and old_sha and is_ancestor(cfg, item.sha, old_sha, hooks.git):
         return Outcome("rejected", item.sha, detail=f"older than the live {old_sha[:12]}")
     if old_build and running_build(cfg.releases) is None:
         set_running(cfg.releases, os.path.basename(old_build))
-    mode = classify(changed_paths(cfg.mirror, old_sha, item.sha, run=hooks.git)) if old_sha else RESTART
+    # A deferred restart has an empty diff against itself. It is still a restart:
+    # the stages that did not run have to run, and the no-restart path skips the gate.
+    if waiting or not old_sha:
+        mode = RESTART
+    else:
+        mode = classify(changed_paths(cfg.mirror, old_sha, item.sha, run=hooks.git))
     if old_sha:
         prune(
             cfg.releases,
@@ -522,7 +547,11 @@ def _finish(cfg: Config, item: Queued, outcome: Outcome) -> None:
 
 def run_once(cfg: Config, hooks: Hooks | None = None) -> Outcome:
     hooks = hooks or Hooks()
-    hooks.script = hooks.script or (lambda argv: run_script(argv, cfg.gate_timeout_s + SCRIPT_MARGIN_S))
+    # One full gate wait before the swap, and one more before a restart stage that
+    # finds a turn started in between. The build shares this ceiling.
+    hooks.script = hooks.script or (
+        lambda argv: run_script(argv, cfg.gate_timeout_s * 2 + SCRIPT_MARGIN_S)
+    )
     with deploy_lock(lock_path(cfg.home)):
         item, older = take_latest(queue_dir(cfg.home))
         if item is None:

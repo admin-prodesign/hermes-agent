@@ -66,10 +66,15 @@ Only active, non-oneshot units are restarted; a template unit (name@.service) is
 by its active instances. A rollback restarts the same units with the same verbs, then
 runs the same verify, and exits 1 with a summary if the gateways did not come back.
 
-The gate still requires no leases, a newest message at least --quiet seconds
-old, and no live goal (active goals with no activity within --stale-goal-s
-are ignored unless their session holds a live lease). A missing state.db for a configured profile fails immediately.
-Exit 75 means the gate timed out or the database was missing; nothing changed.
+The gate requires no leases, a newest message at least --quiet seconds old,
+no live goal (active goals with no activity within --stale-goal-s are ignored
+unless their session holds a live lease), no started or queued admission, no
+non-terminal async delegation, no live resumable subagent, and an idle answer
+from each gateway busy verb. An unreachable or erroring socket is busy. A
+missing state.db fails immediately. The gate runs before the swap and again
+immediately before every restart stage, including dashboard and openshell.
+Exit 75 before the swap changes nothing. Exit 75 from a restart stage leaves
+the new release linked, does not restart that stage, and does not roll back.
 HR sync is dry-run only during the post-check.
 EOF
 }
@@ -327,10 +332,21 @@ roll_back() {
 }
 
 if [[ "${skip_restart}" != "1" ]]; then
+  # The swap can take long enough for a turn to start. Re-check before any restart.
+  if [[ "${skip_gate}" != "1" ]]; then
+    if ! nemo_python -m scripts.deploy.nemo.cli gate \
+        --hermes-home "${home}" --quiet "${quiet}" --poll "${poll}" --timeout "${gate_timeout}" \
+        --stale-goal-s "${stale_goal_s}" "${profile_args[@]}"; then
+      printf '%s\n' "profiles became busy before restart; deferring" >&2
+      exit 75
+    fi
+  fi
   rollout_args=(
     -m scripts.deploy.nemo.cli rollout
     --hermes-home "${home}" --manifest "${manifest}"
     --timeout "${health_timeout}" --interval "${health_interval}"
+    --quiet "${quiet}" --poll "${poll}" --gate-timeout "${gate_timeout}"
+    --stale-goal-s "${stale_goal_s}"
     "${gateway_unit_args[@]}" "${profile_args[@]}"
   )
   if [[ "${canary}" == "1" ]]; then
@@ -351,7 +367,15 @@ if [[ "${skip_restart}" != "1" ]]; then
   for item in "${expect_ports[@]}"; do
     rollout_args+=(--expect-port "${item}")
   done
-  if ! nemo_python "${rollout_args[@]}"; then
+  set +e
+  nemo_python "${rollout_args[@]}"
+  rollout_status=$?
+  set -e
+  if [[ "${rollout_status}" -eq 75 ]]; then
+    printf '%s\n' "profiles became busy before a restart stage; deferring without restart" >&2
+    exit 75
+  fi
+  if [[ "${rollout_status}" -ne 0 ]]; then
     printf '%s\n' "restart or adapter verify failed; rolling back" >&2
     roll_back
   fi

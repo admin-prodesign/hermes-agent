@@ -1,13 +1,23 @@
 """Quiet-window gate. pdone, then the top-level default profile (PD Neo).
 
-A profile is quiet when it has no leases, newest message >= 90s, and no live
-goal. An active goal whose last activity is older than ``stale_goal_s`` is
-ignored, unless its session holds a live lease. Last activity is
-``last_turn_at`` (written with every ``turns_used`` increment) or
-``updated_at``; ``created_at`` stands in only for a goal that never took a
-turn. A goal with turns but no last-activity stamp still blocks. The gate
-does not write goal state. A missing ``state.db`` for a configured profile is
-a configuration error and fails immediately.
+A profile is quiet when it has no leases, newest message >= 90s, no live
+goal, no started or queued admission, no non-terminal async delegation, no
+live resumable subagent, and its gateway's ``busy`` verb says idle. An active
+goal whose last activity is older than ``stale_goal_s`` is ignored, unless
+its session holds a live lease. Last activity is ``last_turn_at`` (written
+with every ``turns_used`` increment) or ``updated_at``; ``created_at`` stands
+in only for a goal that never took a turn. A goal with turns but no
+last-activity stamp still blocks. The gate does not write goal state. A
+missing ``state.db`` for a configured profile is a configuration error and
+fails immediately.
+
+An unreachable gateway, or one whose ``busy`` answer is an error, is busy.
+The one exception is ``unknown verb: 'busy'``: a gateway that predates the
+verb is not busy by itself, so this deploy can land once. Database fallbacks
+still apply. ``unknown`` admissions and ``resumable`` subagents older than
+``STALE_INFLIGHT_S`` are ignored; a row whose age cannot be proven is ignored
+for admissions (no timestamp column) and still blocks for a resumable
+subagent with a null ``updated_at``.
 """
 
 from __future__ import annotations
@@ -16,9 +26,10 @@ import json
 import logging
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from gateway.control_socket import exchange_gateway_control
 from scripts.deploy.nemo.layout import (
     DEFAULT_POLL_S,
     DEFAULT_PROFILES,
@@ -28,6 +39,12 @@ from scripts.deploy.nemo.layout import (
 )
 
 LEASE_TABLES = {"session_turn_leases": "conversation_id", "compression_locks": "session_id"}
+# session_admissions has no timestamp. An ``unknown`` row is recent only when its
+# session's newest message (else the session's started_at) is inside this window.
+# Older or unageable unknown rows are abandoned and must not pin deploys forever.
+STALE_INFLIGHT_S = 6 * 3600.0
+_LIVE_DELEGATIONS = ("running", "stalling", "finalizing")
+_SOCKET_TIMEOUT_S = 2.0
 logger = logging.getLogger(__name__)
 
 
@@ -39,9 +56,15 @@ class ProfileSnapshot:
     leases: int
     newest_message_at: float | None
     live_goals: int
+    admissions: int = 0
+    delegations: int = 0
+    subagents: int = 0
+    gateway_busy: bool = False
 
     def quiet(self, now: float, quiet_s: float) -> bool:
-        if self.missing or self.leases > 0 or self.live_goals > 0:
+        if self.missing or self.leases > 0 or self.live_goals > 0 or self.gateway_busy:
+            return False
+        if self.admissions or self.delegations or self.subagents:
             return False
         if self.newest_message_at is None:
             return True
@@ -161,6 +184,83 @@ def _live_goals(
     return live
 
 
+def _session_seen_at(conn: sqlite3.Connection, tables: set[str], session_id: str | None) -> float | None:
+    if not session_id:
+        return None
+    if "messages" in tables and {"timestamp", "session_id"} <= _columns(conn, "messages"):
+        row = conn.execute(
+            "SELECT MAX(timestamp) FROM messages WHERE session_id = ?", (session_id,),
+        ).fetchone()
+        if row is not None and row[0] is not None:
+            return _as_float(row[0])
+    if "sessions" in tables and "started_at" in _columns(conn, "sessions"):
+        row = conn.execute("SELECT started_at FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if row is not None and row[0] is not None:
+            return _as_float(row[0])
+    return None
+
+
+def _count_admissions(conn: sqlite3.Connection, tables: set[str], now: float) -> int:
+    if "session_admissions" not in tables or "status" not in _columns(conn, "session_admissions"):
+        return 0
+    columns = _columns(conn, "session_admissions")
+    if "target_session_id" in columns:
+        rows = conn.execute(
+            "SELECT status, target_session_id FROM session_admissions "
+            "WHERE status IN ('queued', 'started', 'unknown')",
+        )
+    else:
+        rows = conn.execute(
+            "SELECT status, NULL FROM session_admissions WHERE status IN ('queued', 'started', 'unknown')",
+        )
+    count = 0
+    for status, sid in rows:
+        if status in ("queued", "started"):
+            count += 1
+            continue
+        if status != "unknown":
+            continue
+        seen = _session_seen_at(conn, tables, None if sid is None else str(sid))
+        if seen is not None and (now - seen) < STALE_INFLIGHT_S:
+            count += 1
+    return count
+
+
+def _count_delegations(conn: sqlite3.Connection, tables: set[str]) -> int:
+    if "async_delegations" not in tables or "state" not in _columns(conn, "async_delegations"):
+        return 0
+    row = conn.execute(
+        "SELECT COUNT(*) FROM async_delegations WHERE state IN (?, ?, ?)", _LIVE_DELEGATIONS,
+    ).fetchone()
+    return int(row[0] if row else 0)
+
+
+def _count_subagents(conn: sqlite3.Connection, tables: set[str], now: float) -> int:
+    if "resumable_subagents" not in tables or "state" not in _columns(conn, "resumable_subagents"):
+        return 0
+    updated = "updated_at" in _columns(conn, "resumable_subagents")
+    if updated:
+        rows = conn.execute(
+            "SELECT state, updated_at FROM resumable_subagents "
+            "WHERE state IN ('running', 'claimed', 'resumable')",
+        )
+    else:
+        rows = conn.execute(
+            "SELECT state, NULL FROM resumable_subagents WHERE state IN ('running', 'claimed', 'resumable')",
+        )
+    count = 0
+    for state, stamp in rows:
+        if state in ("running", "claimed"):
+            count += 1
+            continue
+        if state != "resumable":
+            continue
+        seen = _as_float(stamp)
+        if seen is None or (now - seen) < STALE_INFLIGHT_S:
+            count += 1
+    return count
+
+
 def inspect_db(
     profile: str, db_path: Path, now: float, *, stale_goal_s: float = DEFAULT_STALE_GOAL_S,
 ) -> ProfileSnapshot:
@@ -181,9 +281,48 @@ def inspect_db(
                 conn, tables, now, stale_goal_s, profile=profile,
                 leased={key for key in leases if key},
             ),
+            _count_admissions(conn, tables, now),
+            _count_delegations(conn, tables),
+            _count_subagents(conn, tables, now),
         )
     finally:
         conn.close()
+
+
+def _unsupported_busy(response: dict) -> bool:
+    error = str(response.get("error") or "")
+    return error.startswith("unknown verb:") and "'busy'" in error
+
+
+def _positive(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def _answered_busy(result: dict) -> bool:
+    """Idle only when the verb says so and every count it reported is zero."""
+    if result.get("busy") is not False:
+        return True
+    counts = result.get("counts")
+    if isinstance(counts, dict) and any(_positive(value) for value in counts.values()):
+        return True
+    return _positive(result.get("desktop_tui_uncovered")) or _positive(result.get("desktop_tui"))
+
+
+def gateway_busy(home: Path, profile: str, *, timeout: float = _SOCKET_TIMEOUT_S) -> bool:
+    """True when this profile's gateway has in-flight work, or cannot say that it does not.
+
+    ``unknown verb: 'busy'`` is the carve-out for a gateway that predates the verb.
+    Unreachable, timed out, malformed, and every other error are busy.
+    """
+    response, reached = exchange_gateway_control(profile_home(home, profile), "busy", timeout=timeout)
+    if not reached or not isinstance(response, dict):
+        return True
+    if response.get("ok") is not True:
+        return not _unsupported_busy(response)
+    result = response.get("result")
+    if not isinstance(result, dict):
+        return True
+    return _answered_busy(result)
 
 
 def profile_db(home: Path, name: str) -> Path:
@@ -194,17 +333,32 @@ def all_quiet(snapshots: list[ProfileSnapshot], now: float, quiet_s: float) -> b
     return bool(snapshots) and all(item.quiet(now, quiet_s) for item in snapshots)
 
 
+def _mark_gateway_busy(home: Path, snapshots: list[ProfileSnapshot], probe) -> list[ProfileSnapshot]:
+    marked: list[ProfileSnapshot] = []
+    for item in snapshots:
+        try:
+            busy = bool(probe(home, item.profile))
+        except Exception:
+            logger.warning("gate: busy probe failed for %s", item.profile, exc_info=True)
+            busy = True
+        marked.append(replace(item, gateway_busy=busy))
+    return marked
+
+
 def poll_until_quiet(
     home: Path, profiles: tuple[str, ...] = DEFAULT_PROFILES, *,
     quiet_s: float = DEFAULT_QUIET_S, poll_s: float = DEFAULT_POLL_S, timeout_s: float = 600.0,
     stale_goal_s: float = DEFAULT_STALE_GOAL_S,
     now_fn=time.time, sleep_fn=time.sleep, clock_fn=time.monotonic,
+    busy_fn=None,
 ) -> tuple[bool, list[ProfileSnapshot]]:
     """Poll every ``poll_s`` until every profile is quiet or ``timeout_s`` elapses.
 
     A missing ``state.db`` for a configured profile raises ``MissingProfileDatabase``
-    on the first inspect instead of waiting out the timeout.
+    on the first inspect instead of waiting out the timeout. ``busy_fn(home, profile)``
+    overrides the control-socket probe; the default treats an unreachable socket as busy.
     """
+    probe = gateway_busy if busy_fn is None else busy_fn
     started = clock_fn()
     latest: list[ProfileSnapshot] = []
     while True:
@@ -216,6 +370,7 @@ def poll_until_quiet(
         missing = [item for item in latest if item.missing]
         if missing:
             raise MissingProfileDatabase(missing)
+        latest = _mark_gateway_busy(home, latest, probe)
         if all_quiet(latest, now, quiet_s):
             return True, latest
         if clock_fn() - started >= timeout_s:

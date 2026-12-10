@@ -7,14 +7,20 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import socket
 import sqlite3
+import tempfile
+import threading
 from argparse import Namespace
 from pathlib import Path
 
 import pytest
 
 from scripts.deploy.nemo.cli import cmd_gate
-from scripts.deploy.nemo.gate import MissingProfileDatabase, inspect_db, poll_until_quiet, profile_db
+from scripts.deploy.nemo.gate import (
+    STALE_INFLIGHT_S, MissingProfileDatabase, inspect_db, poll_until_quiet, profile_db,
+)
 from scripts.deploy.nemo.layout import DEFAULT_PROFILES, DEFAULT_STALE_GOAL_S, profile_home
 
 DAY = 24 * 3600.0
@@ -75,6 +81,10 @@ def test_default_profiles_resolve_pd_neo_to_the_top_level_home(tmp_path: Path) -
     assert profile_home(home, neo) == home
 
 
+def _socket_idle(_home: Path, _profile: str) -> bool:
+    return False
+
+
 def _frozen_clock() -> tuple:
     state = {"mono": 0.0}
 
@@ -95,7 +105,7 @@ def test_gate_reads_top_level_db_for_default_and_pdneo_alias(tmp_path: Path) -> 
         clock, sleep = _frozen_clock()
         ok, snaps = poll_until_quiet(
             home, ("pdone", name), quiet_s=90, poll_s=1, timeout_s=1,
-            now_fn=lambda: NOW, sleep_fn=sleep, clock_fn=clock,
+            now_fn=lambda: NOW, sleep_fn=sleep, clock_fn=clock, busy_fn=_socket_idle,
         )
         assert ok is True
         assert snaps[1].profile == name
@@ -254,7 +264,204 @@ def test_poll_treats_stale_zero_turn_goals_as_quiet(tmp_path: Path) -> None:
     clock, sleep = _frozen_clock()
     ok, snaps = poll_until_quiet(
         home, ("pdone",), quiet_s=90, poll_s=1, timeout_s=1,
-        now_fn=lambda: NOW, sleep_fn=sleep, clock_fn=clock,
+        now_fn=lambda: NOW, sleep_fn=sleep, clock_fn=clock, busy_fn=_socket_idle,
     )
     assert ok is True
     assert snaps[0].live_goals == 0
+
+
+def _sql(path: Path, statements: list[tuple[str, tuple]]) -> None:
+    conn = sqlite3.connect(path)
+    for sql, params in statements:
+        conn.execute(sql, params)
+    conn.commit()
+    conn.close()
+
+
+def _quiet_db(path: Path) -> None:
+    _write_db(path, message_at=NOW - 1000)
+
+
+def _poll(home: Path, **extra):
+    clock, sleep = _frozen_clock()
+    return poll_until_quiet(
+        home, ("pdone",), quiet_s=90, poll_s=1, timeout_s=0,
+        now_fn=lambda: NOW, sleep_fn=sleep, clock_fn=clock, busy_fn=_socket_idle, **extra,
+    )
+
+
+def test_gate_blocks_on_a_queued_or_started_admission(tmp_path: Path) -> None:
+    home = tmp_path / "hermes"
+    db = home / "profiles" / "pdone" / "state.db"
+    _quiet_db(db)
+    _sql(db, [
+        ("CREATE TABLE session_admissions (status TEXT, target_session_id TEXT)", ()),
+        ("INSERT INTO session_admissions VALUES ('queued', 's')", ()),
+    ])
+    ok, snaps = _poll(home)
+    assert ok is False and snaps[0].admissions == 1
+
+    _sql(db, [("UPDATE session_admissions SET status = 'started'", ())])
+    ok, snaps = _poll(home)
+    assert ok is False and snaps[0].admissions == 1
+
+    _sql(db, [("UPDATE session_admissions SET status = 'terminal'", ())])
+    ok, snaps = _poll(home)
+    assert ok is True and snaps[0].admissions == 0
+
+
+def test_gate_ignores_a_stale_unknown_admission_and_blocks_on_a_fresh_one(tmp_path: Path) -> None:
+    home = tmp_path / "hermes"
+    db = home / "profiles" / "pdone" / "state.db"
+    _quiet_db(db)
+    _sql(db, [
+        ("CREATE TABLE session_admissions (status TEXT, target_session_id TEXT)", ()),
+        ("INSERT INTO session_admissions VALUES ('unknown', 'old')", ()),
+        ("ALTER TABLE messages ADD COLUMN session_id TEXT", ()),
+        ("INSERT INTO messages (timestamp, session_id) VALUES (?, 'old')", (NOW - STALE_INFLIGHT_S - 10,)),
+    ])
+    ok, snaps = _poll(home)
+    assert ok is True and snaps[0].admissions == 0
+
+    _sql(db, [("INSERT INTO messages (timestamp, session_id) VALUES (?, 'old')", (NOW - 120,))])
+    ok, snaps = _poll(home)
+    assert ok is False and snaps[0].admissions == 1
+
+    _sql(db, [
+        ("DELETE FROM messages WHERE timestamp > ?", (NOW - 1000,)),
+        ("DELETE FROM session_admissions", ()),
+        ("INSERT INTO session_admissions VALUES ('unknown', NULL)", ()),
+    ])
+    ok, snaps = _poll(home)
+    assert ok is True and snaps[0].admissions == 0
+
+
+def test_gate_blocks_on_a_non_terminal_delegation(tmp_path: Path) -> None:
+    home = tmp_path / "hermes"
+    db = home / "profiles" / "pdone" / "state.db"
+    _quiet_db(db)
+    _sql(db, [
+        ("CREATE TABLE async_delegations (state TEXT)", ()),
+        ("INSERT INTO async_delegations VALUES ('running')", ()),
+    ])
+    ok, snaps = _poll(home)
+    assert ok is False and snaps[0].delegations == 1
+
+    for state in ("stalling", "finalizing"):
+        _sql(db, [("UPDATE async_delegations SET state = ?", (state,))])
+        ok, snaps = _poll(home)
+        assert ok is False and snaps[0].delegations == 1
+
+    _sql(db, [("UPDATE async_delegations SET state = 'completed'", ())])
+    ok, snaps = _poll(home)
+    assert ok is True and snaps[0].delegations == 0
+
+
+def test_gate_blocks_on_a_live_subagent_and_ignores_a_stale_resumable_one(tmp_path: Path) -> None:
+    home = tmp_path / "hermes"
+    db = home / "profiles" / "pdone" / "state.db"
+    _quiet_db(db)
+    _sql(db, [
+        ("CREATE TABLE resumable_subagents (state TEXT, updated_at REAL)", ()),
+        ("INSERT INTO resumable_subagents VALUES ('running', ?)", (NOW,)),
+    ])
+    ok, snaps = _poll(home)
+    assert ok is False and snaps[0].subagents == 1
+
+    _sql(db, [("UPDATE resumable_subagents SET state = 'claimed'", ())])
+    assert _poll(home)[0] is False
+
+    _sql(db, [("UPDATE resumable_subagents SET state = 'completed'", ())])
+    assert _poll(home)[0] is True
+
+    _sql(db, [("UPDATE resumable_subagents SET state = 'resumable', updated_at = ?", (NOW - STALE_INFLIGHT_S - 5,))])
+    assert _poll(home)[0] is True
+
+    _sql(db, [("UPDATE resumable_subagents SET updated_at = ?", (NOW - 30,))])
+    assert _poll(home)[0] is False
+
+    _sql(db, [("UPDATE resumable_subagents SET updated_at = NULL", ())])
+    ok, snaps = _poll(home)
+    assert ok is False and snaps[0].subagents == 1
+
+
+def test_an_unreachable_gateway_is_busy(tmp_path: Path) -> None:
+    home = tmp_path / "hermes"
+    _quiet_db(home / "profiles" / "pdone" / "state.db")
+    clock, sleep = _frozen_clock()
+    ok, snaps = poll_until_quiet(
+        home, ("pdone",), quiet_s=90, poll_s=1, timeout_s=0,
+        now_fn=lambda: NOW, sleep_fn=sleep, clock_fn=clock,
+    )
+    assert ok is False
+    assert snaps[0].gateway_busy is True
+    assert clock() == 0.0
+
+
+def test_cmd_gate_exits_75_when_the_wait_expires(tmp_path: Path) -> None:
+    home = tmp_path / "hermes"
+    _quiet_db(home / "profiles" / "pdone" / "state.db")
+    code = cmd_gate(Namespace(
+        hermes_home=str(home), profiles=["pdone"], quiet=90.0, poll=1.0,
+        timeout=0.0, stale_goal_s=DEFAULT_STALE_GOAL_S,
+    ))
+    assert code == 75
+
+
+def _answer(home: Path, response: dict) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    direct = home / "gateway.sock"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server.bind(str(direct))
+    except OSError:
+        server.close()
+        short = Path(tempfile.mkdtemp(prefix="hermes-gw-")) / "s"
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(short))
+        os.chmod(short, 0o600)
+        (home / "gateway.sock.path").write_text(str(short), encoding="utf-8")
+    else:
+        direct.chmod(0o600)
+    server.listen(4)
+    server.settimeout(0.5)
+
+    def _loop() -> None:
+        while True:
+            try:
+                conn, _addr = server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            with conn:
+                try:
+                    conn.recv(65536)
+                    conn.sendall((json.dumps(response) + "\n").encode())
+                except OSError:
+                    continue
+
+    threading.Thread(target=_loop, daemon=True).start()
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_gateway_that_predates_busy_is_not_busy_and_any_other_error_is(tmp_path: Path) -> None:
+    home = tmp_path / "hermes"
+    profile = home / "profiles" / "pdone"
+    _quiet_db(profile / "state.db")
+    _answer(profile, {"ok": False, "error": "unknown verb: 'busy'"})
+    clock, sleep = _frozen_clock()
+    ok, snaps = poll_until_quiet(
+        home, ("pdone",), quiet_s=90, poll_s=1, timeout_s=0,
+        now_fn=lambda: NOW, sleep_fn=sleep, clock_fn=clock,
+    )
+    assert ok is True and snaps[0].gateway_busy is False
+
+    other = tmp_path / "other"
+    _quiet_db(other / "profiles" / "pdone" / "state.db")
+    _answer(other / "profiles" / "pdone", {"ok": False, "error": "RuntimeError: busy snapshot did not return"})
+    ok, snaps = poll_until_quiet(
+        other, ("pdone",), quiet_s=90, poll_s=1, timeout_s=0,
+        now_fn=lambda: NOW, sleep_fn=sleep, clock_fn=clock,
+    )
+    assert ok is False and snaps[0].gateway_busy is True

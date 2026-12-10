@@ -350,7 +350,7 @@ def test_gate_poll_waits_for_the_quiet_window(tmp_path: Path) -> None:
 
     ok, snaps = poll_until_quiet(
         home, ("pdone",), quiet_s=90, poll_s=30, timeout_s=600,
-        now_fn=now, sleep_fn=sleep, clock_fn=mono,
+        now_fn=now, sleep_fn=sleep, clock_fn=mono, busy_fn=lambda _home, _profile: False,
     )
     assert ok is True
     assert snaps[0].profile == "pdone"
