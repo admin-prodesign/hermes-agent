@@ -252,7 +252,11 @@ def convert_text_plus_pictures(
             nudge_rows.append(
                 nudge_slide_pictures(slide, slide_width=slide_width, slide_height=slide_height)
             )
-        repair_meta = repair_company_presentation(prs, source_slide_count=source_slide_count)
+        repair_meta = repair_company_presentation(
+            prs,
+            source_slide_count=source_slide_count,
+            source=source,
+        )
         save_receipt = save_presentation(prs, output)
         chart_restore = _restore_charts_from_source(source, output)
     finally:

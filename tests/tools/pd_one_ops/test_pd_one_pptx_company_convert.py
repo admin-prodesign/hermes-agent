@@ -439,3 +439,102 @@ def test_long_text_not_clipped_below_page(pdone_roots):
     prs_out = Presentation(str(out))
     assert min_pt >= company.MIN_BODY_PT
     assert bottom <= int(prs_out.slide_height) + 50000
+
+
+PROCUREMENT_PRINTED_TITLE = "【成本差異與採購優化策略建議】"
+
+
+def _count_at_runs_in_deck(path: Path) -> list[int]:
+    with zipfile.ZipFile(path) as archive:
+        counts: list[int] = []
+        index = 1
+        while True:
+            name = f"ppt/slides/slide{index}.xml"
+            if name not in archive.namelist():
+                break
+            xml = archive.read(name).decode("utf-8")
+            counts.append(len(company.A_T_RE.findall(xml)))
+            index += 1
+    return counts
+
+
+def _write_words_and_charts_style_slide(path: Path, *, line_count: int) -> None:
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_textbox(Inches(0.6), Inches(0.25), Inches(8.8), Inches(0.7)).text_frame.text = (
+        PROCUREMENT_PRINTED_TITLE
+    )
+    body = slide.shapes.add_textbox(Inches(0.55), Inches(1.0), Inches(8.9), Inches(5.8))
+    tf = body.text_frame
+    tf.word_wrap = True
+    for idx in range(line_count):
+        paragraph = tf.paragraphs[0] if idx == 0 else tf.add_paragraph()
+        paragraph.text = f"原稿句{idx + 1}：第三方測試與台灣供應鏈協作說明。"
+        for run in paragraph.runs:
+            run.font.size = Pt(14)
+    prs.save(str(path))
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_standard_reflow_keeps_every_source_sentence(pdone_roots):
+    source = pdone_roots / "artifacts/reflow_sentences.pptx"
+    out = pdone_roots / "artifacts/reflow_sentences_out.pptx"
+    _write_words_and_charts_style_slide(source, line_count=15)
+    before_runs = _count_at_runs_in_deck(source)[0]
+    assert before_runs >= 15
+    result = company.convert_company(source_path=source, output_path=out, overwrite=True)
+    assert result["status"] == "ok"
+    blob = company._package_text(out)
+    for idx in range(1, 16):
+        assert f"原稿句{idx}" in blob
+    out_run_counts = _count_at_runs_in_deck(out)
+    assert sum(out_run_counts) > 5
+
+
+def test_stress_fixture_writer_calls_solid_png_with_color(pdone_roots, monkeypatch):
+    calls: list[tuple[int, int, int]] = []
+    original = company._solid_png
+
+    def _recording_solid_png(path: Path, *, color: tuple[int, int, int]) -> str:
+        calls.append(color)
+        return original(path, color=color)
+
+    monkeypatch.setattr(company, "_solid_png", _recording_solid_png)
+    fixture_root = pdone_roots / "artifacts/stress_fixtures"
+    cases = (
+        "overlapping_pictures",
+        "words_plus_picture",
+        "off_canvas_text_picture",
+        "overlapping_bar_charts",
+        "long_text_500",
+    )
+    written = [company._write_stress_fixture(case, fixture_root) for case in cases]
+    assert len(written) == 5
+    assert all(path.is_file() for path in written)
+    assert len(calls) == 5
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_forbidden_worker_note_strings_not_in_slide_xml(pdone_roots):
+    source = pdone_roots / "artifacts/forbidden_notes.pptx"
+    out = pdone_roots / "artifacts/forbidden_notes_out.pptx"
+    poison = "\n".join(company.WORKER_NOTE_FRAGMENTS)
+    _write_text_deck(source, title="指標", body="正文保留", worker_note=poison)
+    company.convert_company(source_path=source, output_path=out, overwrite=True)
+    blob = _slide_xml_text(out)
+    for fragment in company.WORKER_NOTE_FRAGMENTS:
+        assert fragment not in blob
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_printed_title_copied_without_rewrite_or_numbering(pdone_roots):
+    source = pdone_roots / "artifacts/printed_title.pptx"
+    out = pdone_roots / "artifacts/printed_title_out.pptx"
+    _write_text_deck(source, title=PROCUREMENT_PRINTED_TITLE, body="台北供應鏈摘要")
+    company.convert_company(source_path=source, output_path=out, overwrite=True)
+    prs = Presentation(str(out))
+    out_title = (prs.slides[0].shapes.title.text or "").strip()
+    assert out_title == PROCUREMENT_PRINTED_TITLE
+    assert "採購策略架構與關鍵執行要點" not in company._package_text(out)
+    assert "臺" not in out_title
+    assert not re.match(r"^\s*0?\d", out_title)
