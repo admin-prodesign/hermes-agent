@@ -260,15 +260,9 @@ def _collect_content(slide_xml: str, rels: dict[str, str]) -> list[dict[str, Any
             continue
         text = _plain_text(block)
         box = _xfrm(block)
-        if not box:
+        if not box or not text:
             continue
-        area = box[2] * box[3]
-        if not text:
-            continue
-        if typ in {'body', 'obj', 'subtitle', 'subTitle'} and area > slide_area * BG_AREA_RATIO:
-            items.append({'kind': 'text', 'xml': block, 'box': box, 'text': text})
-            continue
-        if area > slide_area * BG_AREA_RATIO:
+        if _is_brand_or_footer_text(text):
             continue
         items.append({'kind': 'text', 'xml': block, 'box': box, 'text': text})
     return items

@@ -56,12 +56,14 @@ MIN_BODY_PT = 14.0
 MIN_TITLE_PT = 28.0
 
 WORKER_NOTE_FRAGMENTS = (
+    'Source decision kept as written',
     'Unclear axis label',
     'Source: printed labels',
     'Printed gaps',
     'printed points only',
     'Covered lines',
 )
+FABRICATED_TITLE_NUMBER_RE = re.compile(r'^\s*0?\d+\s*[.．、\-–—]\s*')
 SAMPLE_SUBTITLE_STRINGS = (
     '成型部 · Injection Molding',
     '週會 Weekly review · 內部使用 Internal',
@@ -259,12 +261,12 @@ def _fix_title_geometry(shape: Any) -> None:
         body.attrib.pop('vert', None)
     xfrm = sp.find('.//' + qn('a:xfrm'))
     if xfrm is None:
-        raise ValueError('title shape missing a:xfrm')
+        return
     if xfrm.find(qn('a:off')) is None:
-        raise ValueError('title shape missing a:off')
+        return
     ext = xfrm.find(qn('a:ext'))
     if ext is None:
-        raise ValueError('title shape missing a:ext')
+        return
     cx = int(ext.get('cx') or 0)
     cy = int(ext.get('cy') or 0)
     if cx <= 0 or cy <= 0:
@@ -345,6 +347,239 @@ def _pull_on_canvas(slide: Any, *, slide_width: int, slide_height: int) -> None:
             shape.top = max(0, max_y - shape.height)
 
 
+def _shape_has_vert_text(shape: Any) -> bool:
+    from pptx.oxml.ns import qn
+
+    sp = shape._element
+    for body in sp.iter(qn('a:bodyPr')):
+        if body.get('vert'):
+            return True
+    return False
+
+
+def _reset_top_band_vertical_titles(slide: Any, *, slide_height: int) -> int:
+    """Title-area shapes must read horizontally across the top, not down the left edge."""
+    top_band = int(slide_height * 0.28)
+    fixed = 0
+    for shape in slide.shapes:
+        if not getattr(shape, 'has_text_frame', False):
+            continue
+        if int(shape.top) > top_band:
+            continue
+        if _shape_is_title(shape) or _shape_has_vert_text(shape):
+            _fix_title_geometry(shape)
+            fixed += 1
+    return fixed
+
+
+def _primary_body_shape(slide: Any) -> Any | None:
+    from pptx.enum.shapes import PP_PLACEHOLDER
+
+    for shape in slide.shapes:
+        if not shape.is_placeholder:
+            continue
+        ph = shape.placeholder_format.type
+        if ph in {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT}:
+            return shape
+    for shape in slide.shapes:
+        if getattr(shape, 'has_text_frame', False) and not _shape_is_title(shape):
+            text = shape.text_frame.text or ''
+            if SOURCE_PAGE_RE.search(text):
+                continue
+            return shape
+    return None
+
+
+def _is_source_page_label_shape(shape: Any) -> bool:
+    if not getattr(shape, 'has_text_frame', False):
+        return False
+    return bool(SOURCE_PAGE_RE.search(shape.text_frame.text or ''))
+
+
+def _source_body_lines(slide_xml: str) -> list[str]:
+    title = reflow_mod._extract_title(slide_xml)
+    lines: list[str] = []
+    for block in reflow_mod._shape_blocks(slide_xml, 'p:sp'):
+        typ = reflow_mod._ph_type(block)
+        if typ in {'title', 'ctrtitle', 'ctrTitle', 'dt', 'ftr', 'sldnum', 'sldNum'}:
+            continue
+        text = reflow_mod._plain_text(block)
+        if not text or reflow_mod._is_brand_or_footer_text(text):
+            continue
+        if reflow_mod._clean_title(text) == title:
+            continue
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            if any(frag in line for frag in WORKER_NOTE_FRAGMENTS):
+                continue
+            if PROCESS_LINE_RE.match(line):
+                continue
+            lines.append(line)
+    return lines
+
+
+def _visible_body_lines(slide: Any) -> list[str]:
+    lines: list[str] = []
+    for shape in slide.shapes:
+        if not getattr(shape, 'has_text_frame', False) or _shape_is_title(shape):
+            continue
+        if _is_source_page_label_shape(shape):
+            continue
+        for raw in (shape.text_frame.text or '').splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            if any(frag in line for frag in WORKER_NOTE_FRAGMENTS):
+                continue
+            lines.append(line)
+    return lines
+
+
+def _append_body_lines(slide: Any, lines: list[str]) -> None:
+    from pptx.util import Pt
+
+    if not lines:
+        return
+    body = _primary_body_shape(slide)
+    if body is None:
+        return
+    tf = body.text_frame
+    tf.word_wrap = True
+    for line in lines:
+        paragraph = tf.add_paragraph() if tf.text else tf.paragraphs[0]
+        paragraph.text = line
+        paragraph.level = 0
+        for run in paragraph.runs:
+            run.font.size = Pt(14)
+    _set_font_floor(body, is_title=False)
+
+
+def _source_slide_title(slide_xml: str) -> str:
+    return reflow_mod._extract_title(slide_xml)
+
+
+def _sanitize_output_title(current: str, source_title: str) -> str:
+    cleaned = (current or '').strip()
+    source = (source_title or '').strip()
+    if source:
+        if FABRICATED_TITLE_NUMBER_RE.search(cleaned) and not FABRICATED_TITLE_NUMBER_RE.search(source):
+            cleaned = FABRICATED_TITLE_NUMBER_RE.sub('', cleaned, count=1).strip()
+        if '臺' in cleaned and '台' in source and '臺' not in source:
+            return source
+        return source
+    if FABRICATED_TITLE_NUMBER_RE.search(cleaned):
+        return FABRICATED_TITLE_NUMBER_RE.sub('', cleaned, count=1).strip()
+    return cleaned
+
+
+def _slide_source_index(slide: Any, fallback: int) -> int:
+    for shape in slide.shapes:
+        if not getattr(shape, 'has_text_frame', False):
+            continue
+        match = SOURCE_PAGE_RE.search(shape.text_frame.text or '')
+        if match:
+            digits = re.search(r'(\d+)', match.group(0))
+            if digits:
+                return int(digits.group(1))
+    return fallback
+
+
+def _body_bottom(slide: Any) -> int:
+    bottom = 0
+    for shape in slide.shapes:
+        if not getattr(shape, 'has_text_frame', False) or _shape_is_title(shape):
+            continue
+        if _is_source_page_label_shape(shape):
+            continue
+        bottom = max(bottom, int(shape.top) + int(shape.height))
+    return bottom
+
+
+def _split_overflow_slide(prs: Any, slide_index: int, *, source_index: int) -> bool:
+    """Move trailing body paragraphs to a continuation slide when content crosses the footer band."""
+    from pptx.util import Pt
+
+    slide = prs.slides[slide_index]
+    max_bottom = int(prs.slide_height) - int(Pt(42))
+    body = _primary_body_shape(slide)
+    if body is None or _body_bottom(slide) <= max_bottom:
+        return False
+    tf = body.text_frame
+    paragraphs = list(tf.paragraphs)
+    if len(paragraphs) <= 1:
+        return False
+    overflow: list[str] = []
+    while paragraphs and _body_bottom(slide) > max_bottom:
+        last = paragraphs[-1]
+        text = (last.text or '').strip()
+        if not text:
+            tf._element.remove(last._element)
+            paragraphs.pop()
+            continue
+        overflow.insert(0, text)
+        tf._element.remove(last._element)
+        paragraphs.pop()
+    if not overflow:
+        return False
+    layout = slide.slide_layout
+    new_slide = prs.slides.add_slide(layout)
+    # python-pptx appends; move into position after slide_index
+    sld_id_lst = prs.slides._sldIdLst
+    new_id = sld_id_lst[-1]
+    sld_id_lst.remove(new_id)
+    sld_id_lst.insert(slide_index + 1, new_id)
+    if slide.shapes.title is not None and new_slide.shapes.title is not None:
+        new_slide.shapes.title.text = slide.shapes.title.text
+        _fix_title_geometry(new_slide.shapes.title)
+    _append_body_lines(new_slide, overflow)
+    _ensure_source_page_label(
+        new_slide,
+        source_index,
+        slide_width=int(prs.slide_width),
+        slide_height=int(prs.slide_height),
+    )
+    return True
+
+
+def _preserve_source_text_and_split(prs: Any, source: Path) -> dict[str, Any]:
+    slides_xml = _read_slide_xmls(source)
+    lines_replenished = 0
+    slides_split = 0
+    titles_restored = 0
+    for offset, slide in enumerate(prs.slides):
+        source_index = _slide_source_index(slide, offset + 1)
+        if source_index < 1 or source_index > len(slides_xml):
+            continue
+        _num, src_xml = slides_xml[source_index - 1]
+        want_title = _source_slide_title(src_xml)
+        title_shape = slide.shapes.title
+        if title_shape is not None and want_title:
+            sanitized = _sanitize_output_title(title_shape.text_frame.text or '', want_title)
+            if sanitized != (title_shape.text_frame.text or '').strip():
+                title_shape.text_frame.text = sanitized
+                titles_restored += 1
+        wanted_lines = _source_body_lines(src_xml)
+        have_lines = _visible_body_lines(slide)
+        missing = [line for line in wanted_lines if line not in have_lines]
+        if missing:
+            _append_body_lines(slide, missing)
+            lines_replenished += len(missing)
+    idx = 0
+    while idx < len(prs.slides):
+        source_index = _slide_source_index(prs.slides[idx], idx + 1)
+        if _split_overflow_slide(prs, idx, source_index=source_index):
+            slides_split += 1
+            idx += 1
+        idx += 1
+    return {
+        'lines_replenished': lines_replenished,
+        'slides_split': slides_split,
+        'titles_restored': titles_restored,
+    }
+
+
 def _raise_overlapping_body(slide: Any) -> None:
     from pptx.enum.shapes import MSO_SHAPE_TYPE
 
@@ -359,12 +594,22 @@ def _raise_overlapping_body(slide: Any) -> None:
         _set_font_floor(lower, is_title=False)
 
 
-def repair_company_presentation(prs: Any, *, source_slide_count: int) -> dict[str, Any]:
+def repair_company_presentation(
+    prs: Any,
+    *,
+    source_slide_count: int,
+    source: Path | None = None,
+) -> dict[str, Any]:
+    preserve_meta: dict[str, Any] = {}
+    if source is not None:
+        preserve_meta = _preserve_source_text_and_split(prs, source)
     titles_fixed = 0
     notes_stripped = 0
+    vertical_reset = 0
     slide_width = int(prs.slide_width)
     slide_height = int(prs.slide_height)
     for slide_index, slide in enumerate(prs.slides, start=1):
+        vertical_reset += _reset_top_band_vertical_titles(slide, slide_height=slide_height)
         source_index = min(slide_index, source_slide_count)
         for shape in list(slide.shapes):
             if _shape_is_title(shape):
@@ -389,7 +634,12 @@ def repair_company_presentation(prs: Any, *, source_slide_count: int) -> dict[st
             slide_width=slide_width,
             slide_height=slide_height,
         )
-    return {'titles_repaired': titles_fixed, 'notes_stripped': notes_stripped}
+    return {
+        'titles_repaired': titles_fixed,
+        'notes_stripped': notes_stripped,
+        'vertical_titles_reset': vertical_reset,
+        **preserve_meta,
+    }
 
 
 def _zip_parts(path: Path) -> dict[str, bytes]:
@@ -732,7 +982,11 @@ def convert_company(
     try:
         reflow_meta = _reflow_stage(source, template, staged)
         prs = Presentation(str(staged))
-        repair_meta = repair_company_presentation(prs, source_slide_count=fp['slide_count'])
+        repair_meta = repair_company_presentation(
+            prs,
+            source_slide_count=fp['slide_count'],
+            source=source,
+        )
         save_receipt = save_presentation(prs, output)
         chart_restore = _restore_charts_from_source(source, output)
     finally:
@@ -809,6 +1063,7 @@ def _write_stress_fixture(name: str, dest: Path) -> Path:
     from pptx.enum.chart import XL_CHART_TYPE
     from pptx.util import Inches, Pt
 
+    dest.mkdir(parents=True, exist_ok=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
     prs = Presentation()
     blank = prs.slide_layouts[6]
@@ -831,7 +1086,7 @@ def _write_stress_fixture(name: str, dest: Path) -> Path:
         slide = prs.slides.add_slide(blank)
         slide.shapes.add_textbox(Inches(0.6), Inches(0.5), Inches(7), Inches(1)).text_frame.text = '週報摘要'
         slide.shapes.add_picture(
-            _solid_png(dest.parent / '.stress-wordpic.png'),
+            _solid_png(dest.parent / '.stress-wordpic.png', color=(90, 140, 180)),
             Inches(1),
             Inches(2),
             width=Inches(4),
@@ -846,7 +1101,7 @@ def _write_stress_fixture(name: str, dest: Path) -> Path:
         off.text_frame.text = '畫布外標題'
         slide.shapes.add_textbox(Inches(0.5), Inches(0.4), Inches(3), Inches(0.5)).text_frame.text = '內文'
         slide.shapes.add_picture(
-            _solid_png(dest.parent / '.stress-offcanvas.png'),
+            _solid_png(dest.parent / '.stress-offcanvas.png', color=(120, 90, 60)),
             Inches(10.5),
             Inches(4),
             width=Inches(2),
@@ -856,7 +1111,7 @@ def _write_stress_fixture(name: str, dest: Path) -> Path:
         return path
 
     if name == 'overlapping_bar_charts':
-        slide = prs.slides.add_slide(blank)
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
         slide.shapes.title.text = '雙圖表'
         for idx, (series_name, x) in enumerate([('系列甲', 0.6), ('系列乙', 4.5)]):
             data = CategoryChartData()
@@ -875,7 +1130,7 @@ def _write_stress_fixture(name: str, dest: Path) -> Path:
         return path
 
     if name == 'long_text_500':
-        slide = prs.slides.add_slide(blank)
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
         slide.shapes.title.text = '長文'
         body = slide.shapes.add_textbox(Inches(0.6), Inches(1.2), Inches(8), Inches(5))
         body.text_frame.word_wrap = True
