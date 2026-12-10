@@ -480,3 +480,24 @@ def test_a_turn_that_starts_before_dashboard_defers_without_restarting_it(tmp_pa
     assert not any("dashboard" in call or "openshell" in call for call in restarts)
     assert restarts.count("--user restart hermes-gateway.service") == 1
     assert restarts.count("--user restart hermes-gateway-pdone.service") == 1
+
+
+@pytest.mark.platforms("linux")
+def test_a_turn_that_starts_after_the_gate_defers_the_pdone_stage(tmp_path: Path, monkeypatch) -> None:
+    """2026-12-10 14:56 Taipei, session 20261210_065625_64a91168.
+
+    The gate passed, PD Neo restarted, and the session was already running when the
+    pdone stage was reached. That stage has to see the turn and exit 75. pdone's
+    restart is what drained for 180s and interrupted it.
+    """
+    layout = _deploy(tmp_path)
+    monkeypatch.setenv("FAKE_BUSY_AFTER", "hermes-gateway.service")
+
+    proc = _cutover(layout, "connected", "--canary", "--gate-timeout", "0", "--poll", "0.1", "--quiet", "0")
+
+    assert proc.returncode == 75, proc.stdout + proc.stderr
+    assert "deferring without restart" in proc.stderr
+    assert "not restarting hermes-gateway-pdone.service" in proc.stderr
+    assert os.readlink(layout["releases"] / "current") == "new"
+    restarts = _restarts(layout)
+    assert restarts == ["--user restart hermes-gateway.service"]
