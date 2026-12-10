@@ -262,8 +262,14 @@ def _fix_title_geometry(shape: Any) -> None:
     xfrm = sp.find('.//' + qn('a:xfrm'))
     if xfrm is None:
         return
-    if xfrm.find(qn('a:off')) is None:
-        return
+    off = xfrm.find(qn('a:off'))
+    if off is None:
+        off = xfrm.makeelement(qn('a:off'), {})
+        xfrm.insert(0, off)
+    if not off.get('x'):
+        off.set('x', '838200')
+    if not off.get('y'):
+        off.set('y', '365125')
     ext = xfrm.find(qn('a:ext'))
     if ext is None:
         return
@@ -308,6 +314,33 @@ def _apply_text_cleanup(shape: Any) -> None:
                     run.text = ''
             else:
                 paragraph.text = cleaned
+
+
+def _scrub_source_page_from_footer_placeholders(slide: Any) -> bool:
+    """Keep company footer text; never leave 原稿第 on the footer placeholder line."""
+    from pptx.enum.shapes import PP_PLACEHOLDER
+
+    from tools.pd_one_ops.pd_one_pptx_ops import DEFAULT_FOOTER_TEXT
+
+    changed = False
+    for shape in slide.shapes:
+        if not getattr(shape, 'is_placeholder', False):
+            continue
+        ph = shape.placeholder_format.type
+        if ph not in {PP_PLACEHOLDER.FOOTER, PP_PLACEHOLDER.DATE}:
+            continue
+        if not getattr(shape, 'has_text_frame', False):
+            continue
+        text = shape.text_frame.text or ''
+        if not SOURCE_PAGE_RE.search(text):
+            continue
+        cleaned = SOURCE_PAGE_RE.sub('', text).strip()
+        if ph == PP_PLACEHOLDER.FOOTER:
+            shape.text_frame.text = cleaned if cleaned else DEFAULT_FOOTER_TEXT
+        else:
+            shape.text_frame.text = cleaned
+        changed = True
+    return changed
 
 
 def _ensure_source_page_label(slide: Any, source_index: int, *, slide_width: int, slide_height: int) -> None:
@@ -543,19 +576,26 @@ def _split_overflow_slide(prs: Any, slide_index: int, *, source_index: int) -> b
     return True
 
 
-def _preserve_source_text_and_split(prs: Any, source: Path) -> dict[str, Any]:
+def _preserve_source_text_and_split(
+    prs: Any,
+    source: Path,
+    *,
+    skip_title_restore_slides: set[int] | None = None,
+) -> dict[str, Any]:
     slides_xml = _read_slide_xmls(source)
     lines_replenished = 0
     slides_split = 0
     titles_restored = 0
+    skip_titles = skip_title_restore_slides or set()
     for offset, slide in enumerate(prs.slides):
-        source_index = _slide_source_index(slide, offset + 1)
+        slide_number = offset + 1
+        source_index = _slide_source_index(slide, slide_number)
         if source_index < 1 or source_index > len(slides_xml):
             continue
         _num, src_xml = slides_xml[source_index - 1]
         want_title = _source_slide_title(src_xml)
         title_shape = slide.shapes.title
-        if title_shape is not None and want_title:
+        if slide_number not in skip_titles and title_shape is not None and want_title:
             sanitized = _sanitize_output_title(title_shape.text_frame.text or '', want_title)
             if sanitized != (title_shape.text_frame.text or '').strip():
                 title_shape.text_frame.text = sanitized
@@ -599,10 +639,15 @@ def repair_company_presentation(
     *,
     source_slide_count: int,
     source: Path | None = None,
+    skip_title_restore_slides: set[int] | None = None,
 ) -> dict[str, Any]:
     preserve_meta: dict[str, Any] = {}
     if source is not None:
-        preserve_meta = _preserve_source_text_and_split(prs, source)
+        preserve_meta = _preserve_source_text_and_split(
+            prs,
+            source,
+            skip_title_restore_slides=skip_title_restore_slides,
+        )
     titles_fixed = 0
     notes_stripped = 0
     vertical_reset = 0
@@ -628,6 +673,7 @@ def repair_company_presentation(
                 _set_font_floor(shape, is_title=False)
         _raise_overlapping_body(slide)
         _pull_on_canvas(slide, slide_width=slide_width, slide_height=slide_height)
+        _scrub_source_page_from_footer_placeholders(slide)
         _ensure_source_page_label(
             slide,
             source_index,

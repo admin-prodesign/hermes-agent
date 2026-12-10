@@ -275,25 +275,57 @@ def picture_png_bytes(shape: Any) -> bytes:
     return bytes(blob.blob)
 
 
-def graft_native_from_spec(slide: Any, picture_shape: Any, spec: dict[str, Any]) -> dict[str, Any]:
+def _printed_banner_title(slide: Any) -> str:
+    for shape in slide.shapes:
+        if not getattr(shape, 'has_text_frame', False):
+            continue
+        text = (shape.text_frame.text or '').strip()
+        if not text:
+            continue
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line.startswith('【') and '】' in line:
+                return line
+    return ''
+
+
+def graft_native_from_spec(
+    slide: Any,
+    picture_shape: Any,
+    spec: dict[str, Any],
+    *,
+    merge_body: bool = False,
+) -> dict[str, Any]:
     """Remove one picture and place editable title/body from a slide spec. No model."""
     from tools.pd_one_ops.pd_one_pptx_picture_read import validate_slide_spec
-    from tools.pd_one_ops.pd_one_pptx_picture_build import _fill_body, _fix_title_geometry
+    from tools.pd_one_ops.pd_one_pptx_picture_build import (
+        _append_body_lines,
+        _fill_body,
+        _fix_title_geometry,
+    )
     from tools.pd_one_ops.pd_one_pptx_picture_build import _body_lines as spec_body_lines
 
     slide_index = int(spec.get('slide_index') or 1)
     if not validate_slide_spec(spec, slide_index=slide_index):
         raise ValueError('invalid slide spec for graft')
-    title = str(spec.get('title') or '').strip()
-    if slide.shapes.title is not None and title:
-        slide.shapes.title.text = title
+    spec_title = str(spec.get('title') or '').strip()
+    printed = _printed_banner_title(slide)
+    if slide.shapes.title is not None:
+        if printed:
+            slide.shapes.title.text = printed
+        elif spec_title:
+            slide.shapes.title.text = spec_title
         _fix_title_geometry(slide.shapes.title)
     lines = spec_body_lines(spec)
     if lines:
-        _fill_body(slide, lines)
+        if merge_body:
+            _append_body_lines(slide, lines)
+        else:
+            _fill_body(slide, lines)
     element = picture_shape._element
     element.getparent().remove(element)
-    return {'grafted': True, 'title': title, 'line_count': len(lines)}
+    title_used = printed or spec_title
+    return {'grafted': True, 'title': title_used, 'line_count': len(lines)}
 
 
 __all__ = [

@@ -75,7 +75,7 @@ def _layout_name(xml_bytes: bytes) -> str:
         return ''
     return match.group(1).decode('utf-8', 'replace')
 
-def _choose_layout_file(slide_index: int, parts: dict[str, bytes], *, title: str='', is_last: bool=False) -> str:
+def _choose_layout_file(slide_index: int, parts: dict[str, bytes], *, title: str='', is_last: bool=False, has_body_text: bool=True) -> str:
     layouts = sorted(name for name in parts if re.fullmatch('ppt/slideLayouts/slideLayout\\d+\\.xml', name))
     names = {name: _layout_name(parts[name]) for name in layouts}
 
@@ -93,6 +93,8 @@ def _choose_layout_file(slide_index: int, parts: dict[str, bytes], *, title: str
     closing = first(lambda label: '結語' in label) or first(lambda label: 'Closing' in label)
     label = title or ''
     if slide_index == 1:
+        if not label.strip() and not has_body_text:
+            return content
         return title_layout
     if is_last:
         return closing or content
@@ -175,7 +177,16 @@ def _plain_text(block: str) -> str:
 def _set_placeholder_text(block: str, text: str) -> str:
     text = (text or '').strip()
     if not text:
-        return block
+        if '<p:txBody>' not in block:
+            return block
+        empty_para = '<a:p><a:pPr><a:buNone/></a:pPr></a:p>'
+        return re.sub(
+            '(<p:txBody>.*?<a:lstStyle/>).*?(</p:txBody>)',
+            '\\1' + empty_para + '\\2',
+            block,
+            count=1,
+            flags=re.DOTALL,
+        )
     run = re.search('<a:r>.*?</a:r>', block, flags=re.DOTALL)
     rpr = '<a:rPr lang="zh-TW" altLang="en-US" dirty="0"/>'
     if run:
@@ -672,10 +683,17 @@ def reflow_apply(source: Path, template: Path, dest: Path) -> dict[str, Any]:
         rels = _parse_rels(source_parts[rel_name]) if rel_name in source_parts else {}
         title = _extract_title(slide_xml)
         titles.append(title)
-        layout_part = _choose_layout_file(index, parts, title=title, is_last=index == source_slide_count)
+        items = _collect_content(slide_xml, rels)
+        has_body_text = bool(title.strip()) or any(item['kind'] == 'text' for item in items)
+        layout_part = _choose_layout_file(
+            index,
+            parts,
+            title=title,
+            is_last=index == source_slide_count,
+            has_body_text=has_body_text,
+        )
         layout_map[f'slide{index}.xml'] = Path(layout_part).name
         layout_xml = parts[layout_part].decode('utf-8', 'replace')
-        items = _collect_content(slide_xml, rels)
         subtitle = ''
         if index == 1:
             subtitle = '\n'.join(item['text'] for item in items if item['kind'] == 'text')
