@@ -271,7 +271,11 @@ def build_scope_prompt(scope: dict[str, Any] | None, *, channel_id: str | None =
             "Do not refuse a document or sheet write because an old room tool list omits a tool.",
             "If the exact sender already has edit rights on that exact file, use the typed writer.",
             "Still refuse disclosure, sharing, deletes, moves, credentials, gateway, and policy changes that the sender policy denies.",
-            "If the request exceeds this channel's disclosure or write scope, refuse briefly or ask for an admin-approved handoff. Do not refuse because a tool is not on the old room list.",
+            "If the exact sender is allowed to do the work, and this channel has no written block for that work, do the work.",
+            "A missing tool name is not a block. A restart is not a block. The words \"this chat\" are not a block unless the channel-specific instructions name that work as blocked.",
+            "Do not invent a room block.",
+            "Refuse only when the sender policy denies the action, or the channel-specific instructions name that action as blocked.",
+            "A written block is a sentence in the channel-specific instructions that names the blocked action. An old room tool list is not a written block.",
         ]
     )
     if "pd_one_wiki" in toolsets:

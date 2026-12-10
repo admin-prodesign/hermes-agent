@@ -313,10 +313,13 @@ def test_build_scope_prompt_contains_hard_boundary_and_paths():
     assert "allowed_toolsets:" not in prompt
     assert "file, skills" not in prompt
     assert "If the request exceeds this channel scope" not in prompt
+    assert "exceeds this channel's disclosure or write scope" not in prompt
     assert "hard channel boundary" not in prompt.lower()
     assert "does not remove tools from the session toolbox" in prompt
     assert "disclosure, routing, and writes" in prompt
-    assert "Do not refuse because a tool is not on the old room list" in prompt
+    assert "If the exact sender is allowed to do the work" in prompt
+    assert "Do not invent a room block" in prompt
+    assert "An old room tool list is not a written block" in prompt
     assert "typed writer" in prompt
 
 

@@ -58,6 +58,7 @@ _FINAL_TEXT = object()
 _FLUSH = object()
 _APPROVAL_BOUNDARY = object()
 _REOPEN_SEED = object()
+_RETRACT_FOR_CONTINUATION = object()
 _FUTURE_TYPES = (asyncio.Future, concurrent.futures.Future)
 
 # Boundary finalize text when nothing has accumulated yet (overridable per boundary).
@@ -91,6 +92,7 @@ class _Tick:
     got_flush: bool = False
     flush_event: Any = None
     got_reopen_seed: bool = False
+    retract_for_continuation: Any = None
     approval_boundary: Optional[tuple] = None  # (future, cancelled_flag)
     commentary_text: Optional[str] = None
     # Set by _push_update for _finalize_turn / _end_segment.
@@ -566,6 +568,15 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         elif text is None:
             self.on_segment_break()
 
+    def retract_for_continuation_sync(self, timeout: float = 5.0) -> bool:
+        """Drop a streamed invented-room-refusal preview before the gateway continues the turn."""
+        evt = threading.Event()
+        try:
+            self._queue.put((_RETRACT_FOR_CONTINUATION, evt))
+        except Exception:
+            return False
+        return evt.wait(timeout=max(0.0, float(timeout)))
+
     def finish(self, final_text: Optional[str] = None) -> None:
         """Signal stream completion.  ``final_text`` is the AUTHORITATIVE completed
         final_response (incl. post-stream augmentation the accumulator never saw); the drain
@@ -598,6 +609,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     continue
                 if tick.got_reopen_seed:
                     await self._eager_reopen_seed()
+                    continue
+                if tick.retract_for_continuation is not None:
+                    await self._suppress_false_room_refusal_preview()
+                    self._signal_flush(tick.retract_for_continuation)
                     continue
 
                 if tick.got_done:
@@ -728,6 +743,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 tick.got_reopen_seed = True
                 return tick
             kind = item[0] if isinstance(item, tuple) and item else None
+            if kind is _RETRACT_FOR_CONTINUATION:
+                tick.retract_for_continuation = item[1]
+                return tick
             if kind is _FINAL_TEXT:
                 self._adopt_final_text(item[1])
             elif kind is _TOOL_PROGRESS:  # keep draining to batch simultaneous lines

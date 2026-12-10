@@ -1218,6 +1218,56 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 clear_session(session_key)
             reset_current_session_key(token)
 
+    def _maybe_continue_pd_one_false_room_refusal(
+        self,
+        agent,
+        agent_history,
+        result,
+        stream_consumer,
+        *,
+        observed_group_context,
+        persist_user_message_override,
+        persist_user_timestamp_override,
+    ):
+        from gateway.pd_one_turn_delivery import (
+            PD_ONE_FALSE_ROOM_REFUSAL_NUDGE,
+            build_pd_one_delivery_gate_input,
+            merge_continued_pd_one_agent_result,
+            should_continue_pd_one_false_room_refusal,
+        )
+
+        if not isinstance(result, dict):
+            return result
+        gate = build_pd_one_delivery_gate_input(self._runner, self._ctx, result)
+        if not should_continue_pd_one_false_room_refusal(gate):
+            return result
+        if stream_consumer is not None and callable(getattr(stream_consumer, "retract_for_continuation_sync", None)):
+            stream_consumer.retract_for_continuation_sync()
+        prior_messages = list(result.get("messages") or agent_history or [])
+        if prior_messages and prior_messages[-1].get("role") == "assistant":
+            continued_history = prior_messages
+        else:
+            continued_history = [
+                *prior_messages,
+                {"role": "assistant", "content": str(result.get("final_response") or "")},
+            ]
+        continued_history = [*continued_history, {"role": "user", "content": PD_ONE_FALSE_ROOM_REFUSAL_NUDGE}]
+        original_message = self._ctx.message
+        try:
+            self._ctx.message = PD_ONE_FALSE_ROOM_REFUSAL_NUDGE
+            continued = self._run_conversation_with_approval(
+                agent,
+                continued_history,
+                observed_group_context,
+                None,
+                persist_user_timestamp_override,
+            )
+        finally:
+            self._ctx.message = original_message
+        if not isinstance(continued, dict):
+            return result
+        return merge_continued_pd_one_agent_result(result, continued)
+
     def _finish_stream_consumer(self, result, agent_history, stream_consumer):
         ctx = self._ctx
         # Canonicalize a model-emitted computer-use screenshot path at the common result boundary so
@@ -1570,6 +1620,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_local_inventory import publish_settled_info
                 publish_settled_info(self, agent)
         persisted_turn = _persisted_turn(agent, agent_history, result, compressions)
+        result = self._maybe_continue_pd_one_false_room_refusal(
+            agent, agent_history, result, stream_consumer,
+            observed_group_context=observed_group_context,
+            persist_user_message_override=persist_msg,
+            persist_user_timestamp_override=persist_ts,
+        )
         self._finish_stream_consumer(result, agent_history, stream_consumer)
         if _finite_viewer_turn() and getattr(agent, "_codex_session", None) is not None:
             # The classic `chat -q` process exit bounded the codex app-server child; a finite turn
