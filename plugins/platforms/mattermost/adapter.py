@@ -10,6 +10,7 @@ Environment variables:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 import logging
@@ -1267,6 +1268,32 @@ class MattermostAdapter(BasePlatformAdapter):
             cleaned = cleaned[: max_chars - 1].rstrip() + "…"
         return cleaned
 
+    def _owning_profile_home(self) -> Path:
+        """Multiplex profile home this adapter serves (not the launch-process home)."""
+        from hermes_constants import get_routing_process_hermes_home
+        from hermes_cli.profiles import get_profile_dir
+
+        profile = getattr(self, "_owner_profile", None)
+        if not (isinstance(profile, str) and profile.strip()):
+            profile = getattr(self, "_hermes_profile_name", None)
+        name = profile.strip() if isinstance(profile, str) else ""
+        if name and name != "default":
+            return get_profile_dir(name)
+        return Path(get_routing_process_hermes_home())
+
+    @contextlib.asynccontextmanager
+    async def _utility_llm_profile_scope(self):
+        """Bind this adapter's profile secrets for off-turn auxiliary LLM calls."""
+        from agent.secret_scope import is_multiplex_active
+
+        if not is_multiplex_active():
+            yield
+            return
+        from gateway.run import _async_profile_runtime_scope
+
+        async with _async_profile_runtime_scope(self._owning_profile_home()):
+            yield
+
     @staticmethod
     def _mention_translation_target_language(message: str) -> str:
         """Pick the missing translation side for mixed mentioned-channel posts.
@@ -1315,16 +1342,17 @@ class MattermostAdapter(BasePlatformAdapter):
             f"Message:\n{source[:3000]}"
         )
         try:
-            response = await async_call_llm(
-                task="mattermost_mention_translation",
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                max_tokens=500,
-                temperature=0.1,
-                timeout=30.0,
-            )
+            async with self._utility_llm_profile_scope():
+                response = await async_call_llm(
+                    task="mattermost_mention_translation",
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    max_tokens=500,
+                    temperature=0.1,
+                    timeout=30.0,
+                )
         except Exception as exc:
             logger.warning("Mattermost: mention translation generation failed: %s", exc)
             logger.debug("Mattermost mention translation traceback", exc_info=True)
@@ -1426,16 +1454,17 @@ class MattermostAdapter(BasePlatformAdapter):
                 f"Latest reply that triggered titling:\n{(reply_message or '')[:600]}"
             )
         try:
-            response = await async_call_llm(
-                task="mattermost_thread_title",
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                max_tokens=80,
-                temperature=0.2,
-                timeout=20.0,
-            )
+            async with self._utility_llm_profile_scope():
+                response = await async_call_llm(
+                    task="mattermost_thread_title",
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    max_tokens=80,
+                    temperature=0.2,
+                    timeout=20.0,
+                )
         except Exception as exc:
             logger.warning("Mattermost: auto thread root heading generation failed: %s", exc)
             logger.debug("Mattermost auto-heading traceback", exc_info=True)
