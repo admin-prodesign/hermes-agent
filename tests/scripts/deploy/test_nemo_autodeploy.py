@@ -34,6 +34,7 @@ from scripts.deploy.nemo.poll import PollResult, poll_once
 from scripts.deploy.nemo.retention import audit_rollback_targets, keep_set, prune, running_build, set_running
 from scripts.deploy.nemo import autodeploy_units
 from scripts.deploy.nemo.spool import enqueue, queue_dir, queued_shas, refuse, refused_shas
+from tests.scripts.deploy.idle_gateway import serve_gateway
 
 ROOT = Path(__file__).resolve().parents[3]
 NEMO = ROOT / "scripts" / "deploy" / "nemo"
@@ -117,10 +118,11 @@ def _write_db(path: Path, message_at: float) -> None:
 
 
 def _quiet(home: Path) -> None:
-    """Empty profile databases: the idle gate's first look is quiet."""
+    """Empty profile databases and an idle gateway socket: the gate's first look is quiet."""
     for path in (home / "state.db", home / "profiles" / "pdone" / "state.db"):
         path.parent.mkdir(parents=True, exist_ok=True)
         sqlite3.connect(path).close()
+        serve_gateway(path.parent)
 
 
 def _cutover(home: Path, build: str, *extra: str, env: dict[str, str] | None = None,
@@ -492,6 +494,44 @@ def test_busy_profiles_leave_the_sha_for_the_next_poll(tmp_path: Path, origin) -
     assert (releases / build_name(new)).is_dir()
     assert new not in refused_shas(home)
     assert _poll(home, releases, mirror).action == "queued"
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_deferred_restart_is_cut_over_again_instead_of_counting_as_live(tmp_path: Path, origin) -> None:
+    work, mirror, base = origin
+    new = _commit(work, {"agent/core.py": "X = 9\n"}, "code")
+    _git(work, "push", "-q", "origin", "main")
+    home, releases = _live_home(tmp_path, base)
+    _queue(home, new)
+    cutovers: list[list[str]] = []
+
+    def script(argv: list[str]) -> int:
+        if argv[1].endswith("build.sh"):
+            build = argv[argv.index("--build") + 1]
+            _release(releases, build)
+            write_manifest(home / "upgrade-audits" / build / "manifest.json",
+                           {"build": build, "sha": argv[argv.index("--sha") + 1]})
+            return 0
+        if not argv[1].endswith("cutover.sh"):
+            return 1
+        cutovers.append(argv)
+        build = argv[argv.index("--build") + 1]
+        link = releases / "current"
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        os.symlink(build, link)
+        return autodeploy.GATE_BUSY
+
+    hooks = Hooks(script=script, sync=lambda *_a, **_k: [], disk_free=lambda _p: 100.0)
+    cfg = Config(home=home, mirror=mirror, releases=releases)
+    first = run_once(cfg, hooks)
+    assert first.result == "waiting", first
+    assert os.readlink(releases / "current") == build_name(new)
+    assert _poll(home, releases, mirror).action == "queued"
+    second = run_once(cfg, hooks)
+    assert second.result == "waiting", second
+    assert len(cutovers) == 2
+    assert "--skip-restart" not in cutovers[1]
 
 
 @pytest.mark.platforms("linux", "macos")

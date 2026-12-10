@@ -23,14 +23,15 @@ from pathlib import Path
 
 from scripts.deploy.nemo.adapter_gate import ADAPTERS_FILE
 from scripts.deploy.nemo.health_targets import load_deploy_section
+from scripts.deploy.nemo.gate import MissingProfileDatabase, poll_until_quiet
 from scripts.deploy.nemo.layout import (
     DEFAULT_HEALTH_INTERVAL_S, DEFAULT_HEALTH_TIMEOUT_S, DEFAULT_PROFILES, DEFAULT_RESTART_DELAY_S,
     gateway_unit_name, pairs, resolve_hermes_home,
 )
 from scripts.deploy.nemo.manifest import read_manifest, write_manifest
 from scripts.deploy.nemo.rollout import (
-    Restart, daemon_reload, gateway_settle, mark_restarted, plan_stages, restart, restarts_from,
-    rollback_restarts, systemctl,
+    Restart, Stage, daemon_reload, gateway_settle, mark_restarted, plan_stages, restart,
+    restart_when_idle, restarts_from, rollback_restarts, systemctl,
 )
 from scripts.deploy.nemo.unit_state import concrete_restarts, main_pid, systemctl_output, unit_active_state
 from scripts.deploy.nemo.verify import (
@@ -143,7 +144,7 @@ def _rehearse(plan: Plan, units: list[dict], canary: bool) -> int:
     return 0
 
 
-def _run_stage(plan: Plan, manifest: Path, stage) -> bool:
+def _run_stage(plan: Plan, manifest: Path, stage) -> int:
     since = time.time()
     mark_restarted(manifest, stage.restarts)
     failures = restart(stage.restarts, systemctl, delay_s=plan.delay, settle=plan.settle(),
@@ -151,10 +152,24 @@ def _run_stage(plan: Plan, manifest: Path, stage) -> bool:
     for failure in failures:
         print(failure, file=sys.stderr)
     if failures:
-        return False
+        return 1
     if plan.skip_verify:
-        return True
-    return _verify(plan, stage.profiles, stage.restarts, since)[0]
+        return 0
+    return 0 if _verify(plan, stage.profiles, stage.restarts, since)[0] else 1
+
+
+def _profiles_idle(home: Path, profiles: tuple[str, ...], args: argparse.Namespace) -> bool:
+    """Re-check the idle gate immediately before a restart stage. Unreachable is busy."""
+    try:
+        quiet, _snaps = poll_until_quiet(
+            home, profiles,
+            quiet_s=args.quiet, poll_s=args.poll, timeout_s=args.gate_timeout,
+            stale_goal_s=args.stale_goal_s,
+        )
+    except MissingProfileDatabase as exc:
+        print(str(exc), file=sys.stderr)
+        return False
+    return quiet
 
 
 def cmd_rollout(args: argparse.Namespace) -> int:
@@ -182,13 +197,29 @@ def cmd_rollout(args: argparse.Namespace) -> int:
     for line in skipped:
         print(f"skip {line}")
     stages = plan_stages(restarts, plan.profiles, canary=args.canary, overrides=plan.overrides)
-    for index, stage in enumerate(stages, 1):
+    home = Path(settings["hermes_home"])
+
+    def _ready(stage: Stage) -> bool:
+        if _profiles_idle(home, plan.profiles, args):
+            return True
+        units = ", ".join(item.unit for item in stage.restarts)
+        print(f"profiles still busy; not restarting {units}", file=sys.stderr)
+        return False
+
+    def _one(stage: Stage) -> int:
+        index = next(number for number, item in enumerate(stages, 1) if item is stage)
         names = ", ".join(f"{item.action} {item.unit}" for item in stage.restarts) or "nothing"
         print(f"stage {index}/{len(stages)} ({', '.join(stage.profiles) or 'other units'}): {names}")
-        if not _run_stage(plan, args.manifest, stage):
+        code = _run_stage(plan, args.manifest, stage)
+        if code not in (0, 75):
             print(f"stage {index} failed; later stages were not restarted", file=sys.stderr)
-            return 1
-    return 0
+        return code
+
+    code = restart_when_idle(stages, _one, ready=_ready)
+    if code == 75:
+        print("restart deferred until every profile is idle; later stages were not restarted",
+              file=sys.stderr)
+    return code
 
 
 def cmd_restart(args: argparse.Namespace) -> int:

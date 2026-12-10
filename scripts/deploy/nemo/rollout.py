@@ -2,12 +2,13 @@
 
 Only concrete units that are active and not oneshot are restarted (``unit_state.py``): a
 template becomes its active instances, and a stopped unit or a oneshot is never started.
-Without ``--canary`` there is one stage: every restartable unit, then every profile is
-verified. With it, each profile's gateway unit is its own stage in canary order (the
-top-level profile, PD Neo, first) and the other units (dashboard, approval and review
-units) go with the last stage; a stage that fails verification stops the rollout so
-later profiles never restart onto the new release. Units whose only change was
-``HERMES_RUNTIME_SHA`` get ``try-restart``.
+Without ``--canary`` the gateway units share one stage and every profile is verified
+after it. With it, each profile's gateway unit is its own stage in canary order (the
+top-level profile, PD Neo, first). Dashboard and openshell are always their own stages
+after the gateway stages, so the idle gate can be re-checked immediately before each of
+them. Other units (approval, review) stay on the last gateway stage. A stage that fails
+verification stops the rollout so later profiles never restart onto the new release.
+Units whose only change was ``HERMES_RUNTIME_SHA`` get ``try-restart``.
 
 Restarts run one unit at a time with ``delay_s`` between them. ``systemctl`` waits up to
 240s for restart/stop/start so a drain can finish inside the unit's ``TimeoutStopSec``
@@ -101,21 +102,72 @@ def restarts_from(units: list[dict]) -> list[Restart]:
     return [Restart(unit, user, action) for (unit, user), action in merged.items()]
 
 
+# Own stages, in this order, after every gateway stage. Matching is on the unit name.
+_COMPANION_STAGES = (
+    ("dashboard", ("dashboard",)),
+    ("openshell", ("openshell", "open-shell", "open_shell")),
+)
+
+
+def _companion_kind(unit: str) -> str | None:
+    lowered = unit.lower()
+    for kind, markers in _COMPANION_STAGES:
+        if any(marker in lowered for marker in markers):
+            return kind
+    return None
+
+
+def _split_companions(restarts: list[Restart]) -> tuple[list[Restart], list[list[Restart]]]:
+    kept: list[Restart] = []
+    buckets: dict[str, list[Restart]] = {}
+    for item in restarts:
+        kind = _companion_kind(item.unit)
+        if kind is None:
+            kept.append(item)
+        else:
+            buckets.setdefault(kind, []).append(item)
+    groups = [buckets[kind] for kind, _markers in _COMPANION_STAGES if kind in buckets]
+    return kept, groups
+
+
 def plan_stages(restarts: list[Restart], profiles: tuple[str, ...], *, canary: bool,
                 overrides: dict[str, str] | None = None) -> list[Stage]:
     if not canary:
-        return [Stage(profiles, list(restarts))]
-    remaining = list(restarts)
-    stages: list[Stage] = []
-    for profile in canary_order(profiles):
-        unit = gateway_unit_name(profile, overrides)
-        mine = [item for item in remaining if item.unit == unit]
-        remaining = [item for item in remaining if item.unit != unit]
-        stages.append(Stage((profile,), mine))
-    if not stages:
-        return [Stage((), remaining)]
-    stages[-1].restarts.extend(remaining)
+        gateways, companions = _split_companions(list(restarts))
+        stages = [Stage(profiles, gateways)]
+    else:
+        remaining = list(restarts)
+        stages = []
+        for profile in canary_order(profiles):
+            unit = gateway_unit_name(profile, overrides)
+            mine = [item for item in remaining if item.unit == unit]
+            remaining = [item for item in remaining if item.unit != unit]
+            stages.append(Stage((profile,), mine))
+        kept, companions = _split_companions(remaining)
+        if not stages:
+            stages = [Stage((), kept)]
+        else:
+            stages[-1].restarts.extend(kept)
+    for group in companions:
+        stages.append(Stage((), group))
     return stages
+
+
+def restart_when_idle(stages: list[Stage], run_stage: Callable[[Stage], int], *,
+                      ready: Callable[[Stage], bool]) -> int:
+    """Run each stage only after ``ready`` says the profiles are idle.
+
+    A stage with restarts whose check fails returns 75 and does not run that stage or
+    any later one. A stage with nothing to restart does not consult ``ready``.
+    ``run_stage`` returns 0 on success; any other code stops the rollout.
+    """
+    for stage in stages:
+        if stage.restarts and not ready(stage):
+            return 75
+        code = run_stage(stage)
+        if code != 0:
+            return code
+    return 0
 
 
 def daemon_reload(units: list[dict], run: Systemctl) -> list[str]:

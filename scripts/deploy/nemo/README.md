@@ -78,13 +78,22 @@ That should print one `<sha>\trefs/heads/main` line.
   No-restart deploys skip it; `--skip-adapter-gate` turns it off.
 - **Idle gate.** `cutover.sh` waits until pdone and the top-level default profile
   (PD Neo; `--profile default`, with `pdneo` as an alias) have no turn or
-  compression lease, no live goal, and no message newer than 90 s (`gate.py`).
-  Active goals with 0 turns whose creation (and last update, if tracked) is older
-  than 7 days are ignored and logged; the gate does not write goal state. A
+  compression lease, no live goal, no message newer than 90 s, no started or
+  queued session admission, no non-terminal async delegation, and no live
+  resumable subagent (`gate.py`). Each gateway's read-only `busy` verb must
+  also say idle: that is the drain's work counts plus Desktop/TUI turns the
+  messaging lease table never sees. An unreachable or erroring socket counts
+  as busy. A gateway that does not know the verb yet does not, so the first
+  deploy of the verb can land; the database checks still apply. Active goals
+  with 0 turns whose creation (and last update, if tracked) is older than 7
+  days are ignored and logged; the gate does not write goal state. A
   configured profile whose `state.db` is missing fails immediately instead of
-  waiting. It waits up to 6 h. If the profiles are still busy it exits 75 and
-  nothing changes. You get a `waiting` alert, and the next poll queues the newest
-  `main` again for another wait. A running turn is never interrupted.
+  waiting. The same check runs again immediately before every restart stage,
+  including dashboard and openshell. It waits up to 6 h. If the profiles are
+  still busy it exits 75. Before the swap, nothing changes. After the swap, that
+  stage is not restarted and the cutover does not roll back; you get a
+  `waiting` alert, and the next poll queues the same `main` again so the
+  restart can finish. A running turn is never interrupted.
 - **Units.** Every `*.service` and `*.service.d/*.conf` in the unit directories is
   rendered against the new release, whichever release it named before: each
   `<releases>/<build>` path (`ExecStart`, `ExecStop`, `ExecStopPost`, `PATH`, `VIRTUAL_ENV`,

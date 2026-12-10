@@ -15,7 +15,9 @@ import pytest
 
 from scripts.deploy.nemo import cli
 from scripts.deploy.nemo.release_swap import runtime_links
-from scripts.deploy.nemo.rollout import Restart, restart, rollback_restarts, systemctl, systemctl_timeout
+from scripts.deploy.nemo.rollout import (
+    Restart, Stage, restart, restart_when_idle, rollback_restarts, systemctl, systemctl_timeout,
+)
 from scripts.deploy.nemo.unit_state import concrete_restarts
 
 
@@ -130,6 +132,34 @@ def test_restarts_run_one_at_a_time_with_the_delay_and_wait_on_each_gateway() ->
     events.clear()
     restart(items, run, delay_s=0, settle=settle, stop_on_failure=True)
     assert "--user restart hermes-dashboard.service" not in events
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_turn_starting_between_stages_is_not_restarted_and_the_wait_exits_75() -> None:
+    """The next stage's systemctl does not run, and a wait that never clears restarts nothing."""
+    calls: list[str] = []
+
+    def run(args: list[str]) -> int:
+        calls.append(" ".join(args))
+        return 0
+
+    stages = [
+        Stage(("default",), [Restart("hermes-gateway.service", True)]),
+        Stage((), [Restart("hermes-dashboard.service", True)]),
+    ]
+    answers = iter((True, False))
+
+    def run_stage(stage: Stage) -> int:
+        restart(stage.restarts, run, delay_s=0)
+        return 0
+
+    assert restart_when_idle(stages, run_stage, ready=lambda _stage: next(answers)) == 75
+    assert calls == ["--user restart hermes-gateway.service"]
+
+    calls.clear()
+    blocked = [Stage(("pdone",), [Restart("hermes-gateway-pdone.service", True)])]
+    assert restart_when_idle(blocked, run_stage, ready=lambda _stage: False) == 75
+    assert calls == []
 
 
 @pytest.mark.platforms("linux", "macos")

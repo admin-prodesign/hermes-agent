@@ -23,7 +23,10 @@ from packaging.requirements import Requirement
 
 from scripts.deploy.nemo.extras import DIST, declared, missing
 from scripts.deploy.nemo.manifest import write_manifest
-from scripts.deploy.nemo.rollout import Restart, plan_stages, restarts_from, rollback_restarts
+from scripts.deploy.nemo.rollout import (
+    Restart, Stage, plan_stages, restart_when_idle, restarts_from, rollback_restarts,
+)
+from tests.scripts.deploy.idle_gateway import serve_gateway
 from scripts.deploy.nemo.verify import Expectation, check, tcp_open
 
 REPO = Path(__file__).resolve().parents[3]
@@ -40,16 +43,23 @@ def _now() -> str:
 @pytest.mark.platforms("linux", "macos")
 def test_canary_restarts_the_top_level_gateway_alone_and_pdone_last() -> None:
     restarts = [Restart("hermes-gateway-pdone.service", True), Restart("hermes-dashboard.service", True),
-                Restart("hermes-gateway.service", True)]
+                Restart("hermes-gateway.service", True), Restart("hermes-openshell.service", True),
+                Restart("hermes-approval-executor.service", True)]
 
     stages = plan_stages(restarts, ("pdone", "default"), canary=True)
 
-    assert [stage.profiles for stage in stages] == [("default",), ("pdone",)]
+    assert [stage.profiles for stage in stages] == [("default",), ("pdone",), (), ()]
     assert [item.unit for item in stages[0].restarts] == ["hermes-gateway.service"]
     assert [item.unit for item in stages[1].restarts] == ["hermes-gateway-pdone.service",
-                                                          "hermes-dashboard.service"]
+                                                          "hermes-approval-executor.service"]
+    assert [item.unit for item in stages[2].restarts] == ["hermes-dashboard.service"]
+    assert [item.unit for item in stages[3].restarts] == ["hermes-openshell.service"]
     single = plan_stages(restarts, ("pdone", "default"), canary=False)
-    assert len(single) == 1 and single[0].restarts == restarts
+    assert [[item.unit for item in stage.restarts] for stage in single] == [
+        ["hermes-gateway-pdone.service", "hermes-gateway.service", "hermes-approval-executor.service"],
+        ["hermes-dashboard.service"],
+        ["hermes-openshell.service"],
+    ]
 
 
 @pytest.mark.platforms("linux", "macos")
@@ -113,7 +123,9 @@ def test_verify_needs_fresh_connected_adapters_and_a_bound_port(tmp_path: Path) 
 def test_the_messaging_extra_declares_the_webhook_dependency() -> None:
     names = {req.name for req in declared(["messaging"])}
     assert "aiohttp" in names
-    assert "aiohttp" not in {req.name for req in declared([])}
+    # 3.14+ puts aiohttp in the base environment; older installs still take it from the extra.
+    if sys.version_info < (3, 14):
+        assert "aiohttp" not in {req.name for req in declared([])}
     absent = missing([Requirement("hermes-nemo-test-not-installed==1.0")])
     assert absent and "hermes-nemo-test-not-installed is not installed" in absent[0]
 
@@ -168,6 +180,10 @@ elif verb == "list-units":
         if info.get("active") and fnmatch.fnmatch(name, unit):
             print(f"{name} loaded active running fake")
 elif verb in ("restart", "try-restart"):
+    flag = os.environ.get("FAKE_BUSY_FLAG")
+    after = os.environ.get("FAKE_BUSY_AFTER")
+    if flag and after and unit == after:
+        open(flag, "a", encoding="utf-8").close()
     if "@." in unit:
         print(f"Failed to {verb} {unit}: Unit name {unit} is a unit template", file=sys.stderr)
         sys.exit(1)
@@ -253,13 +269,16 @@ def _deploy(tmp_path: Path, extra_units: dict[str, dict] | None = None) -> dict:
         (unit_dir / unit).write_text(f"[Service]\nExecStart={old}/.venv/bin/python -m tools.x\n", encoding="utf-8")
     systemd = tmp_path / "systemd.json"
     systemd.write_text(json.dumps({**GATEWAYS, **(extra_units or {})}), encoding="utf-8")
+    busy_flag = tmp_path / "busy.flag"
+    serve_gateway(home, busy_flag)
+    serve_gateway(home / "profiles" / "pdone", busy_flag)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "systemctl"
     fake.write_text(_FAKE_SYSTEMCTL.replace("@PYTHON@", sys.executable), encoding="utf-8")
     fake.chmod(0o755)
     return {"home": home, "releases": releases, "unit_dir": unit_dir, "bin": bin_dir,
-            "log": tmp_path / "systemctl.log", "systemd": systemd}
+            "log": tmp_path / "systemctl.log", "systemd": systemd, "busy_flag": busy_flag}
 
 
 def _cutover(layout: dict, new_state: str | dict, *extra: str,
@@ -271,6 +290,7 @@ def _cutover(layout: dict, new_state: str | dict, *extra: str,
     env = {**os.environ, "NEMO_PYTHON": sys.executable, "PATH": f"{layout['bin']}:{os.environ['PATH']}",
            "FAKE_SYSTEMCTL_LOG": str(layout["log"]), "FAKE_SYSTEMD_STATE": str(layout["systemd"]),
            "FAKE_UNIT_DIR": str(layout["unit_dir"]), "FAKE_HERMES_HOME": str(layout["home"]),
+           "FAKE_BUSY_FLAG": str(layout["busy_flag"]),
            "FAKE_STATES": json.dumps({"new": new, "old": old_state or {}})}
     env.pop("HERMES_HOME", None)
     argv = ["bash", str(NEMO / "cutover.sh"), "--hermes-home", str(layout["home"]), "--build", "new",
@@ -380,9 +400,11 @@ def test_rollback_keeps_stopped_oneshots_and_templates_stopped_and_verifies_the_
     assert "fail\tpdone:webhook" in proc.stdout
     restarts = _restarts(layout)
     assert not [call for call in restarts if call.endswith(NEVER_STARTED)]
-    rollout = ["--user restart hermes-gateway.service", "--user restart hermes-gateway-pdone.service",
-               "--user restart hermes-dashboard.service"]
+    # pdone's verify fails before the dashboard stage, so the dashboard is not restarted
+    # and the rollback does not start it either.
+    rollout = ["--user restart hermes-gateway.service", "--user restart hermes-gateway-pdone.service"]
     assert restarts == rollout + rollout
+    assert not any("dashboard" in call for call in restarts)
     assert "rollback restarted: restart hermes-gateway.service, restart hermes-gateway-pdone.service" in proc.stdout
     assert "ROLLBACK FAILED" not in proc.stderr
     assert _units(layout) == before
@@ -405,3 +427,56 @@ def test_a_rollback_whose_gateway_does_not_come_back_fails_with_a_summary(tmp_pa
     assert "verify: pdone:gateway (startup_failed)" in proc.stderr
     assert "ROLLBACK FAILED" in proc.stderr
     assert os.readlink(layout["releases"] / "current") == "old"
+
+
+def test_a_turn_that_starts_between_stages_blocks_the_next_stage() -> None:
+    stages = [
+        Stage(("default",), [Restart("hermes-gateway.service", True)]),
+        Stage((), [Restart("hermes-dashboard.service", True)]),
+        Stage((), [Restart("hermes-openshell.service", True)]),
+    ]
+    calls: list[str] = []
+    checks = {"n": 0}
+
+    def ready(_stage: Stage) -> bool:
+        checks["n"] += 1
+        return checks["n"] == 1
+
+    def run(stage: Stage) -> int:
+        calls.extend(item.unit for item in stage.restarts)
+        return 0
+
+    assert restart_when_idle(stages, run, ready=ready) == 75
+    assert calls == ["hermes-gateway.service"]
+    assert checks["n"] == 2
+
+
+def test_max_wait_returns_75_without_restarting() -> None:
+    stages = [Stage(("default",), [Restart("hermes-gateway.service", True)])]
+    calls: list[str] = []
+    code = restart_when_idle(
+        stages, lambda stage: calls.append(stage.restarts[0].unit) or 0, ready=lambda _stage: False,
+    )
+    assert code == 75
+    assert calls == []
+
+
+@pytest.mark.platforms("linux")
+def test_a_turn_that_starts_before_dashboard_defers_without_restarting_it(tmp_path: Path, monkeypatch) -> None:
+    layout = _deploy(tmp_path, {
+        "hermes-dashboard.service": {"active": True},
+        "hermes-openshell.service": {"active": True},
+    })
+    monkeypatch.setenv("FAKE_BUSY_AFTER", "hermes-gateway-pdone.service")
+
+    proc = _cutover(layout, "connected", "--gate-timeout", "0", "--poll", "0.1", "--quiet", "0")
+
+    assert proc.returncode == 75, proc.stdout + proc.stderr
+    assert "deferring without restart" in proc.stderr
+    assert os.readlink(layout["releases"] / "current") == "new"
+    restarts = _restarts(layout)
+    assert "--user restart hermes-gateway.service" in restarts
+    assert "--user restart hermes-gateway-pdone.service" in restarts
+    assert not any("dashboard" in call or "openshell" in call for call in restarts)
+    assert restarts.count("--user restart hermes-gateway.service") == 1
+    assert restarts.count("--user restart hermes-gateway-pdone.service") == 1
