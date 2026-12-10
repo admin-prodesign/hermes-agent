@@ -36,10 +36,22 @@ def output_embedded_png_hashes(output: Path) -> set[str]:
     return found
 
 
-def _pick_layout(helper: Any, presentation: Any, layout_name: str, slide_index: int) -> Any:
+def _pick_layout(
+    helper: Any,
+    presentation: Any,
+    layout_name: str,
+    slide_index: int,
+    *,
+    title: str = '',
+) -> Any:
     name = (layout_name or '').strip()
     if not name or name == 'native-table':
-        name = '內文 Content' if slide_index > 1 else '封面 Title'
+        if slide_index > 1:
+            name = '內文 Content'
+        elif str(title or '').strip():
+            name = '封面 Title'
+        else:
+            name = '內文 Content'
     try:
         return helper.layout_by_name(presentation, name)
     except KeyError:
@@ -130,6 +142,38 @@ def _fill_body(slide: Any, lines: list[str]) -> None:
         paragraph.level = 0
 
 
+def _append_body_lines(slide: Any, lines: list[str]) -> None:
+    from pptx.enum.shapes import PP_PLACEHOLDER
+
+    if not lines:
+        return
+    body_shape = None
+    for shape in slide.shapes:
+        if not shape.is_placeholder:
+            continue
+        ph = shape.placeholder_format.type
+        if ph in {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT}:
+            body_shape = shape
+            break
+    if body_shape is None:
+        for shape in slide.shapes:
+            if getattr(shape, 'has_text_frame', False) and not _shape_is_title(shape):
+                body_shape = shape
+                break
+    if body_shape is None:
+        return
+    existing = (body_shape.text_frame.text or '').splitlines()
+    existing_set = {line.strip() for line in existing if line.strip()}
+    to_add = [line for line in lines if line.strip() and line.strip() not in existing_set]
+    if not to_add:
+        return
+    tf = body_shape.text_frame
+    for line in to_add:
+        paragraph = tf.add_paragraph() if tf.text else tf.paragraphs[0]
+        paragraph.text = line
+        paragraph.level = 0
+
+
 def build_picture_deck(
     specs: list[dict[str, Any]],
     *,
@@ -148,9 +192,15 @@ def build_picture_deck(
     helper._clear_all_subtitle_list_styles(presentation)
     for spec in sorted(specs, key=lambda row: int(row.get('slide_index') or 0)):
         slide_index = int(spec['slide_index'])
-        layout = _pick_layout(helper, presentation, str(spec.get('layout') or ''), slide_index)
-        slide = presentation.slides.add_slide(layout)
         title = str(spec.get('title') or '').strip()
+        layout = _pick_layout(
+            helper,
+            presentation,
+            str(spec.get('layout') or ''),
+            slide_index,
+            title=title,
+        )
+        slide = presentation.slides.add_slide(layout)
         if title:
             if slide.shapes.title is not None:
                 slide.shapes.title.text = title

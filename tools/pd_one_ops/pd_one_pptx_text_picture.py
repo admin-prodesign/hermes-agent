@@ -154,6 +154,7 @@ def convert_text_plus_pictures(
     if usage_file is None:
         usage_file = output.parent / f'.{output.stem}-picture-read-usage.jsonl'
     picture_rows: list[dict[str, Any]] = []
+    converted_slides: set[int] = set()
     tokens_used = 0
     try:
         reflow_meta = _reflow_stage(source, template, staged)
@@ -247,8 +248,10 @@ def convert_text_plus_pictures(
                 row['status'] = 'converted'
                 row['spec_title'] = spec.get('title')
                 picture_rows.append(row)
+            if pending_grafts:
+                converted_slides.add(slide_number)
             for shape, spec in reversed(pending_grafts):
-                graft_native_from_spec(slide, shape, spec)
+                graft_native_from_spec(slide, shape, spec, merge_body=True)
             nudge_rows.append(
                 nudge_slide_pictures(slide, slide_width=slide_width, slide_height=slide_height)
             )
@@ -256,6 +259,7 @@ def convert_text_plus_pictures(
             prs,
             source_slide_count=source_slide_count,
             source=source,
+            skip_title_restore_slides=converted_slides,
         )
         save_receipt = save_presentation(prs, output)
         chart_restore = _restore_charts_from_source(source, output)
