@@ -297,6 +297,8 @@ def test_gate_blocks_on_a_queued_or_started_admission(tmp_path: Path) -> None:
     _sql(db, [
         ("CREATE TABLE session_admissions (status TEXT, target_session_id TEXT)", ()),
         ("INSERT INTO session_admissions VALUES ('queued', 's')", ()),
+        ("ALTER TABLE messages ADD COLUMN session_id TEXT", ()),
+        ("INSERT INTO messages (timestamp, session_id) VALUES (?, 's')", (NOW - 120,)),
     ])
     ok, snaps = _poll(home)
     assert ok is False and snaps[0].admissions == 1
@@ -332,6 +334,99 @@ def test_gate_ignores_a_stale_unknown_admission_and_blocks_on_a_fresh_one(tmp_pa
         ("DELETE FROM session_admissions", ()),
         ("INSERT INTO session_admissions VALUES ('unknown', NULL)", ()),
     ])
+    ok, snaps = _poll(home)
+    assert ok is True and snaps[0].admissions == 0
+
+
+def _pending_admission(db: Path, *, status: str, session_id: str, seen_at: float, seq: int,
+                       owner_epoch: int | None = None, current_epoch: int | None = None,
+                       payload: str = "") -> None:
+    _sql(db, [
+        ("ALTER TABLE messages ADD COLUMN session_id TEXT", ()),
+        (
+            "CREATE TABLE session_admissions ("
+            "seq INTEGER, status TEXT, target_session_id TEXT, owner_epoch INTEGER, payload_json TEXT)",
+            (),
+        ),
+        (
+            "INSERT INTO session_admissions VALUES (?, ?, ?, ?, ?)",
+            (seq, status, session_id, owner_epoch, payload),
+        ),
+        ("INSERT INTO messages (timestamp, session_id) VALUES (?, ?)", (seen_at, session_id)),
+    ])
+    if current_epoch is not None:
+        _sql(db, [
+            ("CREATE TABLE runtime_epoch (singleton INTEGER, epoch INTEGER)", ()),
+            ("INSERT INTO runtime_epoch VALUES (1, ?)", (current_epoch,)),
+        ])
+
+
+def test_stale_queued_admission_is_not_busy(tmp_path: Path, caplog) -> None:
+    """Regression: nemo seq 165 stayed queued from October and pinned a deploy the busy verb called idle."""
+    home = tmp_path / "hermes"
+    db = home / "profiles" / "pdone" / "state.db"
+    _quiet_db(db)
+    secret = "sk-live-do-not-log"
+    session_id = "20261008_064019_bde54cd8"
+    seen_at = NOW - STALE_INFLIGHT_S - 10
+    _pending_admission(
+        db, status="queued", session_id=session_id, seen_at=seen_at, seq=165,
+        owner_epoch=18, current_epoch=40, payload=secret,
+    )
+    caplog.set_level(logging.INFO, logger="scripts.deploy.nemo.gate")
+    ok, snaps = _poll(home)
+    assert ok is True and snaps[0].admissions == 0
+    assert "seq=165" in caplog.text
+    assert "status=queued" in caplog.text
+    assert f"age={STALE_INFLIGHT_S + 10:.0f}s" in caplog.text
+    assert secret not in caplog.text
+    assert session_id not in caplog.text
+
+
+def test_fresh_queued_admission_is_busy_even_with_an_old_owner_epoch(tmp_path: Path) -> None:
+    home = tmp_path / "hermes"
+    db = home / "profiles" / "pdone" / "state.db"
+    _quiet_db(db)
+    _pending_admission(
+        db, status="queued", session_id="s", seen_at=NOW - 120, seq=1,
+        owner_epoch=18, current_epoch=40,
+    )
+    ok, snaps = _poll(home)
+    assert ok is False and snaps[0].admissions == 1
+
+
+def test_stale_started_admission_is_not_busy(tmp_path: Path, caplog) -> None:
+    home = tmp_path / "hermes"
+    db = home / "profiles" / "pdone" / "state.db"
+    _quiet_db(db)
+    seen_at = NOW - STALE_INFLIGHT_S - 10
+    _pending_admission(
+        db, status="started", session_id="old-start", seen_at=seen_at, seq=166,
+        owner_epoch=18, current_epoch=40,
+    )
+    caplog.set_level(logging.INFO, logger="scripts.deploy.nemo.gate")
+    ok, snaps = _poll(home)
+    assert ok is True and snaps[0].admissions == 0
+    assert "seq=166" in caplog.text
+    assert "status=started" in caplog.text
+    assert f"age={STALE_INFLIGHT_S + 10:.0f}s" in caplog.text
+
+
+def test_current_epoch_admission_is_busy_even_when_the_session_is_old(tmp_path: Path) -> None:
+    """Same rule as unknown: the live gateway epoch keeps an old row in flight."""
+    home = tmp_path / "hermes"
+    db = home / "profiles" / "pdone" / "state.db"
+    _quiet_db(db)
+    _pending_admission(
+        db, status="queued", session_id="old", seen_at=NOW - STALE_INFLIGHT_S - 10, seq=9,
+        owner_epoch=18, current_epoch=18,
+    )
+    for status in ("queued", "started", "unknown"):
+        _sql(db, [("UPDATE session_admissions SET status = ?", (status,))])
+        ok, snaps = _poll(home)
+        assert ok is False and snaps[0].admissions == 1, status
+
+    _sql(db, [("UPDATE session_admissions SET owner_epoch = 17", ())])
     ok, snaps = _poll(home)
     assert ok is True and snaps[0].admissions == 0
 

@@ -78,8 +78,10 @@ That should print one `<sha>\trefs/heads/main` line.
   No-restart deploys skip it; `--skip-adapter-gate` turns it off.
 - **Idle gate.** `cutover.sh` waits until pdone and the top-level default profile
   (PD Neo; `--profile default`, with `pdneo` as an alias) have no turn or
-  compression lease, no live goal, no message newer than 90 s, no started or
-  queued session admission, no non-terminal async delegation, and no live
+  compression lease, no live goal, no message newer than 90 s, no started,
+  queued, or unknown admission that is still in flight (session activity
+  within 6 h, or owned by the current gateway epoch; an older row from a
+  previous epoch is ignored), no non-terminal async delegation, and no live
   resumable subagent (`gate.py`). Each gateway's read-only `busy` verb must
   also say idle: that is the drain's work counts plus Desktop/TUI turns the
   messaging lease table never sees. An unreachable or erroring socket counts
