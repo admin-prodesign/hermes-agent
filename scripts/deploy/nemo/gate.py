@@ -1,8 +1,8 @@
 """Quiet-window gate. pdone, then the top-level default profile (PD Neo).
 
 A profile is quiet when it has no leases, newest message >= 90s, no live
-goal, no started or queued admission, no non-terminal async delegation, no
-live resumable subagent, and its gateway's ``busy`` verb says idle. An active
+goal, no in-flight admission, no non-terminal async delegation, no live
+resumable subagent, and its gateway's ``busy`` verb says idle. An active
 goal whose last activity is older than ``stale_goal_s`` is ignored, unless
 its session holds a live lease. Last activity is ``last_turn_at`` (written
 with every ``turns_used`` increment) or ``updated_at``; ``created_at`` stands
@@ -14,10 +14,13 @@ fails immediately.
 An unreachable gateway, or one whose ``busy`` answer is an error, is busy.
 The one exception is ``unknown verb: 'busy'``: a gateway that predates the
 verb is not busy by itself, so this deploy can land once. Database fallbacks
-still apply. ``unknown`` admissions and ``resumable`` subagents older than
-``STALE_INFLIGHT_S`` are ignored; a row whose age cannot be proven is ignored
-for admissions (no timestamp column) and still blocks for a resumable
-subagent with a null ``updated_at``.
+still apply. A ``queued``, ``started``, or ``unknown`` admission is in flight
+when its session was seen inside ``STALE_INFLIGHT_S`` (newest message, else
+``sessions.started_at``), or when ``owner_epoch`` equals the current
+``runtime_epoch``. Older rows, and rows whose age cannot be proven and that
+this gateway epoch does not own, are ignored. A ``resumable`` subagent older
+than ``STALE_INFLIGHT_S`` is ignored; one with a null ``updated_at`` still
+blocks.
 """
 
 from __future__ import annotations
@@ -39,9 +42,10 @@ from scripts.deploy.nemo.layout import (
 )
 
 LEASE_TABLES = {"session_turn_leases": "conversation_id", "compression_locks": "session_id"}
-# session_admissions has no timestamp. An ``unknown`` row is recent only when its
-# session's newest message (else the session's started_at) is inside this window.
-# Older or unageable unknown rows are abandoned and must not pin deploys forever.
+# session_admissions has no activity timestamp of its own. A queued, started, or
+# unknown row is in flight when its session was seen inside this window, or when
+# owner_epoch is the current runtime_epoch. Anything else is abandoned and must
+# not pin deploys forever.
 STALE_INFLIGHT_S = 6 * 3600.0
 _LIVE_DELEGATIONS = ("running", "stalling", "finalizing")
 _SOCKET_TIMEOUT_S = 2.0
@@ -200,29 +204,67 @@ def _session_seen_at(conn: sqlite3.Connection, tables: set[str], session_id: str
     return None
 
 
-def _count_admissions(conn: sqlite3.Connection, tables: set[str], now: float) -> int:
+def _current_gateway_epoch(conn: sqlite3.Connection, tables: set[str]) -> int | None:
+    if "runtime_epoch" not in tables:
+        return None
+    columns = _columns(conn, "runtime_epoch")
+    if "epoch" not in columns:
+        return None
+    if "singleton" in columns:
+        row = conn.execute("SELECT epoch FROM runtime_epoch WHERE singleton = 1").fetchone()
+    else:
+        row = conn.execute("SELECT epoch FROM runtime_epoch LIMIT 1").fetchone()
+    if row is None or row[0] is None:
+        return None
+    return _as_int(row[0])
+
+
+def _admission_rows(conn: sqlite3.Connection, columns: set[str]):
+    """Pending admissions. The selected names are literals, chosen by column presence."""
+    sid = "target_session_id" if "target_session_id" in columns else "NULL"
+    seq = "seq" if "seq" in columns else "NULL"
+    epoch = "owner_epoch" if "owner_epoch" in columns else "NULL"
+    return conn.execute(
+        f"SELECT status, {sid}, {seq}, {epoch} FROM session_admissions "
+        "WHERE status IN ('queued', 'started', 'unknown')",
+    )
+
+
+def _inflight_admission(
+    seen: float | None, owner_epoch: int | None, current_epoch: int | None, now: float,
+) -> bool:
+    """Busy when the session was seen inside the window, or this gateway epoch owns the row.
+
+    The same decision covers ``queued``, ``started``, and ``unknown``.
+    """
+    if seen is not None and (now - seen) < STALE_INFLIGHT_S:
+        return True
+    return owner_epoch is not None and current_epoch is not None and owner_epoch == current_epoch
+
+
+def _log_stale_admission(profile: str, seq: object, status: object, age: float) -> None:
+    logger.info(
+        "gate: ignoring stale admission seq=%s status=%s age=%.0fs on profile %s",
+        "-" if seq is None else seq, status, age, profile,
+    )
+
+
+def _count_admissions(conn: sqlite3.Connection, tables: set[str], now: float, *, profile: str) -> int:
     if "session_admissions" not in tables or "status" not in _columns(conn, "session_admissions"):
         return 0
     columns = _columns(conn, "session_admissions")
-    if "target_session_id" in columns:
-        rows = conn.execute(
-            "SELECT status, target_session_id FROM session_admissions "
-            "WHERE status IN ('queued', 'started', 'unknown')",
-        )
-    else:
-        rows = conn.execute(
-            "SELECT status, NULL FROM session_admissions WHERE status IN ('queued', 'started', 'unknown')",
-        )
+    current = _current_gateway_epoch(conn, tables)
     count = 0
-    for status, sid in rows:
-        if status in ("queued", "started"):
-            count += 1
-            continue
-        if status != "unknown":
+    for status, sid, seq, owner in _admission_rows(conn, columns):
+        if status not in ("queued", "started", "unknown"):
             continue
         seen = _session_seen_at(conn, tables, None if sid is None else str(sid))
-        if seen is not None and (now - seen) < STALE_INFLIGHT_S:
+        owner_epoch = None if owner is None else _as_int(owner)
+        if _inflight_admission(seen, owner_epoch, current, now):
             count += 1
+            continue
+        if seen is not None:
+            _log_stale_admission(profile, seq, status, now - seen)
     return count
 
 
@@ -281,7 +323,7 @@ def inspect_db(
                 conn, tables, now, stale_goal_s, profile=profile,
                 leased={key for key in leases if key},
             ),
-            _count_admissions(conn, tables, now),
+            _count_admissions(conn, tables, now, profile=profile),
             _count_delegations(conn, tables),
             _count_subagents(conn, tables, now),
         )

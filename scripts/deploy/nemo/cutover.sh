@@ -68,10 +68,12 @@ runs the same verify, and exits 1 with a summary if the gateways did not come ba
 
 The gate requires no leases, a newest message at least --quiet seconds old,
 no live goal (active goals with no activity within --stale-goal-s are ignored
-unless their session holds a live lease), no started or queued admission, no
-non-terminal async delegation, no live resumable subagent, and an idle answer
-from each gateway busy verb. An unreachable or erroring socket is busy. A
-missing state.db fails immediately. The gate runs before the swap and again
+unless their session holds a live lease), no in-flight admission (queued,
+started, or unknown counts only with session activity within 6 h, or while
+its owner epoch is current), no non-terminal async delegation, no live
+resumable subagent, and an idle answer from each gateway busy verb.
+An unreachable or erroring socket is busy. A missing state.db fails
+immediately. The gate runs before the swap and again
 immediately before every restart stage, including dashboard and openshell.
 Exit 75 before the swap changes nothing. Exit 75 from a restart stage leaves
 the new release linked, does not restart that stage, and does not roll back.
