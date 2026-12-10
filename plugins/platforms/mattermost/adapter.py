@@ -2001,44 +2001,89 @@ class MattermostAdapter(BasePlatformAdapter):
             return None
         return await self._resolve_root_id(str(candidate))
 
-    async def _handle_ws_event(self, event: dict[str, Any]) -> None:
-        if event.get("event") != "posted":
-            return
-        data = event.get("data", {})
+    def _message_without_bot_mentions(self, message_text: str) -> str:
+        mention_patterns = bot_mention_patterns(
+            self._bot_username, self._bot_user_id, self._legacy_bot_usernames,
+        )
+        cleaned = message_text
+        for pattern in mention_patterns:
+            cleaned = re.sub(re.escape(pattern), "", cleaned, flags=re.IGNORECASE)
+        return cleaned.strip()
+
+    def _channel_allowed_for_inbound(self, channel_id: str) -> bool:
+        ignored_channels = _channel_id_set(
+            _extra_or_secret(self.config.extra, "ignored_channels", "MATTERMOST_IGNORED_CHANNELS", blank_is_unset=False)
+        )
+        if channel_id in ignored_channels:
+            return False
+        allowed_channels = _channel_id_set(
+            _extra_or_secret(self.config.extra, "allowed_channels", "MATTERMOST_ALLOWED_CHANNELS", blank_is_unset=False)
+        )
+        return not allowed_channels or channel_id in allowed_channels
+
+    async def _try_mention_repair_from_empty_reply(self, post: dict[str, Any], data: dict[str, Any]) -> bool:
+        """When a user adds an @mention-only thread reply, process the same-author root instead."""
+        if not self._config_bool(
+            "mention_repair_on_empty_reply", "MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", False,
+        ):
+            return False
+        if data.get("channel_type", "O") == "D":
+            return False
+        root_id = str(post.get("root_id") or "").strip()
+        if not root_id:
+            return False
+        sender_id = str(post.get("user_id") or "")
+        if not sender_id or sender_id == self._bot_user_id:
+            return False
+        if self._message_without_bot_mentions(str(post.get("message") or "")):
+            return False
+        channel_id = str(post.get("channel_id") or "")
+        if not self._channel_allowed_for_inbound(channel_id):
+            return False
         try:
-            post = json.loads(data.get("post") or "")
-        except (json.JSONDecodeError, TypeError):
-            return
-        if post.get("type"):
-            return
+            root_post = await self._api_get(f"posts/{root_id}")
+        except Exception as exc:
+            logger.debug("Mattermost: mention repair could not fetch root %s: %s", root_id, exc)
+            return False
+        if not isinstance(root_post, dict) or not root_post.get("id"):
+            return False
+        if root_post.get("delete_at"):
+            return False
+        root_author = str(root_post.get("user_id") or "")
+        if root_author == self._bot_user_id or root_author != sender_id:
+            return False
+        root_message = str(root_post.get("message") or "")
+        mention_patterns = bot_mention_patterns(
+            self._bot_username, self._bot_user_id, self._legacy_bot_usernames,
+        )
+        if any(pattern.lower() in root_message.lower() for pattern in mention_patterns):
+            return False
+        logger.info(
+            "Mattermost: mention-repair dispatching thread root %s from empty mention reply %s",
+            root_id, post.get("id"),
+        )
+        await self._dispatch_inbound_post(
+            root_post, data, root_message, thread_id_override=root_id,
+        )
+        return True
+
+    async def _dispatch_inbound_post(
+        self,
+        post: dict[str, Any],
+        data: dict[str, Any],
+        message_text: str,
+        *,
+        thread_id_override: Optional[str] = None,
+    ) -> None:
         sender_id, post_id = post.get("user_id", ""), post.get("id", "")
-        if self._dedup.is_duplicate(post_id):
-            return
-        channel_id, is_dm = post.get("channel_id", ""), data.get("channel_type", "O") == "D"
-        await self._maybe_auto_heading_thread_root(post, data.get("channel_type", "O"))
-        if sender_id == self._bot_user_id:
-            return
-        message_text = post.get("message", "")
-        if not is_dm:  # DMs need no gating; channels are mention-gated.
-            mention_patterns = bot_mention_patterns(self._bot_username, self._bot_user_id, self._legacy_bot_usernames)
-            has_mention = any(p.lower() in message_text.lower() for p in mention_patterns)
-            if has_mention:
-                await self._maybe_append_mention_translation(
-                    post, has_mention=has_mention, channel_type_raw=data.get("channel_type", "O"),
-                )
-            message_text = self._apply_channel_gating(channel_id, message_text)
-            if message_text is None:
-                return
-        # Thread support: replies use root_id; in thread mode a top-level channel post is itself a valid root.
-        thread_id = post.get("root_id") or None
+        channel_id = post.get("channel_id", "")
+        is_dm = data.get("channel_type", "O") == "D"
+        thread_id = thread_id_override or post.get("root_id") or None
         if not thread_id and self._reply_mode == "thread" and not is_dm and post_id:
             thread_id = post_id
         if message_text[:1].isspace() and message_text.lstrip().startswith("/"):
             message_text = message_text.lstrip()
         chat_type = _CHANNEL_TYPE_MAP.get(data.get("channel_type", "O"), "channel")
-        # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit
-        # True permits it. The post still dispatches so the runner applies denial/pairing.
-        # A bot account's post carries props.from_bot (a string "true" on the wire).
         is_bot = (str((post.get("props") or {}).get("from_bot", "")).lower() == "true"
                   or self._is_configured_bot_user(sender_id))
         file_ids = post.get("file_ids") or []
@@ -2054,7 +2099,6 @@ class MattermostAdapter(BasePlatformAdapter):
                             MessageType.DOCUMENT)
         else:
             msg_type = MessageType.TEXT
-        chat_type = _CHANNEL_TYPE_MAP.get(data.get("channel_type", "O"), "channel")
         source = self.build_source(
             chat_id=channel_id, chat_type=chat_type,
             user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
@@ -2078,14 +2122,47 @@ class MattermostAdapter(BasePlatformAdapter):
             sender_id, channel_id, chat_type, message_text, post,
         )
         channel_context = self._combine_channel_context(policy_context, workflow_context, thread_context)
-        # Recall sees thread posts only. The bridge and outbound-workflow blocks stay on
-        # channel_context for the model and are not a search query.
         recall_posts = list(thread_posts) if (policy_context or workflow_context or thread_posts) else None
         await self.handle_message(MessageEvent(
             text=message_text, message_type=msg_type, source=source, raw_message=post, message_id=post_id,
             media_urls=media_urls, media_types=media_types,
             channel_prompt=resolve_channel_prompt(self.config.extra, channel_id, None),
             channel_context=channel_context, recall_posts=recall_posts))
+
+    async def _handle_ws_event(self, event: dict[str, Any]) -> None:
+        if event.get("event") != "posted":
+            return
+        data = event.get("data", {})
+        try:
+            post = json.loads(data.get("post") or "")
+        except (json.JSONDecodeError, TypeError):
+            return
+        if post.get("type"):
+            return
+        sender_id, post_id = post.get("user_id", ""), post.get("id", "")
+        if self._dedup.is_duplicate(post_id):
+            return
+        channel_id, is_dm = post.get("channel_id", ""), data.get("channel_type", "O") == "D"
+        await self._maybe_auto_heading_thread_root(post, data.get("channel_type", "O"))
+        if sender_id == self._bot_user_id:
+            return
+        message_text = post.get("message", "")
+        if not is_dm:
+            if await self._try_mention_repair_from_empty_reply(post, data):
+                return
+        if not is_dm:  # DMs need no gating; channels are mention-gated.
+            mention_patterns = bot_mention_patterns(self._bot_username, self._bot_user_id, self._legacy_bot_usernames)
+            has_mention = any(p.lower() in message_text.lower() for p in mention_patterns)
+            if has_mention:
+                await self._maybe_append_mention_translation(
+                    post, has_mention=has_mention, channel_type_raw=data.get("channel_type", "O"),
+                )
+            message_text = self._apply_channel_gating(channel_id, message_text)
+            if message_text is None:
+                return
+        if not str(message_text).strip():
+            return
+        await self._dispatch_inbound_post(post, data, message_text)
 
 
 def _standalone_media_path(media: Any) -> str:

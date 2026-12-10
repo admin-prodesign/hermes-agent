@@ -1752,3 +1752,105 @@ class TestMattermostBackfillOnlineStatePersist:
         assert bogus.is_dir()
         assert (bogus / "stale.txt").read_text(encoding="utf-8") == "leave me"
         assert any("non-empty directory" in r.message for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# Mention repair (empty @mention thread reply replays same-author root)
+# ---------------------------------------------------------------------------
+
+class TestMattermostMentionRepairOnEmptyReply:
+    def setup_method(self):
+        self.adapter = _make_adapter()
+        self.adapter._bot_user_id = "bot_user_id"
+        self.adapter._bot_username = "hermes-bot"
+        self.adapter.config.extra["auto_thread_root_heading"] = False
+        self.adapter.handle_message = AsyncMock()
+        self.adapter._download_attachments = AsyncMock(return_value=([], []))
+        self.adapter._fetch_thread_context = AsyncMock(return_value=(None, [], []))
+
+    def _mention_only_reply_event(self, message="@hermes-bot"):
+        post_data = {
+            "id": "repair_reply",
+            "root_id": "root_post",
+            "user_id": "user_123",
+            "channel_id": "chan_456",
+            "message": message,
+        }
+        return {
+            "event": "posted",
+            "data": {
+                "post": json.dumps(post_data),
+                "channel_type": "O",
+                "sender_name": "@alice",
+            },
+        }
+
+    def _root_post(self, *, user_id="user_123", message="What is the schedule today?", **extra):
+        return {
+            "id": "root_post",
+            "user_id": user_id,
+            "channel_id": "chan_456",
+            "message": message,
+            "delete_at": 0,
+            "file_ids": [],
+            **extra,
+        }
+
+    @pytest.mark.asyncio
+    async def test_flag_off_ignores_empty_mention_reply(self, monkeypatch):
+        monkeypatch.delenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", raising=False)
+        monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
+        self.adapter._api_get = AsyncMock(return_value=self._root_post())
+
+        await self.adapter._handle_ws_event(self._mention_only_reply_event())
+
+        assert self.adapter.handle_message.call_count == 0
+
+    @pytest.mark.asyncio
+    async def test_flag_on_processes_same_author_root(self, monkeypatch):
+        monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
+        monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
+        root = self._root_post()
+        self.adapter._api_get = AsyncMock(return_value=root)
+
+        await self.adapter._handle_ws_event(self._mention_only_reply_event())
+
+        assert self.adapter.handle_message.await_count == 1
+        msg_event = self.adapter.handle_message.await_args.args[0]
+        assert msg_event.text == root["message"]
+        assert msg_event.source.thread_id == "root_post"
+        assert msg_event.message_id == "root_post"
+
+    @pytest.mark.asyncio
+    async def test_different_author_root_is_ignored(self, monkeypatch):
+        monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
+        monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
+        self.adapter._api_get = AsyncMock(return_value=self._root_post(user_id="other_user"))
+
+        await self.adapter._handle_ws_event(self._mention_only_reply_event())
+
+        assert self.adapter.handle_message.call_count == 0
+
+    @pytest.mark.asyncio
+    async def test_root_with_existing_mention_is_not_reprocessed(self, monkeypatch):
+        monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
+        monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
+        self.adapter._api_get = AsyncMock(return_value=self._root_post(message="@hermes-bot already asked"))
+
+        await self.adapter._handle_ws_event(self._mention_only_reply_event())
+
+        assert self.adapter.handle_message.call_count == 0
+
+    @pytest.mark.asyncio
+    async def test_bot_post_still_skipped_by_own_message_guard(self, monkeypatch):
+        monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
+        monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
+        event = self._mention_only_reply_event()
+        post = json.loads(event["data"]["post"])
+        post["user_id"] = "bot_user_id"
+        event["data"]["post"] = json.dumps(post)
+        self.adapter._api_get = AsyncMock(return_value=self._root_post())
+
+        await self.adapter._handle_ws_event(event)
+
+        assert self.adapter.handle_message.call_count == 0
