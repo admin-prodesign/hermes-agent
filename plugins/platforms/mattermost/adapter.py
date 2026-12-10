@@ -2021,8 +2021,47 @@ class MattermostAdapter(BasePlatformAdapter):
         )
         return not allowed_channels or channel_id in allowed_channels
 
+    def _post_contains_bot_mention(self, message_text: str) -> bool:
+        mention_patterns = bot_mention_patterns(
+            self._bot_username, self._bot_user_id, self._legacy_bot_usernames,
+        )
+        lowered = message_text.lower()
+        return any(pattern.lower() in lowered for pattern in mention_patterns)
+
+    def _select_mention_repair_source_post(
+        self,
+        thread: dict[str, Any],
+        *,
+        sender_id: str,
+        mention_reply_post_id: str,
+    ) -> Optional[dict[str, Any]]:
+        """Pick the sender's latest non-deleted thread post that does not already @mention the bot."""
+        posts_by_id = thread.get("posts")
+        if not isinstance(posts_by_id, dict):
+            return None
+        selected: Optional[dict[str, Any]] = None
+        selected_at = -1
+        for thread_post in posts_by_id.values():
+            if not isinstance(thread_post, dict):
+                continue
+            post_id = str(thread_post.get("id") or "")
+            if post_id == mention_reply_post_id:
+                continue
+            if str(thread_post.get("user_id") or "") != sender_id:
+                continue
+            if thread_post.get("delete_at"):
+                continue
+            message = str(thread_post.get("message") or "")
+            if self._post_contains_bot_mention(message):
+                continue
+            created_at = int(thread_post.get("create_at") or 0)
+            if created_at >= selected_at:
+                selected_at = created_at
+                selected = thread_post
+        return selected
+
     async def _try_mention_repair_from_empty_reply(self, post: dict[str, Any], data: dict[str, Any]) -> bool:
-        """When a user adds an @mention-only thread reply, process the same-author root instead."""
+        """When a user adds an @mention-only thread reply, replay their latest prior unmentioned post."""
         if not self._config_bool(
             "mention_repair_on_empty_reply", "MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", False,
         ):
@@ -2040,30 +2079,26 @@ class MattermostAdapter(BasePlatformAdapter):
         channel_id = str(post.get("channel_id") or "")
         if not self._channel_allowed_for_inbound(channel_id):
             return False
+        mention_reply_post_id = str(post.get("id") or "")
         try:
-            root_post = await self._api_get(f"posts/{root_id}")
+            thread = await self._api_get(f"posts/{root_id}/thread")
         except Exception as exc:
-            logger.debug("Mattermost: mention repair could not fetch root %s: %s", root_id, exc)
+            logger.debug("Mattermost: mention repair could not fetch thread %s: %s", root_id, exc)
             return False
-        if not isinstance(root_post, dict) or not root_post.get("id"):
+        if not isinstance(thread, dict):
             return False
-        if root_post.get("delete_at"):
-            return False
-        root_author = str(root_post.get("user_id") or "")
-        if root_author == self._bot_user_id or root_author != sender_id:
-            return False
-        root_message = str(root_post.get("message") or "")
-        mention_patterns = bot_mention_patterns(
-            self._bot_username, self._bot_user_id, self._legacy_bot_usernames,
+        source_post = self._select_mention_repair_source_post(
+            thread, sender_id=sender_id, mention_reply_post_id=mention_reply_post_id,
         )
-        if any(pattern.lower() in root_message.lower() for pattern in mention_patterns):
+        if not source_post:
             return False
+        message_text = str(source_post.get("message") or "")
         logger.info(
-            "Mattermost: mention-repair dispatching thread root %s from empty mention reply %s",
-            root_id, post.get("id"),
+            "Mattermost: mention-repair dispatching thread post %s from empty mention reply %s",
+            source_post.get("id"), mention_reply_post_id,
         )
         await self._dispatch_inbound_post(
-            root_post, data, root_message, thread_id_override=root_id,
+            source_post, data, message_text, thread_id_override=root_id,
         )
         return True
 

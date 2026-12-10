@@ -1755,7 +1755,7 @@ class TestMattermostBackfillOnlineStatePersist:
 
 
 # ---------------------------------------------------------------------------
-# Mention repair (empty @mention thread reply replays same-author root)
+# Mention repair (empty @mention thread reply replays same-author prior post)
 # ---------------------------------------------------------------------------
 
 class TestMattermostMentionRepairOnEmptyReply:
@@ -1768,14 +1768,40 @@ class TestMattermostMentionRepairOnEmptyReply:
         self.adapter._download_attachments = AsyncMock(return_value=([], []))
         self.adapter._fetch_thread_context = AsyncMock(return_value=(None, [], []))
 
-    def _mention_only_reply_event(self, message="@hermes-bot"):
-        post_data = {
-            "id": "repair_reply",
-            "root_id": "root_post",
-            "user_id": "user_123",
+    def _thread_post(
+        self,
+        post_id: str,
+        *,
+        user_id="user_123",
+        message="What is the schedule today?",
+        create_at: int = 0,
+        root_id: str = "",
+        **extra,
+    ):
+        return {
+            "id": post_id,
+            "root_id": root_id,
+            "user_id": user_id,
             "channel_id": "chan_456",
             "message": message,
+            "delete_at": 0,
+            "file_ids": [],
+            "create_at": create_at,
+            **extra,
         }
+
+    def _thread_payload(self, *posts):
+        posts_by_id = {p["id"]: p for p in posts}
+        order = sorted(posts_by_id, key=lambda pid: int(posts_by_id[pid].get("create_at") or 0))
+        return {"order": order, "posts": posts_by_id}
+
+    def _mention_only_reply_event(self, message="@hermes-bot", *, post_id="repair_reply", create_at=400):
+        post_data = self._thread_post(
+            post_id,
+            message=message,
+            create_at=create_at,
+            root_id="root_post",
+        )
         return {
             "event": "posted",
             "data": {
@@ -1785,22 +1811,27 @@ class TestMattermostMentionRepairOnEmptyReply:
             },
         }
 
-    def _root_post(self, *, user_id="user_123", message="What is the schedule today?", **extra):
-        return {
-            "id": "root_post",
-            "user_id": user_id,
-            "channel_id": "chan_456",
-            "message": message,
-            "delete_at": 0,
-            "file_ids": [],
+    def _root_post(self, *, user_id="user_123", message="What is the schedule today?", create_at=100, **extra):
+        return self._thread_post(
+            "root_post",
+            user_id=user_id,
+            message=message,
+            create_at=create_at,
             **extra,
-        }
+        )
+
+    def _mock_thread_api(self, thread_payload):
+        self.adapter._api_get = AsyncMock(return_value=thread_payload)
 
     @pytest.mark.asyncio
     async def test_flag_off_ignores_empty_mention_reply(self, monkeypatch):
         monkeypatch.delenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", raising=False)
         monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
-        self.adapter._api_get = AsyncMock(return_value=self._root_post())
+        root = self._root_post()
+        self._mock_thread_api(self._thread_payload(
+            root,
+            self._thread_post("repair_reply", message="@hermes-bot", create_at=200, root_id="root_post"),
+        ))
 
         await self.adapter._handle_ws_event(self._mention_only_reply_event())
 
@@ -1811,7 +1842,10 @@ class TestMattermostMentionRepairOnEmptyReply:
         monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
         monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
         root = self._root_post()
-        self.adapter._api_get = AsyncMock(return_value=root)
+        self._mock_thread_api(self._thread_payload(
+            root,
+            self._thread_post("repair_reply", message="@hermes-bot", create_at=200, root_id="root_post"),
+        ))
 
         await self.adapter._handle_ws_event(self._mention_only_reply_event())
 
@@ -1822,20 +1856,158 @@ class TestMattermostMentionRepairOnEmptyReply:
         assert msg_event.message_id == "root_post"
 
     @pytest.mark.asyncio
-    async def test_different_author_root_is_ignored(self, monkeypatch):
+    async def test_selects_latest_prior_same_author_reply_when_not_root(self, monkeypatch):
         monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
         monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
-        self.adapter._api_get = AsyncMock(return_value=self._root_post(user_id="other_user"))
+        root = self._root_post(user_id="other_user", message="thread starter", create_at=100)
+        earlier = self._thread_post(
+            "user_reply_early",
+            message="first forgotten question",
+            create_at=200,
+            root_id="root_post",
+        )
+        selected = self._thread_post(
+            "user_reply_late",
+            message="latest forgotten question",
+            create_at=300,
+            root_id="root_post",
+            file_ids=["file_abc"],
+        )
+        mention = self._thread_post(
+            "repair_reply",
+            message="@hermes-bot",
+            create_at=400,
+            root_id="root_post",
+        )
+        self._mock_thread_api(self._thread_payload(root, earlier, selected, mention))
+
+        await self.adapter._handle_ws_event(self._mention_only_reply_event())
+
+        assert self.adapter.handle_message.await_count == 1
+        msg_event = self.adapter.handle_message.await_args.args[0]
+        assert msg_event.text == "latest forgotten question"
+        assert msg_event.message_id == "user_reply_late"
+        assert msg_event.source.thread_id == "root_post"
+
+    @pytest.mark.asyncio
+    async def test_intervening_other_author_posts_are_not_selected(self, monkeypatch):
+        monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
+        monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
+        root = self._root_post(user_id="other_user", create_at=100)
+        user_reply = self._thread_post(
+            "user_reply",
+            message="forgotten without mention",
+            create_at=200,
+            root_id="root_post",
+        )
+        other_reply = self._thread_post(
+            "other_reply",
+            user_id="other_user",
+            message="someone else chimed in",
+            create_at=250,
+            root_id="root_post",
+        )
+        mention = self._thread_post(
+            "repair_reply",
+            message="@hermes-bot",
+            create_at=400,
+            root_id="root_post",
+        )
+        self._mock_thread_api(self._thread_payload(root, user_reply, other_reply, mention))
+
+        await self.adapter._handle_ws_event(self._mention_only_reply_event())
+
+        assert self.adapter.handle_message.await_count == 1
+        msg_event = self.adapter.handle_message.await_args.args[0]
+        assert msg_event.message_id == "user_reply"
+
+    @pytest.mark.asyncio
+    async def test_mentioned_prior_same_author_skipped_earlier_unmentioned_still_selected(
+        self, monkeypatch,
+    ):
+        monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
+        monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
+        root = self._root_post(create_at=100)
+        earlier = self._thread_post(
+            "user_reply_early",
+            message="still valid forgotten text",
+            create_at=200,
+            root_id="root_post",
+        )
+        mentioned = self._thread_post(
+            "user_reply_mentioned",
+            message="@hermes-bot follow up",
+            create_at=300,
+            root_id="root_post",
+        )
+        mention = self._thread_post(
+            "repair_reply",
+            message="@hermes-bot",
+            create_at=400,
+            root_id="root_post",
+        )
+        self._mock_thread_api(self._thread_payload(root, earlier, mentioned, mention))
+
+        await self.adapter._handle_ws_event(self._mention_only_reply_event())
+
+        assert self.adapter.handle_message.await_count == 1
+        msg_event = self.adapter.handle_message.await_args.args[0]
+        assert msg_event.message_id == "user_reply_early"
+
+    @pytest.mark.asyncio
+    async def test_only_prior_same_author_with_mention_does_not_dispatch(self, monkeypatch):
+        monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
+        monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
+        root = self._root_post(user_id="other_user", create_at=100)
+        mentioned = self._thread_post(
+            "user_reply_mentioned",
+            message="@hermes-bot only prior from me",
+            create_at=200,
+            root_id="root_post",
+        )
+        mention = self._thread_post(
+            "repair_reply",
+            message="@hermes-bot",
+            create_at=400,
+            root_id="root_post",
+        )
+        self._mock_thread_api(self._thread_payload(root, mentioned, mention))
 
         await self.adapter._handle_ws_event(self._mention_only_reply_event())
 
         assert self.adapter.handle_message.call_count == 0
 
     @pytest.mark.asyncio
-    async def test_root_with_existing_mention_is_not_reprocessed(self, monkeypatch):
+    async def test_different_author_root_is_ignored(self, monkeypatch):
         monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
         monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
-        self.adapter._api_get = AsyncMock(return_value=self._root_post(message="@hermes-bot already asked"))
+        root = self._root_post(user_id="other_user")
+        mention = self._thread_post(
+            "repair_reply",
+            message="@hermes-bot",
+            create_at=200,
+            root_id="root_post",
+        )
+        self._mock_thread_api(self._thread_payload(root, mention))
+
+        await self.adapter._handle_ws_event(self._mention_only_reply_event())
+
+        assert self.adapter.handle_message.call_count == 0
+
+    @pytest.mark.asyncio
+    async def test_root_with_existing_mention_is_not_reprocessed_when_no_earlier_unmentioned(
+        self, monkeypatch,
+    ):
+        monkeypatch.setenv("MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", "true")
+        monkeypatch.setenv("PD_ONE_POLICY_BRIDGE", "false")
+        root = self._root_post(message="@hermes-bot already asked", create_at=100)
+        mention = self._thread_post(
+            "repair_reply",
+            message="@hermes-bot",
+            create_at=200,
+            root_id="root_post",
+        )
+        self._mock_thread_api(self._thread_payload(root, mention))
 
         await self.adapter._handle_ws_event(self._mention_only_reply_event())
 
@@ -1849,7 +2021,15 @@ class TestMattermostMentionRepairOnEmptyReply:
         post = json.loads(event["data"]["post"])
         post["user_id"] = "bot_user_id"
         event["data"]["post"] = json.dumps(post)
-        self.adapter._api_get = AsyncMock(return_value=self._root_post())
+        root = self._root_post()
+        mention = self._thread_post(
+            "repair_reply",
+            message="@hermes-bot",
+            create_at=200,
+            root_id="root_post",
+            user_id="bot_user_id",
+        )
+        self._mock_thread_api(self._thread_payload(root, mention))
 
         await self.adapter._handle_ws_event(event)
 
