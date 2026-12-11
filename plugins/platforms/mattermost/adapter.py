@@ -2090,7 +2090,10 @@ class MattermostAdapter(BasePlatformAdapter):
         return selected
 
     async def _try_mention_repair_from_empty_reply(self, post: dict[str, Any], data: dict[str, Any]) -> bool:
-        """When a user adds an @mention-only thread reply, replay their latest prior unmentioned post."""
+        """When a user adds an @mention-only thread reply, replay their latest prior unmentioned post.
+
+        Empty message text is not a bot mention; image-only thread replies must not enter this path.
+        """
         if not self._config_bool(
             "mention_repair_on_empty_reply", "MATTERMOST_MENTION_REPAIR_ON_EMPTY_REPLY", False,
         ):
@@ -2103,7 +2106,10 @@ class MattermostAdapter(BasePlatformAdapter):
         sender_id = str(post.get("user_id") or "")
         if not sender_id or sender_id == self._bot_user_id:
             return False
-        if self._message_without_bot_mentions(str(post.get("message") or "")):
+        message = str(post.get("message") or "")
+        if not self._post_contains_bot_mention(message):
+            return False
+        if self._message_without_bot_mentions(message):
             return False
         channel_id = str(post.get("channel_id") or "")
         if not self._channel_allowed_for_inbound(channel_id):
