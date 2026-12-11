@@ -413,6 +413,8 @@ def _primary_body_shape(slide: Any) -> Any | None:
             continue
         ph = shape.placeholder_format.type
         if ph in {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT}:
+            if not getattr(shape, 'has_text_frame', False):
+                continue
             return shape
     for shape in slide.shapes:
         if getattr(shape, 'has_text_frame', False) and not _shape_is_title(shape):
@@ -476,7 +478,7 @@ def _append_body_lines(slide: Any, lines: list[str]) -> None:
     if not lines:
         return
     body = _primary_body_shape(slide)
-    if body is None:
+    if body is None or not getattr(body, 'has_text_frame', False):
         return
     tf = body.text_frame
     tf.word_wrap = True
@@ -537,7 +539,9 @@ def _split_overflow_slide(prs: Any, slide_index: int, *, source_index: int) -> b
     slide = prs.slides[slide_index]
     max_bottom = int(prs.slide_height) - int(Pt(42))
     body = _primary_body_shape(slide)
-    if body is None or _body_bottom(slide) <= max_bottom:
+    if body is None or not getattr(body, 'has_text_frame', False):
+        return False
+    if _body_bottom(slide) <= max_bottom:
         return False
     tf = body.text_frame
     paragraphs = list(tf.paragraphs)

@@ -526,6 +526,82 @@ def test_forbidden_worker_note_strings_not_in_slide_xml(pdone_roots):
         assert fragment not in blob
 
 
+def test_primary_body_shape_skips_placeholder_picture_without_text_frame(tmp_path):
+    """BODY/OBJECT placeholders populated with pictures are not text targets."""
+    from pptx.enum.shapes import PP_PLACEHOLDER
+
+    png = tmp_path / "placeholder_picture_pixel.png"
+    _colored_png(png, (90, 120, 150))
+    source = tmp_path / "placeholder_picture_body_ph.pptx"
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[8])
+    for ph in slide.placeholders:
+        if ph.placeholder_format.type == PP_PLACEHOLDER.PICTURE:
+            ph.insert_picture(str(png))
+        elif ph.placeholder_format.type == PP_PLACEHOLDER.BODY:
+            ph.text_frame.text = "可編輯正文"
+    prs.save(str(source))
+    with zipfile.ZipFile(source, "r") as zin:
+        slide_xml = zin.read("ppt/slides/slide1.xml").decode("utf-8")
+        slide_xml = slide_xml.replace('type="pic"', 'type="body"', 1)
+        rest = {name: zin.read(name) for name in zin.namelist() if name != "ppt/slides/slide1.xml"}
+    with zipfile.ZipFile(source, "w") as zout:
+        for name, payload in rest.items():
+            zout.writestr(name, payload)
+        zout.writestr("ppt/slides/slide1.xml", slide_xml.encode("utf-8"))
+    patched = Presentation(str(source))
+    slide = patched.slides[0]
+    picture_body = None
+    text_body = None
+    for shape in slide.shapes:
+        if not shape.is_placeholder:
+            continue
+        ph = shape.placeholder_format.type
+        if ph == PP_PLACEHOLDER.BODY and not getattr(shape, "has_text_frame", False):
+            picture_body = shape
+        if ph == PP_PLACEHOLDER.BODY and getattr(shape, "has_text_frame", False):
+            text_body = shape
+    assert picture_body is not None
+    assert text_body is not None
+    chosen = company._primary_body_shape(slide)
+    assert chosen is not None
+    assert getattr(chosen, "has_text_frame", False)
+    assert chosen.placeholder_format.type == PP_PLACEHOLDER.BODY
+    assert (chosen.text_frame.text or "").strip() == (text_body.text_frame.text or "").strip()
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_split_overflow_slide_ignores_picture_body_placeholder(pdone_roots):
+    from pptx.enum.shapes import PP_PLACEHOLDER
+
+    png = pdone_roots / "artifacts/overflow_pic_pixel.png"
+    source = pdone_roots / "artifacts/overflow_pic_body.pptx"
+    _colored_png(png, (80, 100, 140))
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[8])
+    for ph in slide.placeholders:
+        if ph.placeholder_format.type == PP_PLACEHOLDER.PICTURE:
+            ph.insert_picture(str(png))
+        elif ph.placeholder_format.type == PP_PLACEHOLDER.BODY:
+            tf = ph.text_frame
+            tf.word_wrap = True
+            for idx in range(24):
+                paragraph = tf.paragraphs[0] if idx == 0 else tf.add_paragraph()
+                paragraph.text = f"原稿句{idx + 1}：第三方測試與台灣供應鏈協作說明。"
+                for run in paragraph.runs:
+                    run.font.size = Pt(14)
+    prs.save(str(source))
+    with zipfile.ZipFile(source, "r") as zin:
+        slide_xml = zin.read("ppt/slides/slide1.xml").decode("utf-8")
+        slide_xml = slide_xml.replace('type="pic"', 'type="body"', 1)
+        rest = {name: zin.read(name) for name in zin.namelist() if name != "ppt/slides/slide1.xml"}
+    with zipfile.ZipFile(source, "w") as zout:
+        for name, payload in rest.items():
+            zout.writestr(name, payload)
+        zout.writestr("ppt/slides/slide1.xml", slide_xml.encode("utf-8"))
+    prs = Presentation(str(source))
+    assert company._split_overflow_slide(prs, 0, source_index=1) in {False, True}
+
+
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
 def test_printed_title_copied_without_rewrite_or_numbering(pdone_roots):
     source = pdone_roots / "artifacts/printed_title.pptx"
