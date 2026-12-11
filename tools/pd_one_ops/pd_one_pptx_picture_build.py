@@ -125,14 +125,15 @@ def _fill_body(slide: Any, lines: list[str]) -> None:
             continue
         ph = shape.placeholder_format.type
         if ph in {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT}:
-            body_shape = shape
-            break
+            if getattr(shape, 'has_text_frame', False):
+                body_shape = shape
+                break
     if body_shape is None:
         for shape in slide.shapes:
             if getattr(shape, 'has_text_frame', False) and not _shape_is_title(shape):
                 body_shape = shape
                 break
-    if body_shape is None or not lines:
+    if body_shape is None or not lines or not getattr(body_shape, 'has_text_frame', False):
         return
     tf = body_shape.text_frame
     tf.clear()
@@ -153,14 +154,15 @@ def _append_body_lines(slide: Any, lines: list[str]) -> None:
             continue
         ph = shape.placeholder_format.type
         if ph in {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT}:
-            body_shape = shape
-            break
+            if getattr(shape, 'has_text_frame', False):
+                body_shape = shape
+                break
     if body_shape is None:
         for shape in slide.shapes:
             if getattr(shape, 'has_text_frame', False) and not _shape_is_title(shape):
                 body_shape = shape
                 break
-    if body_shape is None:
+    if body_shape is None or not getattr(body_shape, 'has_text_frame', False):
         return
     existing = (body_shape.text_frame.text or '').splitlines()
     existing_set = {line.strip() for line in existing if line.strip()}
