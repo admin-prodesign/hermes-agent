@@ -94,7 +94,7 @@ jobs:
         || (inputs.install-method == 'installer-script+desktop' && inputs.tag-has-desktop))
       && (contains(fromJSON('["hermes-update", "installer-script"]'), inputs.update-method)
         || (contains(fromJSON('["installer-script+desktop", "hermes-desktop-app-update"]'), inputs.update-method) && inputs.tag-has-desktop))
-    runs-on: ${{ inputs.runner }}
+    runs-on: "${{ github.repository_owner == 'NousResearch' && inputs.runner || (contains(inputs.runner, 'windows') && 'windows-latest' || (contains(inputs.runner, 'macos') && 'ubuntu-24.04' || (contains(inputs.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04'))) }}"
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
     steps:
