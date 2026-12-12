@@ -28,7 +28,7 @@ permissions: {}
 
 concurrency:
   group: codeql-canaries-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   canaries:
@@ -38,6 +38,7 @@ jobs:
       contents: read
       issues: write
       security-events: write
+    if: github.repository_owner == 'NousResearch'
     uses: ./.github/workflows/codeql.yml
     with:
       canaries: true
