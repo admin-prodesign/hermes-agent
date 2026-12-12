@@ -112,7 +112,8 @@ def _detect_outputs(lanes: dict[str, bool], event_name: str = "workflow_dispatch
     classify = next(s for s in detect["steps"] if s.get("id") == "classify")
     assert classify["uses"] == "./.github/actions/detect-changes"
     steps = {"classify": {"outputs": action_out}}
-    ctx = {"steps": steps, "github": {"event_name": event_name}, "inputs": inputs or {}}
+    ctx = {"steps": steps, "github": {"event_name": event_name, "repository_owner": "NousResearch"},
+           "inputs": inputs or {}}
     steps["gate-lanes"] = {"outputs": workflow_steps.outputs(gate, ctx)}
     return {k: gha.render(v, ctx) for k, v in detect["outputs"].items()}
 
@@ -153,7 +154,10 @@ def _run_workflow(rel: str, *, inputs: dict[str, Any], detect: dict[str, Any] | 
             all_ran = all(n in ran for n in needs)
             ctx = {
                 "inputs": inputs,
-                "github": {"event_name": event_name, "ref_type": "branch"},
+                # Replay the NousResearch path. Fork workflows prefix job ifs and
+                # matrix includes with github.repository_owner == 'NousResearch'.
+                "github": {"event_name": event_name, "ref_type": "branch",
+                           "repository_owner": "NousResearch"},
                 "needs": {n: {"outputs": (ran.get(n) or {}).get("outputs", {}),
                               "result": "success" if n in ran else "skipped"} for n in needs},
                 "__status__": {"always": True, "success": all_ran, "failure": False, "cancelled": False},
@@ -203,7 +207,8 @@ def _selected_test_files(node: dict, name: str, *, windows_only: bool = False) -
     if "shard" in matrix:
         cells = [{"shard": s} for s in gha.render(matrix["shard"], ctx)]
     else:
-        cells = matrix.get("include", [{}])
+        include = matrix.get("include", [{}])
+        cells = gha.render(include, ctx) if isinstance(include, str) else include
     if windows_only:
         cells = [cell for cell in cells if cell.get("marker") == "windows"]
     assert cells, f"{name}: empty matrix"

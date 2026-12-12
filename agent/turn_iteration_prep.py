@@ -404,7 +404,7 @@ class IterationStart:
 
 def begin_iteration(
     agent: Any, *, messages: Any, conversation_history: Any, original_user_message: Any,
-    api_call_count: Any, interrupted: Any, _turn_exit_reason: Any, final_response: Any,
+    api_call_count: Any, interrupted: Any, _turn_exit_reason: Any, final_response: Any = None,
 ) -> IterationStart:
     """Iteration entry in the original order: apply a pending redirect, reset the checkpoint
     dedup, then the interrupt / review-budget / cron token-budget / iteration-budget exits.

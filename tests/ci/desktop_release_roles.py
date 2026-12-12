@@ -243,7 +243,11 @@ def evaluate(expression, inputs, needs, *, cancelled=False, failed=False, job_if
 
     def value(match):
         bits = match[0].split('.')
-        result = {'inputs': inputs, 'needs': needs, 'github': github or {}, 'env': env or {}, 'steps': steps or {}}
+        # Fork workflows skip release jobs unless the owner is NousResearch.
+        # Tests describe that upstream path unless they pass another owner.
+        github_ctx = {'repository_owner': 'NousResearch'}
+        github_ctx.update(github or {})
+        result = {'inputs': inputs, 'needs': needs, 'github': github_ctx, 'env': env or {}, 'steps': steps or {}}
         for bit in bits:
             result = result.get(bit, '') if isinstance(result, dict) else ''
         return repr(result)

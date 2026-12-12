@@ -57,6 +57,12 @@ If a skill is missing from this list but present in the repo, the catalog is reg
 | [`email-inbox-triage`](../user-guide/skills/bundled/email/email-email-inbox-triage.md) | Triage an inbox: prioritize threads, draft replies safely. | `email/email-inbox-triage` |
 | [`himalaya`](../user-guide/skills/bundled/email/email-himalaya.md) | Himalaya CLI: IMAP/SMTP email from terminal. | `email/himalaya` |
 
+## mattermost-playbooks
+
+| Skill | Description | Path |
+|-------|-------------|------|
+| [`mattermost-playbooks`](../user-guide/skills/bundled/mattermost-playbooks/mattermost-playbooks-mattermost-playbooks.md) | Post bilingual onboarding notes from safe HR fields only. | `mattermost-playbooks` |
+
 ## media
 
 | Skill | Description | Path |

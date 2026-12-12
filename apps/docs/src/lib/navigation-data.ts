@@ -230,6 +230,15 @@ const navigation: NavigationConfig = {
                 },
                 {
                   type: 'category',
+                  label: 'mattermost-playbooks',
+                  key: 'skills-bundled-mattermost-playbooks',
+                  collapsed: true,
+                  items: [
+                    'user-guide/skills/bundled/mattermost-playbooks/mattermost-playbooks-mattermost-playbooks',
+                  ],
+                },
+                {
+                  type: 'category',
                   label: 'media',
                   key: 'skills-bundled-media',
                   collapsed: true,
