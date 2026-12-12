@@ -8,7 +8,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
-from gateway.platforms.webhook import WebhookAdapter, _WebhookDeliveryIdentity
+from gateway.platforms.webhook import WebhookAdapter, _WebhookDeliveryIdentity, _signed_content_id
 from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.fixtures.webhook_route_authority import mount_authority
 
@@ -28,7 +28,8 @@ async def _admit(route: dict, delivery_id: str, payload: dict):
     assert response.status == 202, await response.text()
     calls = []
     adapter._route_processor.run_post_script = lambda script, envelope: calls.append((script, envelope))
-    chat_id = _WebhookDeliveryIdentity.from_parts(None, 'fixture', delivery_id).session_chat_id
+    # GitHub-family signatures key the session by the signed body, not the unsigned delivery header.
+    chat_id = _WebhookDeliveryIdentity.from_parts(None, 'fixture', _signed_content_id(body)).session_chat_id
     return client, adapter, chat_id, calls
 
 

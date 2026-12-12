@@ -18,11 +18,14 @@ import mimetypes
 import os
 import re
 from pathlib import Path
+from time import monotonic
+from urllib.parse import quote as _quote
 from urllib.parse import unquote as _unquote
 from typing import Any, Dict, List, Optional, Tuple
 
 from gateway.config import Platform, PlatformConfig
 from gateway.pd_one_channel_scopes import pdone_profile_home
+from gateway.session import build_session_key
 from gateway.platforms.helpers import MessageDeduplicator, cancel_task
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
@@ -32,6 +35,7 @@ from gateway.platforms._shared import (
     send_error
 )
 from plugins.platforms.mattermost import backfill_cursor
+from plugins.platforms.mattermost.standalone_send import _standalone_send
 from plugins.platforms.mattermost.pd_one_data_access import (
     _pd_one_drive_writer_in_place_edits,
     _pd_one_summarize_data_access,
@@ -62,6 +66,10 @@ _BACKFILL_MAX_CHANNEL_PAGES = 5
 _BACKFILL_GAP_OVERLAP_SECONDS = 60.0
 _BACKFILL_ONLINE_STATE_FILE = "state/mattermost-backfill-online.json"
 
+_USER_BOT_CACHE_TTL = 60.0  # Mattermost admins can convert accounts in place.
+_USER_BOT_LOOKUP_TIMEOUT = 1.0  # The WebSocket processes inbound events serially.
+_USER_BOT_FAILURE_TTL = 10.0
+_USER_BOT_CACHE_SIZE = 4096
 _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
@@ -176,6 +184,7 @@ class MattermostAdapter(BasePlatformAdapter):
             config.extra.get("reply_mode", "") or _get_scoped_secret("MATTERMOST_REPLY_MODE", "off")).lower()
         self._last_post_status: Optional[int] = None  # POST-only, read by the broken-thread-root fallback
         self._last_post_error: str = ""
+        self._user_is_bot_cache: dict[str, tuple[float, bool]] = {}
         self._dedup = MessageDeduplicator()
         self._pd_one_quality_queue_path: str = str(
             config.extra.get("pd_one_quality_queue_path", "")
@@ -201,14 +210,29 @@ class MattermostAdapter(BasePlatformAdapter):
         self._disconnect_started_ms: Optional[int] = None
 
     def _is_configured_bot_user(self, user_id: str) -> bool:
-        """Whether an inbound Mattermost sender is an explicitly configured peer bot.
-
-        Mattermost's posted WebSocket event contains only a sender ID, not a bot flag.  Keep the
-        classification opt-in: an unknown account stays a human rather than silently changing its
-        authorization or delivery behavior. ``bot_users`` in config.yaml is read by the base
-        ``build_source``; ``MATTERMOST_BOT_USERS`` is its env spelling.
-        """
+        """Whether the operator marked this sender as a bot via MATTERMOST_BOT_USERS."""
         return str(user_id) in _channel_id_set(_get_scoped_secret("MATTERMOST_BOT_USERS", ""))
+
+    async def _sender_is_bot(self, user_id: str) -> bool:
+        """Use Mattermost account identity, not properties of individual posts."""
+        if not isinstance(user_id, str) or not user_id or self._session is None:
+            return False
+        cached = self._user_is_bot_cache.get(user_id)
+        if cached is not None and monotonic() < cached[0]:
+            return cached[1]
+        try:
+            async with asyncio.timeout(_USER_BOT_LOOKUP_TIMEOUT):
+                user = await self._api_get(f"users/{_quote(user_id, safe='')}")
+        except (TimeoutError, ValueError):
+            # The REST helper already handles HTTP and aiohttp client errors.
+            user = None
+        is_bot = user.get("is_bot", False) if isinstance(user, dict) and user.get("id") == user_id else None
+        # Remember failures briefly so a bad account response does not delay every subsequent post.
+        ttl = _USER_BOT_CACHE_TTL if isinstance(is_bot, bool) else _USER_BOT_FAILURE_TTL
+        if user_id not in self._user_is_bot_cache and len(self._user_is_bot_cache) >= _USER_BOT_CACHE_SIZE:
+            self._user_is_bot_cache.pop(next(iter(self._user_is_bot_cache)))
+        self._user_is_bot_cache[user_id] = (monotonic() + ttl, is_bot is True)
+        return is_bot is True
 
     # --- HTTP helpers ---
 
@@ -2154,10 +2178,24 @@ class MattermostAdapter(BasePlatformAdapter):
         if message_text[:1].isspace() and message_text.lstrip().startswith("/"):
             message_text = message_text.lstrip()
         chat_type = _CHANNEL_TYPE_MAP.get(data.get("channel_type", "O"), "channel")
-        is_bot = (str((post.get("props") or {}).get("from_bot", "")).lower() == "true"
-                  or self._is_configured_bot_user(sender_id))
+        source = self.build_source(
+            chat_id=channel_id, chat_type=chat_type,
+            user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
+            thread_id=thread_id, message_id=post_id,
+            is_bot=self._is_configured_bot_user(sender_id))
+        mode = _extra_or_secret(self.config.extra, "allow_bots", "MATTERMOST_ALLOW_BOTS", "none")
+        # A post hint may request verification; it never establishes account identity.
+        props = post.get("props")
+        bot_hint = isinstance(props, dict) and str(props.get("from_bot", "")).lower() == "true"
+        bot_admission = str(mode).strip().lower() in {"all", "mentions"}
+        if not source.is_bot and not source.profile_route_rejected and (bot_hint or bot_admission):
+            admitted = self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True
+            if (admitted and bot_hint) or (not admitted and bot_admission):
+                source.is_bot = await self._sender_is_bot(sender_id)
+        # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit
+        # True permits it. The post still dispatches so the runner applies denial/pairing.
         file_ids = post.get("file_ids") or []
-        if file_ids and self._is_sender_authorized(sender_id, chat_type, channel_id, is_bot=is_bot,
+        if file_ids and self._is_sender_authorized(sender_id, chat_type, channel_id, is_bot=source.is_bot,
                                                    thread_id=thread_id) is True:
             media_urls, media_types = await self._download_attachments(file_ids)
         else:
@@ -2169,11 +2207,6 @@ class MattermostAdapter(BasePlatformAdapter):
                             MessageType.DOCUMENT)
         else:
             msg_type = MessageType.TEXT
-        source = self.build_source(
-            chat_id=channel_id, chat_type=chat_type,
-            user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
-            thread_id=thread_id, message_id=post_id, is_bot=is_bot)
-        from gateway.session import build_session_key
         from gateway.platforms.base import resolve_channel_prompt
         session_key = build_session_key(source)
         thread_context = None
@@ -2233,66 +2266,6 @@ class MattermostAdapter(BasePlatformAdapter):
         if not str(message_text).strip():
             return
         await self._dispatch_inbound_post(post, data, message_text)
-
-
-def _standalone_media_path(media: Any) -> str:
-    """str, {"path": ...}, or (path, is_voice) tuple/list. send_voice uploads it."""
-    if isinstance(media, dict):
-        media = media.get("path")
-    elif isinstance(media, (tuple, list)):
-        media = media[0] if media else ""
-    return os.fspath(media) if isinstance(media, (str, os.PathLike)) else ""
-
-
-async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Optional[str] = None,
-                           media_files: Optional[list] = None, force_document: bool = False) -> dict[str, Any]:
-    """REST send without a live adapter. ``thread_id`` is ``root_id``; ``force_document`` is unused."""
-    try:
-        import aiohttp
-    except ImportError:
-        return send_error("aiohttp not installed. Run: pip install aiohttp")
-    base_url, token = _url_and_token(pconfig)
-    base_url, token = base_url.rstrip("/"), token.strip()
-    if not base_url or not token:
-        return send_error("Mattermost standalone send: MATTERMOST_URL and MATTERMOST_TOKEN must both be set")
-    upload_headers = {"Authorization": f"Bearer {token}"}
-    headers = {**upload_headers, "Content-Type": "application/json"}
-    from gateway.platforms.base import describe_proxy_error, resolve_proxy_url, proxy_kwargs_for_aiohttp
-    proxy = resolve_proxy_url(platform_env_var="MATTERMOST_PROXY")
-    try:  # one ClientSession (with proxy) covers the optional uploads + final post
-        _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(proxy)
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60), **_sess_kw) as session:
-            file_ids: list[str] = []
-            for media in media_files or []:
-                file_path = _standalone_media_path(media)
-                if not file_path or not os.path.exists(file_path):
-                    continue
-                payload_bytes = await asyncio.to_thread(Path(file_path).read_bytes)
-                form = _build_file_upload_form(
-                    chat_id, payload_bytes, os.path.basename(file_path))
-                async with session.post(f"{base_url}/api/v4/files", data=form, headers=upload_headers,
-                                        **_req_kw) as upload_resp:
-                    if upload_resp.status not in {200, 201}:
-                        body = await upload_resp.text()
-                        return send_error(f"Mattermost file upload failed ({upload_resp.status}): {body[:400]}")
-                    upload_data = await upload_resp.json()
-                    file_ids.extend(info["id"] for info in upload_data.get("file_infos", []) if info.get("id"))
-            message = await _guard_hr_standalone(pconfig, chat_id, message, session, base_url, headers, _req_kw)
-            payload: dict[str, Any] = {"channel_id": chat_id, "message": message}
-            if thread_id:
-                payload["root_id"] = thread_id
-            if file_ids:
-                payload["file_ids"] = file_ids
-            async with session.post(f"{base_url}/api/v4/posts", headers=headers, json=payload, **_req_kw) as resp:
-                if resp.status not in {200, 201}:
-                    body = await resp.text()
-                    return send_error(f"Mattermost API error ({resp.status}): {body[:400]}")
-                data = await resp.json()
-            return {"success": True, "platform": "mattermost", "chat_id": chat_id, "message_id": data.get("id")}
-    except aiohttp.ClientError as exc:  # the text may echo the proxy URL: it reaches the model
-        return send_error(f"Mattermost send failed (network): {describe_proxy_error(exc, proxy) or exc}")
-    except Exception as exc:
-        return send_error(f"Mattermost send failed: {describe_proxy_error(exc, proxy) or exc}")
 
 
 # --- Interactive setup wizard ---

@@ -19,7 +19,7 @@ supplies honcho-ai and PyYAML):
    directory: a script's ``sys.path[0]`` is its own directory, and a copy
    beside an old module would import that module.
 2. Set the ``pd_one`` config values (channels, owner, drive ids, emails,
-   external paths). See ``website/docs/user-guide/pd-one-safe-ops.md``.
+   external paths). See ``apps/docs/content/en/user-guide/pd-one-safe-ops.md``.
 3. Retire ``profiles/pdone/tools/pd_one_safe_ops.py`` and
    ``profiles/pdone/tools/pd_one_safe_ops_mcp.py``.
 """

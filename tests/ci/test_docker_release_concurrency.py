@@ -30,4 +30,4 @@ def test_standalone_calls_keep_ref_or_pr_scoped_concurrency(event, pr, cancel):
     first = concurrency(run=101, event=event, pr=pr)
     second = concurrency(run=102, event=event, pr=pr)
     assert first == second
-    assert first == (f"docker-{pr or 'refs/heads/main'}-standalone", cancel)
+    assert first == (f"docker-hosted-{pr or 'refs/heads/main'}-standalone", cancel)

@@ -264,11 +264,11 @@ Nothing changes in GitHub or Tailscale. Everything below runs on nemo.
 ### 1. Ship this code to nemo the existing way
 
 Build and cut over a `main` SHA that contains this directory with the hand flow in
-`website/docs/user-guide/pd-one-safe-ops.md` (`build.sh`, then `cutover.sh`).
+`apps/docs/content/en/user-guide/pd-one-safe-ops.md` (`build.sh`, then `cutover.sh`).
 
 The worker runs `cutover.sh` from `releases/current`, so the deploy that ships a change
 to this directory still runs the old one. See
-[the first rollout](../../../website/docs/user-guide/pd-one-safe-ops.md#first-rollout-of-unit-rendering-and-the-adapter-gate)
+[the first rollout](../../../apps/docs/content/en/user-guide/pd-one-safe-ops.md#first-rollout-of-unit-rendering-and-the-adapter-gate)
 for the hand steps that put the unit rendering and adapter gate live.
 
 ### 2. Check the mirror's read credential

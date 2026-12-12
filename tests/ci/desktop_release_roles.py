@@ -117,6 +117,11 @@ def _stages(job: dict, receipt: str) -> bool:
                for step in job.get("steps", []))
 
 
+def workflow_jobs(name: str) -> dict:
+    """Load the ``jobs`` mapping of a workflow under ``.github/workflows/``."""
+    return load(ROOT / ".github/workflows" / name)["jobs"]
+
+
 def universal_assembler(jobs: dict) -> str:
     return _only([name for name, job in jobs.items() if _stages(job, "windows-universal")],
                  "universal bundle assembly")
@@ -177,7 +182,8 @@ def commit_summary(jobs: dict) -> str:
 def phase_result(jobs: dict) -> str:
     """The stable-phase verdict: the job that judges every phase job's result."""
     return _only([name for name, job in jobs.items()
-                  if any({"RELEASE_NEEDS", "SKIP_TESTS"} <= set(step.get("env") or {})
+                  if any("RELEASE_NEEDS" in (step.get("env") or {})
+                         and "phase_jobs" in step.get("run", "")
                          for step in job.get("steps", []))], "stable phase result")
 
 
@@ -237,7 +243,11 @@ def evaluate(expression, inputs, needs, *, cancelled=False, failed=False, job_if
 
     def value(match):
         bits = match[0].split('.')
-        result = {'inputs': inputs, 'needs': needs, 'github': github or {}, 'env': env or {}, 'steps': steps or {}}
+        # Fork workflows skip release jobs unless the owner is NousResearch.
+        # Tests describe that upstream path unless they pass another owner.
+        github_ctx = {'repository_owner': 'NousResearch'}
+        github_ctx.update(github or {})
+        result = {'inputs': inputs, 'needs': needs, 'github': github_ctx, 'env': env or {}, 'steps': steps or {}}
         for bit in bits:
             result = result.get(bit, '') if isinstance(result, dict) else ''
         return repr(result)

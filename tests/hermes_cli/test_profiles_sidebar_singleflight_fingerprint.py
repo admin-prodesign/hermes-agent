@@ -287,6 +287,11 @@ def test_sidebar_sessions_respects_profile_scope_roster_and_config_changes(
     all_after_add = client.get("/api/profiles/sessions/sidebar", params=all_params).json()
     assert _recent_ids(all_after_add) == {"default-1", "default-2", "worker-1", "worker-2", "beta-1"}
 
+    # The sidebar read leaves this process's shared store open. Profile delete
+    # closes that holder before unlinking; otherwise the fd survives as
+    # ``state.db (deleted)`` for later tests in the same worker.
+    from persistence_assembly import close_stores_under
+    close_stores_under(beta_home)
     shutil.rmtree(beta_home)
     all_after_delete = client.get("/api/profiles/sessions/sidebar", params=all_params).json()
     assert _recent_ids(all_after_delete) == {"default-1", "default-2", "worker-1", "worker-2"}
