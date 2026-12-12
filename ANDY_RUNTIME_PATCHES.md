@@ -8,12 +8,37 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v1.0.0` (NousResearch/hermes-agent, 2026-12-08), annotated `c53eb4ed1981d8343aa7f64dbdf2444b3628a7a1`, peeled `2e0157dd930767521e3f9ed1a7f61a7b59a0576d` |
-| Before (previous main) | `a8a1ae8310` (fork main: v0.23.6 overlay plus #121 FEISHU, #122 dbus move, #123 MCP shadow fix, #141 rare-cron warn, #143 wrapped tool_call, and the Mattermost attachment KEEP). |
-| After (rebase merge) | `f284c01a46` — first parent the peeled tag `2e0157dd93`, second parent `a8a1ae8310`. |
-| Previous overlay | `v0.23.6` peeled `a6d60eda2aa6d0bf59189a79647ca8e35600a141` (PR #120, merge `50edc2f0db`). |
-| Method | checkout the peeled tag, branch `overlay/v1.0.0`, then `git merge --no-ff origin/main`. A linear `rebase --onto` would replay fork-only history or drop the overlay. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
-| Recorded before state | HEAD `a8a1ae8310`; dirty list empty on this run. |
+| Destination tag | official `v1.0.2` (NousResearch/hermes-agent), annotated `1b2bfa83bc7b66bfeafaacacaf711e560df19ee6`, peeled `750c82d8c6ea29fe0d431cd71d4baef86692eb64` |
+| Before (fork main) | `a39076e9b831e6bf809bf58a885d85dd812cca33` (v1.0.0 overlay plus #145–#158: pptx picture routing, Mattermost mention repair, nemo idle/cutover/admission gates, PD One room allow). |
+| After (rebase merge) | `999e07276aee32ada369bc7cca60537c43533eb1` — first parent the peeled tag `750c82d8c6ea`, second parent `a39076e9b831`. |
+| Previous overlay | `v1.0.0` peeled `2e0157dd930767521e3f9ed1a7f61a7b59a0576d` (PR #144, merge `f284c01a46`, fork main then `a8a1ae8310`). |
+| Method | checkout the peeled tag, branch `overlay/v1.0.2`, then `git merge --no-ff origin/main`. `v1.0.0` is an ancestor of `v1.0.2`, so no `-s ours` step. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
+| Recorded before state | HEAD `a39076e9b831`; dirty list empty on this run. |
+
+## KEEP scorecard (v1.0.2 rebase)
+
+Conflicted, kept. None were skipped. DROP none. UPSTREAM-NOW none.
+
+| Surface | Result |
+|---|---|
+| `plugins/platforms/mattermost/adapter.py` | v1.0.2 account-based bot admission stays: `build_source` runs before attachment download, `from_bot` is only a hint, `_sender_is_bot` confirms the account, and `allow_bots` gates the lookup. House mention repair, PD One channel context, thread `build_session_key`, and `_standalone_media_path` (str / `{path}` / `(path, is_voice)`) stay. |
+| `apps/docs/content/en/user-guide/pd-one-safe-ops.md` | Upstream moved `website/docs` to `apps/docs`. The house page moved with that directory. Pointers in `tools/pd_one_safe_ops_mcp.py` and `scripts/deploy/nemo/README.md` follow it. |
+
+`_config_version` stays **57**. No new migration. `delegation.max_iterations` is unchanged (still removed when it is the stale default `250`). New or changed defaults a running install picks up only when the key is absent from its `config.yaml`:
+
+- `auxiliary.voice_chat.reasoning_effort`: `"none"` → `""` (unset; session model and reasoning). A profile that already saved `none` keeps it.
+- `display.answer_wrap`: new, default `word`.
+- `gateway.api_port`: new, default `0` (ephemeral loopback listener).
+- `tools.tool_search.defer`: `manage_connections` leaves the default defer list.
+- `x_search.provider`: new, default null (auto: API key, then OAuth).
+- `HERMES_PROXY_TOKEN`: new optional secret in `.env`. Unset still uses the proxy token file or a minted token.
+- `terminal.sudo_password` in config.yaml is unchanged as a value and still works. The example now points headless installs at `SUDO_PASSWORD` in `.env` and treats the config key as deprecated.
+
+Dependency delta versus fork main, which is the same delta as `v1.0.0` → `v1.0.2` on the lock: `vercel` extra `0.12.0` → `0.7.2`. `uv.lock` drops `semver`, `vercel-blob`, `vercel-internal-core`, `vercel-queue`, `vercel-sandbox`, and `vercel-workflow`, and adds `vercel-workers` `0.0.25`. `pnpm-lock.yaml` moves `@nous-research/ui` `0.19.1` → `0.19.2`. No install extra was added or removed. House `[nemo]` pins are unchanged. `requires-python`, `.python-version`, and `.nvmrc` are unchanged. `hermes_cli` package data gains `assets/**/*`.
+
+Removed-name scan (`v1.0.0` → `v1.0.2`): 26 deleted Python modules, 12 renames (docs scripts and `tests/website` → `tests/docs_site`), 19 classes gone from the tree, 139 public defs removed from their modules, 0 enum members, 0 extras, 0 console scripts. The only KEEP-file text hit was the word `Commentary` in comments, not `gateway.stream_events.Commentary`. No import of a removed module, class, def, or extra in KEEP code.
+
+House commits on main since the v1.0.0 overlay merge (`f7e7a1ac26..a39076e9b8`) came in with this merge. They stay KEEP.
 
 ## KEEP scorecard (v1.0.0 rebase)
 
@@ -170,5 +195,5 @@ git reset --hard fb603bfa16
 
 ## KEEP (not yet in a rebase scorecard)
 
-- `plugins/platforms/mattermost/adapter.py` `_standalone_send`: cron MEDIA items arrive as `(path, is_voice)`. Accept a str, `{"path": ...}`, or a `(path, is_voice)` tuple/list before `os.path.exists`. Live `send_voice` ignores `is_voice` and uploads the file (`_send_local_file`); the standalone path does the same. Without this, `hermes cron run` raises `stat: path should be string, bytes, os.PathLike or integer, not tuple` and posts nothing (PD One cron, 2026-12-07, PDF/PNG `MEDIA:` lines).
+None. The Mattermost `_standalone_send` media-path KEEP (str, `{"path": ...}`, or `(path, is_voice)`) is in the v1.0.2 scorecard above. Without it, `hermes cron run` raises `stat: path should be string, bytes, os.PathLike or integer, not tuple` and posts nothing (PD One cron, 2026-12-07, PDF/PNG `MEDIA:` lines).
 
