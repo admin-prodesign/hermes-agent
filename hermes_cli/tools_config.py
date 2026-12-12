@@ -375,6 +375,110 @@ def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dic
     return report
 
 
+def _recover_platform_native_toolsets(enabled_toolsets: set[str], platform: str, *, skip: set[str]) -> None:
+    """Add non-configurable platform toolsets (discord, feishu_*) in place: in the default composite but not in
+    CONFIGURABLE_TOOLSETS, so never in a checklist or saved list. Runs for BOTH ``_get_platform_tools`` branches."""
+    from tools.toolsets import resolve_toolset, TOOLSETS
+
+    platform_tool_universe = set(resolve_toolset(_platform_default_toolset(platform)))
+    configurable_tool_universe = {t for ts_key, _, _ in CONFIGURABLE_TOOLSETS for t in resolve_toolset(ts_key)}
+    claimed = {t for ts_key in enabled_toolsets for t in resolve_toolset(ts_key)}
+    skip = skip | {k for k in TOOLSETS if k.startswith("hermes-")} | (set(_DEFAULT_OFF_TOOLSETS) - {platform})
+    for ts_key, ts_def in TOOLSETS.items():
+        # Posture toolsets (``coding``) are session-level selections made by agent/coding_context.py, not
+        # per-platform capabilities to recover.
+        if ts_key in skip or ts_def.get("includes") or ts_def.get("posture"):
+            continue
+        # Static membership: a registry-added tool absent from the platform composite must not block recovery
+        # of a non-configurable toolset whose authored tools the composite lists.
+        ts_tools = set(resolve_toolset(ts_key, include_registry=False))
+        if not ts_tools or not ts_tools <= platform_tool_universe or ts_tools <= configurable_tool_universe:
+            continue
+        if not ts_tools <= claimed:
+            enabled_toolsets.add(ts_key)
+            claimed.update(ts_tools)
+
+
+def _mcp_alias_name(name: str, known: set[str]) -> str:
+    """Bare MCP server name: ``mcp-<server>`` unwraps unless a server is literally named that."""
+    if name.startswith("mcp-") and name not in known and name[4:] in known:
+        return name[4:]
+    return name
+
+
+def toolsets_request_no_tools(toolset_names: list[str], known_mcp: set[str]) -> bool:
+    """True when the caller selected only empty native toolsets (or nothing).
+
+    ``bot_room`` is a verified text-only toolset with zero tools. Callers pick it intending
+    no tools, but default MCP merge would otherwise inject every enabled server — including
+    generated ``list_prompts`` / ``list_resources`` utilities the model then spends a
+    single-turn budget on. An explicit MCP server name still opts in.
+    """
+    names = [str(raw).strip() for raw in toolset_names if str(raw).strip() and str(raw).strip() != "no_mcp"]
+    if not names:
+        return True
+    known = {str(name) for name in known_mcp}
+    if any(_mcp_alias_name(name, known) in known for name in names):
+        return False
+    from tools.toolsets import resolve_toolset, validate_toolset
+
+    for name in names:
+        if not validate_toolset(name):
+            return False
+        if resolve_toolset(name):
+            return False
+    return True
+
+
+def _merge_mcp_servers(
+    config: dict, toolset_names: list[str], explicit_passthrough: set[str], include_default_mcp_servers: bool
+) -> set[str]:
+    """Explicit passthrough entries plus this platform's MCP servers: listed names form an allowlist, else every
+    globally enabled server (when ``include_default_mcp_servers``); the ``no_mcp`` sentinel disables all."""
+    enabled_mcp_servers = enabled_mcp_server_names(config)
+    configured = config.get("mcp_servers") if isinstance(config.get("mcp_servers"), dict) else {}
+    known = enabled_mcp_servers | {str(name) for name in configured}
+    # ``mcp-<server>`` names the same server as its bare alias: either spelling selects only that server
+    # (unless a server is literally named ``mcp-<server>``).
+    explicit_passthrough = {_mcp_alias_name(ts, known) for ts in explicit_passthrough}
+    result = explicit_passthrough - known
+    if "no_mcp" in toolset_names or toolsets_request_no_tools(toolset_names, known):
+        return result - {"no_mcp"}
+    explicit_mcp_servers = explicit_passthrough & enabled_mcp_servers
+    # A listed server that is configured but disabled is still the user's server selection: it stays
+    # off, and it must not fall through to every enabled server.
+    if include_default_mcp_servers and not explicit_passthrough & known:
+        return result | enabled_mcp_servers
+    return result | explicit_mcp_servers
+
+
+def _warn_all_invalid_platform_toolsets(platform: str, explicit: list, config: dict) -> None:
+    """Warn once when an explicit platform list has only invalid names (``hermes`` for ``hermes-cli`` → no
+    native tools), at session tool resolution rather than only in update/doctor. Names are judged the way
+    ``hermes config check`` judges them, and a known platform's own ``hermes-<platform>`` bundle always
+    counts (``is_known_platform_bundle``): a plugin platform has no sessions to leave toolless until its
+    plugin loads, and once it loads the registry resolves the bundle.
+    The own-bundle and registered-toolset checks run first because this is reached on every schema build
+    (the kanban gate resolves every saved platform row) and on bypass launches that must not read profile
+    plugin state; the resolver's manifest scan and plugin lookup run only for names those cannot place."""
+    from hermes_cli.toolset_validation import is_known_platform_bundle, saved_toolset_resolver
+    from tools.toolsets import validate_toolset
+
+    if platform in _warned_invalid_platform_toolsets:
+        return
+    named = [str(t) for t in explicit if isinstance(t, str) and t]
+    if not named or any(validate_toolset(t) or is_known_platform_bundle(platform, t) for t in named):
+        return
+    is_valid_toolset = saved_toolset_resolver(config)
+    if not any(is_valid_toolset(t) for t in named):
+        _warned_invalid_platform_toolsets.add(platform)
+        logger.warning(
+            "platform '%s' has no valid toolsets configured (unknown "
+            "name(s): %s) - tools will be unavailable. Run `hermes tools` "
+            "to reconfigure. See issue #38798.",
+            platform, ", ".join(named))
+
+
 def _save_platform_tools(config: dict, platform: str, enabled_toolset_keys: set[str]):
     """Save the selected toolset keys for a platform to config."""
     config.setdefault("platform_toolsets", {})

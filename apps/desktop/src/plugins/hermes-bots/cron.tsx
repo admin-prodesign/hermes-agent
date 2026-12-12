@@ -358,6 +358,9 @@ export function routineLastResult(status: string | null | undefined, c = botsTex
     case 'blocked_config':
       return c.blockedConfig
 
+    case 'token_budget_exceeded':
+      return raw
+
     default:
       return raw
   }

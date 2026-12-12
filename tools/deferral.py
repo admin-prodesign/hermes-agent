@@ -241,7 +241,7 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
         name = str(raw.get("name") or "").strip()
         if not name:
             return [], f"tool_call calls[{position}] requires a 'name'"
-        if name in BRIDGE_TOOL_NAMES:
+        if name == TOOL_CALL_NAME:
             return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
         raw_args = raw.get("arguments")
         if raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):
@@ -847,6 +847,50 @@ def scoped_deferrable_names(tool_defs: list[dict[str, Any]]) -> frozenset[str]:
                      if n and is_deferrable_tool_name(n, defer_tools))
 
 
+def scoped_tool_names(tool_defs: list[dict[str, Any]]) -> frozenset[str]:
+    """All tool names directly available in a session's raw tool definitions."""
+    return frozenset(n for n in _tool_def_names(tool_defs) if n)
+
+
+def _is_wire_tool_search_alias(name: str) -> bool:
+    if name == "hermes_tool_search":
+        return True
+    if name.startswith("hermes_tool_search_"):
+        return name[len("hermes_tool_search_"):].isdigit()
+    return False
+
+
+def bridge_catalog_read_kind(name: str) -> Optional[str]:
+    """``search`` or ``describe`` when *name* is a session-listed bridge catalog read, else None."""
+    if name == TOOL_SEARCH_NAME:
+        return "search"
+    if name == TOOL_DESCRIBE_NAME:
+        return "describe"
+    if _is_wire_tool_search_alias(name) and _registry_entry(name) is None:
+        return "search"
+    return None
+
+
+def directly_listed_target(args: dict[str, Any],
+                           tool_defs: list[dict[str, Any]]) -> Optional[tuple[str, dict[str, Any]]]:
+    """``(name, arguments)`` when a ``tool_call`` names a tool THIS session lists *directly*.
+
+    A deferred name, a connector name, a multi-entry local batch, an unknown name, or a tool
+    outside this session's grant keep their own corrections via ``resolve_underlying_call``.
+    """
+    entries, err = normalize_tool_call_entries(args)
+    if err or len(entries) != 1:
+        return None
+    name = entries[0]["name"]
+    if is_connector_name(name) or is_deferrable_tool_name(
+        name, load_config_readonly().effective_defer_tools
+    ):
+        return None
+    if name not in scoped_tool_names(tool_defs):
+        return None
+    return name, entries[0]["arguments"]
+
+
 def out_of_scope_reason(name: str) -> Optional[str]:
     """Fail-fast reason for a registered session-gated GUI tool outside this session's
     scope (#120413). The generic scope block ("not available ... Use tool_search") sends
@@ -938,7 +982,10 @@ __all__ = [
     "out_of_scope_reason",
     "resolve_underlying_call",
     "scope_block_reason",
+    "bridge_catalog_read_kind",
+    "directly_listed_target",
     "scoped_deferrable_names",
+    "scoped_tool_names",
     "search_catalog",
     "should_activate",
     "validate_deferred_call_args",

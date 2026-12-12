@@ -1,8 +1,16 @@
 """Per-platform display/verbosity resolver (``resolve_display_setting``).
 
-Resolution order, first non-None wins: ``display.platforms.<platform>.<key>`` →
-``display.<key>`` → ``_PLATFORM_DEFAULTS[platform][key]`` (a plugin platform: its registered
+Resolution order, first non-None wins:
+``display.platforms.<platform>.channel_overrides.<chat_id>.<key>`` →
+``display.platforms.<platform>.<key>`` → ``display.<key>`` →
+``_PLATFORM_DEFAULTS[platform][key]`` (a plugin platform: its registered
 ``display_tier`` + ``display_overrides``) → ``_GLOBAL_DEFAULTS[key]``.
+
+The channel layer applies only to ``interim_assistant_messages``,
+``long_running_notifications`` and ``busy_ack_detail``, and only when ``chat_id``
+is passed. Any other key in that block is ignored. A missing ``chat_id`` or a chat
+with no entry keeps the platform → global → default chain exactly.
+
 Exception: ``display.streaming`` is CLI-only; gateway streaming follows the top-level
 ``streaming`` config unless a per-platform override sets it. Legacy
 ``display.tool_progress_overrides`` is still read as a ``tool_progress`` fallback.
@@ -79,14 +87,79 @@ def _platform_defaults(platform_key: str) -> dict[str, Any]:
 # Canonical set of per-platform overrideable keys (for validation).
 OVERRIDEABLE_KEYS = frozenset(_GLOBAL_DEFAULTS.keys())
 
+# Per-chat keys. Anything else under channel_overrides must not change resolution:
+# a model-style key or a typo cannot quiet tool progress or open a Mattermost gate.
+_CHANNEL_OVERRIDE_KEYS = frozenset({
+    "interim_assistant_messages",
+    "long_running_notifications",
+    "busy_ack_detail",
+})
 
-def resolve_display_setting(user_config: dict, platform_key: str, setting: str, fallback: Any = None) -> Any:
+
+def _channel_override_block(platform_cfg: Any, chat_id: Any) -> dict[str, Any] | None:
+    """``channel_overrides.<chat_id>`` when it is a mapping, else None.
+
+    ``chat_id`` None is no block. A numeric YAML key matches the string id stored
+    on the source, and the reverse.
+    """
+    if chat_id is None or not isinstance(platform_cfg, dict):
+        return None
+    overrides = platform_cfg.get("channel_overrides")
+    if not isinstance(overrides, dict):
+        return None
+    keys: list[Any] = [chat_id]
+    text = str(chat_id)
+    if text not in keys:
+        keys.append(text)
+    if text.lstrip("-").isdigit():
+        number = int(text)
+        # "0123" must not match YAML key 123.
+        if str(number) == text and number not in keys:
+            keys.append(number)
+    for key in keys:
+        block = overrides.get(key)
+        if isinstance(block, dict):
+            return block
+    return None
+
+
+def has_display_override(
+    user_config: dict, platform_key: str, setting: str, chat_id: Any = None,
+) -> bool:
+    """True when the platform block sets ``setting``, or this chat's override does.
+
+    A channel entry counts only for the per-chat keys, and only when ``chat_id`` is
+    passed. Omitting ``chat_id`` is the platform-level check.
+    """
+    display = user_config.get("display") if isinstance(user_config, dict) else None
+    platforms = display.get("platforms") if isinstance(display, dict) else None
+    platform_cfg = platforms.get(platform_key) if isinstance(platforms, dict) else None
+    if isinstance(platform_cfg, dict) and setting in platform_cfg:
+        return True
+    if chat_id is None or setting not in _CHANNEL_OVERRIDE_KEYS:
+        return False
+    block = _channel_override_block(platform_cfg, chat_id)
+    return isinstance(block, dict) and setting in block
+
+
+def resolve_display_setting(
+    user_config: dict,
+    platform_key: str,
+    setting: str,
+    fallback: Any = None,
+    *,
+    chat_id: Any = None,
+) -> Any:
     """Resolve a display setting with per-platform override support (see module docstring for order).
 
     ``platform_key`` is the platform config key (``"telegram"``; see ``_platform_config_key`` in
-    gateway/run.py). Returns *fallback* when nothing is configured.
+    gateway/run.py). ``chat_id`` selects a per-chat override for the three channel keys; omit it,
+    or pass a chat with no entry, and resolution is unchanged. Returns *fallback* when nothing
+    is configured.
     """
-    for configured in _configured_display_values(user_config, platform_key, setting):
+    for configured in _configured_display_values(
+        user_config, platform_key, setting, chat_id=chat_id,
+    ):
         value = _normalise(setting, configured)
         if value is not None:
             return value
@@ -97,11 +170,13 @@ def resolve_display_setting(user_config: dict, platform_key: str, setting: str, 
     return fallback if val is None else val
 
 
-def _configured_display_values(user_config: dict, platform_key: str, setting: str) -> list[Any]:
+def _configured_display_values(
+    user_config: dict, platform_key: str, setting: str, *, chat_id: Any = None,
+) -> list[Any]:
     """Every operator value for *setting*, highest precedence first (nulls omitted).
 
     The list — not just the winner — lets resolution skip an unsupported value and still honour a
-    valid lower-precedence one (#142368).
+    valid lower-precedence one (#142368). A channel value is included only for the per-chat keys.
     """
     display_cfg = user_config.get("display")
     if not isinstance(display_cfg, dict):
@@ -109,6 +184,10 @@ def _configured_display_values(user_config: dict, platform_key: str, setting: st
     values: list[Any] = []
     platforms = display_cfg.get("platforms")
     plat_overrides = platforms.get(platform_key) if isinstance(platforms, dict) else None
+    if setting in _CHANNEL_OVERRIDE_KEYS:
+        block = _channel_override_block(plat_overrides, chat_id)
+        if block is not None and block.get(setting) is not None:
+            values.append(block[setting])
     if isinstance(plat_overrides, dict) and plat_overrides.get(setting) is not None:
         values.append(plat_overrides[setting])
     if setting == "tool_progress":

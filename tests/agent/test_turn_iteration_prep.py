@@ -76,6 +76,7 @@ def _interrupted_agent(tool_interrupt_reason):
     return begin_iteration(
         agent, messages=[], conversation_history=[], original_user_message="hi",
         api_call_count=0, interrupted=False, _turn_exit_reason="unknown",
+        final_response=None,
     )
 
 

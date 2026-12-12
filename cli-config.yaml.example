@@ -2052,6 +2052,21 @@ display:
   # "⏳ Working — 12 min, terminal".
   # busy_ack_detail: true
 
+  # One chat, not the whole platform. Under
+  # display.platforms.<platform>.channel_overrides.<chat_id>, only
+  # interim_assistant_messages, long_running_notifications and busy_ack_detail
+  # are read. That chat wins over the platform value, which wins over a global
+  # display.<key>. Any other key in the chat block is ignored, and a chat with
+  # no entry is unchanged.
+  # Example:
+  #   display:
+  #     platforms:
+  #       telegram:
+  #         channel_overrides:
+  #           "123456789":
+  #             interim_assistant_messages: false
+  #             busy_ack_detail: false
+
   # What Enter does when Hermes is already busy (CLI and gateway platforms).
   #   interrupt: Interrupt the current run and redirect Hermes (default)
   #   queue:     Queue your message for the next turn

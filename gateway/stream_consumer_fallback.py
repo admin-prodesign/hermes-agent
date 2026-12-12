@@ -590,6 +590,18 @@ class StreamFallbackMixin:
 
     # Fresh send carried exactly ``text`` — record it so the gateway can reconcile the flag against the
     # completed response (#71643/#95382 content-vs-flag contract).
+    async def _suppress_false_room_refusal_preview(self) -> None:
+        """Retract a streamed invented-room-refusal preview before the gateway continues the turn."""
+        if self._native_stream_opened:
+            await self._close_empty_native_bubble("False-room-refusal native stream close failed: %s")
+        await self._delete_previews(self._stale_preview_ids(), label="False-room-refusal")
+        self._preview_message_ids = set()
+        self._message_id = None
+        self._accumulated = self._stream_ledger = self._last_sent_text = ""
+        self._already_sent = False
+        self._clear_turn_final_flags()
+        logger.info("Retracted streamed invented room-refusal preview (chat=%s)", self.chat_id)
+
     async def _suppress_silence_marker(self) -> None:
         """Retract any streamed preview when the final reply is a bare silence marker.  Flags
         stay False so the gateway's whole-response filter owns what goes out next: "" for a

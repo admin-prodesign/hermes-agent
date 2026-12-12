@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Protocol
 
 from gateway.control_dispatch import ControlRequestDispatcher
 
@@ -534,21 +534,19 @@ class _PipeControlProtocol(asyncio.Protocol):
                 self._transport.close()
 
 
-def query_gateway_control_checked(
+def exchange_gateway_control(
     home: Path,
     verb: str,
     *,
     params: Optional[dict[str, Any]] = None,
     timeout: float = _DEFAULT_CLIENT_TIMEOUT,
 ) -> tuple[Optional[dict[str, Any]], bool]:
-    """Like :func:`query_gateway_control`, returning ``(result, reached)``.
+    """``(response, reached)`` for one control verb. ``response`` is the JSON object, or None.
 
-    ``reached`` is ``False`` only when the transport never connected to a listener (absent or
-    refused socket/pipe — zero request bytes sent), so non-idempotent callers such as
-    ``cron-run-now`` know it is safe to ensure/start a gateway and retry. Once a connection is
-    established, any send error, timeout, malformed reply, or ``ok: false`` response returns
-    ``(None, True)`` so callers do not send a second copy of a request the gateway may already run.
-    Never raises."""
+    ``reached`` is False only when the transport never connected (absent or refused socket/pipe).
+    A connected peer that times out, closes, or answers with non-JSON yields ``(None, True)``.
+    Never raises.
+    """
     payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
     if params:
         payload["params"] = params
@@ -564,7 +562,30 @@ def query_gateway_control_checked(
         response = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None, True
-    result = response.get("result") if isinstance(response, dict) and response.get("ok") is True else None
+    if not isinstance(response, dict):
+        return None, True
+    return response, True
+
+
+def query_gateway_control_checked(
+    home: Path,
+    verb: str,
+    *,
+    params: Optional[dict[str, Any]] = None,
+    timeout: float = _DEFAULT_CLIENT_TIMEOUT,
+) -> tuple[Optional[dict[str, Any]], bool]:
+    """Like :func:`query_gateway_control`, returning ``(result, reached)``.
+
+    ``reached`` is ``False`` only when the transport never connected to a listener (absent or
+    refused socket/pipe — zero request bytes sent), so non-idempotent callers such as
+    ``cron-run-now`` know it is safe to ensure/start a gateway and retry. Once a connection is
+    established, any send error, timeout, malformed reply, or ``ok: false`` response returns
+    ``(None, True)`` so callers do not send a second copy of a request the gateway may already run.
+    Never raises."""
+    response, reached = exchange_gateway_control(home, verb, params=params, timeout=timeout)
+    if response is None:
+        return None, reached
+    result = response.get("result") if response.get("ok") is True else None
     return (result if isinstance(result, dict) else None), True
 
 
@@ -727,3 +748,140 @@ def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None,
     session; only handlers go live."""
     params = {"home": str(profile_home or home)}
     return query_gateway_control(home, "reload-plugins", params=params, timeout=timeout)
+
+
+# Desktop, the Ink TUI, and the dashboard's legacy session map. Authority turns with
+# these sources are already inside ``_drain_work_counts``; legacy ``tui_gateway``
+# sessions are not, which is the gap that closed a live Desktop websocket on deploy.
+_DESKTOP_TUI_SOURCES = frozenset({"tui", "desktop", "gui"})
+_BUSY_SNAPSHOT_WAIT_S = 5.0
+
+
+def _source_label(value: object) -> str:
+    if isinstance(value, str):
+        return value.strip().lower()
+    for attr in ("source", "value"):
+        nested = getattr(value, attr, None)
+        if isinstance(nested, str):
+            return nested.strip().lower()
+    return ""
+
+
+def _worker_open(worker: object) -> bool:
+    closed = getattr(worker, "closed", None)
+    is_set = getattr(closed, "is_set", None)
+    return not (callable(is_set) and is_set())
+
+
+def _authority_desktop_turns(runner: object) -> tuple[int, set[str]]:
+    """Desktop/TUI turns the session authority is already executing.
+
+    Imported on the call: ``session_runtime_workers`` pulls the session stack, and this
+    module is imported while the gateway is still bootstrapping. Those modules do not
+    import this one.
+    """
+    from gateway.session_authorities import all_authorities
+    from gateway.session_runtime_workers import executing_sessions
+
+    seen: set[str] = set()
+    count = 0
+    for authority in all_authorities(runner):
+        sessions = getattr(authority, "sessions", {}) or {}
+        for sid, worker in list(getattr(authority, "_managed_workers", {}).items()):
+            if not _worker_open(worker):
+                continue
+            row = sessions.get(sid)
+            if _source_label(getattr(row, "source", None)) not in _DESKTOP_TUI_SOURCES:
+                continue
+            seen.add(str(sid))
+            count += 1
+        for sid, row, _generation in executing_sessions(authority):
+            if str(sid) in seen:
+                continue
+            if _source_label(getattr(row, "source", None)) not in _DESKTOP_TUI_SOURCES:
+                continue
+            seen.add(str(sid))
+            count += 1
+    return count, seen
+
+
+def _legacy_desktop_turns(seen: set[str]) -> int:
+    """Running Desktop/TUI sessions on the legacy map the drain does not count.
+
+    Read only when ``tui_gateway.server`` is already imported. Importing it from a
+    drain-time snapshot would load the TUI stack into a gateway that has not started it.
+    """
+    server = sys.modules.get("tui_gateway.server")
+    sessions = getattr(server, "_sessions", None) if server is not None else None
+    if not isinstance(sessions, dict):
+        return 0
+    lock = getattr(server, "_sessions_lock", None)
+    with lock if lock is not None else contextlib.nullcontext():
+        return sum(
+            1
+            for sid, session in list(sessions.items())
+            if str(sid) not in seen
+            and isinstance(session, dict)
+            and session.get("running")
+            and _source_label(session.get("source")) in _DESKTOP_TUI_SOURCES
+        )
+
+
+class _DrainHost(Protocol):
+    def _drain_work_counts(self) -> tuple[int, int, int, int, int]: ...
+
+
+def busy_snapshot(runner: _DrainHost) -> dict[str, Any]:
+    """Drain work counts plus live Desktop/TUI turns. Counts only; no message text.
+
+    ``desktop_tui`` is every Desktop/TUI turn. ``desktop_tui_uncovered`` is the part
+    ``_drain_work_counts`` does not already include (legacy ``tui_gateway`` sessions).
+    Authority Desktop/TUI turns sit in ``counts['agents']`` via ``managed_turn_count``.
+    ``busy`` is true when any drain count or an uncovered Desktop/TUI turn is live.
+    """
+    agents, cron, api, deferred, delegations = runner._drain_work_counts()
+    desktop, seen = _authority_desktop_turns(runner)
+    uncovered = _legacy_desktop_turns(seen)
+    counts = {
+        "agents": int(agents),
+        "cron": int(cron),
+        "api": int(api),
+        "deferred": int(deferred),
+        "delegations": int(delegations),
+    }
+    return {
+        "busy": any(counts.values()) or uncovered > 0,
+        "counts": counts,
+        "desktop_tui": desktop + uncovered,
+        "desktop_tui_uncovered": uncovered,
+    }
+
+
+def busy_verb(runner: _DrainHost, loop) -> Callable[[], dict[str, Any]]:
+    """Read-only ``busy`` handler. The snapshot runs on the gateway loop.
+
+    A snapshot that does not return is an error. Callers that treat an error as
+    "not busy" would deploy over a turn the loop failed to describe.
+    """
+
+    def handle() -> dict[str, Any]:
+        box: dict[str, Any] = {}
+
+        def collect() -> None:
+            try:
+                box["result"] = busy_snapshot(runner)
+            except Exception as exc:
+                box["error"] = exc
+                raise
+
+        loop.call_soon_threadsafe(collect)
+        deadline = time.monotonic() + _BUSY_SNAPSHOT_WAIT_S
+        while "result" not in box and "error" not in box:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("busy snapshot did not return")
+            time.sleep(0.01)
+        if "error" in box:
+            raise box["error"]
+        return box["result"]
+
+    return handle

@@ -1,5 +1,6 @@
 """Outer-iteration bookkeeping for the conversation turn loop, in call order:
-``begin_iteration`` (pending redirect, interrupt / review-budget / iteration-budget exits),
+``begin_iteration`` (pending redirect, interrupt / review-budget / cron token-budget /
+iteration-budget exits),
 ``prepare_iteration`` (``agent:step`` callback, skill-nudge counter, pre-API ``/steer`` drain as a
 standalone user row appended after a live tool-result tail, run-budget wrap-up notice, tool_call
 argument sanitization, interrupt-placeholder ghost-row neutralisation, role-alternation repair),
@@ -339,25 +340,76 @@ def announce_api_call(
     return ApiCallAnnouncement(action="fallthrough", thinking_spinner=thinking_spinner)
 
 
+def cron_token_budget_exhausted(agent: Any) -> bool:
+    """True when a cron run armed with ``_cron_max_tokens`` has spent its budget.
+
+    Counts ``session_total_tokens``: each call's prompt (uncached input + cache read +
+    cache write) plus output, the same total ``add_session_usage`` already records from
+    ``CanonicalUsage.total_tokens``. Cached input is included because that is how
+    ``CanonicalUsage.prompt_tokens`` prices a call. Reasoning tokens sit inside output
+    and are not added again. MoA advisor tokens are already folded into this total.
+    Delegated child agents keep their own session counters and are not rolled in.
+
+    Only an agent with a positive int ``_cron_max_tokens`` is gated (cron sets it in
+    ``arm_cron_token_budget``). Warn-mode runs — fewer than two fires in any 24h, or
+    ``max_tokens_mode: warn`` — are not armed, so this predicate stays false and the
+    turn runs to completion. Every other session is unchanged. The check runs at the
+    start of the next iteration, so the crossing call — including its tool calls —
+    finishes first. A single turn that itself overshoots stops right after it.
+    """
+    budget = getattr(agent, "_cron_max_tokens", None)
+    if not isinstance(budget, int) or isinstance(budget, bool) or budget <= 0:
+        return False
+    used = getattr(agent, "session_total_tokens", 0)
+    return isinstance(used, int) and not isinstance(used, bool) and used >= budget
+
+
+def cron_token_budget_note(used: int, budget: int) -> str:
+    """Short note appended to a cron run that stopped on its token budget."""
+    return (
+        f"[token budget] This cron run stopped after using {used:,} tokens "
+        f"(budget {budget:,}). No further model calls were made for this run."
+    )
+
+
+def _apply_cron_token_budget(agent: Any, final_response: Any) -> Any:
+    """``(final_response, exit_reason)`` when the armed cron cap is spent, else None.
+
+    The note is the turn's final response so the finalizer does not treat a trailing
+    tool row as a failed ``pending_tool_result`` (that would discard the run).
+    Warn-mode runs never arm ``_cron_max_tokens``, so they fall through here and finish.
+    """
+    if not cron_token_budget_exhausted(agent):
+        return None
+    note = cron_token_budget_note(int(agent.session_total_tokens), int(agent._cron_max_tokens))
+    text = final_response if isinstance(final_response, str) else ""
+    if note not in text:
+        final_response = f"{text.rstrip()}\n\n{note}" if text.strip() else note
+    return final_response, "token_budget_exceeded"
+
+
 @dataclass
 class IterationStart:
     """``action``: ``"fallthrough"`` (run the iteration) or ``"break"`` (turn ends: interrupt,
-    review input budget or iteration budget exhausted — ``_turn_exit_reason`` set)."""
+    review input budget, cron token budget or iteration budget exhausted — ``_turn_exit_reason``
+    set). ``final_response`` round-trips so a cron budget stop can close the turn cleanly."""
 
     action: str
     original_user_message: Any
     api_call_count: Any
     interrupted: Any
     _turn_exit_reason: Any
+    final_response: Any
 
 
 def begin_iteration(
     agent: Any, *, messages: Any, conversation_history: Any, original_user_message: Any,
-    api_call_count: Any, interrupted: Any, _turn_exit_reason: Any,
+    api_call_count: Any, interrupted: Any, _turn_exit_reason: Any, final_response: Any,
 ) -> IterationStart:
     """Iteration entry in the original order: apply a pending redirect, reset the checkpoint
-    dedup, then the interrupt / review-budget / iteration-budget exits. ``api_call_count`` is
-    incremented here (the grace call consumes its flag instead of the budget)."""
+    dedup, then the interrupt / review-budget / cron token-budget / iteration-budget exits.
+    ``api_call_count`` is incremented here (the grace call consumes its flag instead of the
+    budget)."""
     from agent.conversation_loop import (
         _apply_active_turn_redirect, _review_input_budget_exhausted
     )
@@ -366,7 +418,7 @@ def begin_iteration(
         return IterationStart(
             action=action, original_user_message=original_user_message,
             api_call_count=api_call_count, interrupted=interrupted,
-            _turn_exit_reason=_turn_exit_reason,
+            _turn_exit_reason=_turn_exit_reason, final_response=final_response,
         )
 
     _redirect_text = agent._drain_pending_redirect()
@@ -402,6 +454,14 @@ def begin_iteration(
                 f"({int(agent.session_input_tokens):,} tokens) — stopping "
                 f"the review tool loop before the next provider call.", diagnostic=True,
             )
+        return _verdict("break")
+
+    # Cron per-job token cap, stop mode only. Warn-mode runs are not armed, so they
+    # fall through and finish. Checked before this iteration's provider call, after the
+    # previous iteration's tools have finished, so the crossing call is not torn mid-tool.
+    _budget_stop = _apply_cron_token_budget(agent, final_response)
+    if _budget_stop is not None:
+        final_response, _turn_exit_reason = _budget_stop
         return _verdict("break")
 
     api_call_count += 1

@@ -1,4 +1,7 @@
 """Tests for gateway.display_config — per-platform display/verbosity resolver."""
+import copy
+
+import pytest
 
 # ---------------------------------------------------------------------------
 # Resolver: resolution order
@@ -271,3 +274,259 @@ class TestCleanupProgress:
                 }
             }
             assert resolve_display_setting(config, "telegram", "cleanup_progress") is True, val
+
+
+# ---------------------------------------------------------------------------
+# Per-chat overrides: channel > platform > global > built-in default
+# ---------------------------------------------------------------------------
+
+_CHANNEL_KEYS = (
+    "interim_assistant_messages",
+    "long_running_notifications",
+    "busy_ack_detail",
+)
+
+
+def _channel_display(key, *, global_value=None, platform_value=None, channels=None):
+    display = {}
+    if global_value is not None:
+        display[key] = global_value
+    platform = {}
+    if platform_value is not None:
+        platform[key] = platform_value
+    if channels is not None:
+        platform["channel_overrides"] = channels
+    if platform:
+        display["platforms"] = {"telegram": platform}
+    return {"display": display}
+
+
+class TestChannelDisplayOverrides:
+    """display.platforms.<platform>.channel_overrides.<chat_id> for the three status keys."""
+
+    @pytest.mark.parametrize("key", _CHANNEL_KEYS)
+    def test_global_only(self, key):
+        from gateway.display_config import resolve_display_setting
+
+        config = _channel_display(key, global_value=False)
+        assert resolve_display_setting(config, "telegram", key, chat_id="room-a") is False
+
+    @pytest.mark.parametrize("key", _CHANNEL_KEYS)
+    def test_platform_beats_global(self, key):
+        from gateway.display_config import resolve_display_setting
+
+        config = _channel_display(key, global_value=True, platform_value=False)
+        assert resolve_display_setting(config, "telegram", key, chat_id="room-a") is False
+
+    @pytest.mark.parametrize("key", _CHANNEL_KEYS)
+    def test_channel_beats_platform(self, key):
+        from gateway.display_config import resolve_display_setting
+
+        config = _channel_display(
+            key, global_value=False, platform_value=True,
+            channels={"room-quiet": {key: False}},
+        )
+        assert resolve_display_setting(
+            config, "telegram", key, chat_id="room-quiet",
+        ) is False
+
+    @pytest.mark.parametrize("key", _CHANNEL_KEYS)
+    def test_other_channel_unaffected(self, key):
+        from gateway.display_config import resolve_display_setting
+
+        config = _channel_display(
+            key, global_value=False, platform_value=True,
+            channels={"room-quiet": {key: False}},
+        )
+        assert resolve_display_setting(
+            config, "telegram", key, chat_id="room-other",
+        ) is True
+        assert resolve_display_setting(
+            config, "telegram", key, chat_id="room-other",
+        ) == resolve_display_setting(config, "telegram", key)
+
+    @pytest.mark.parametrize("key", _CHANNEL_KEYS)
+    def test_unknown_channel_keys_ignored(self, key):
+        from gateway.display_config import resolve_display_setting
+
+        config = _channel_display(
+            key, global_value=False, platform_value=True,
+            channels={"room-quiet": {"tool_progress": "off", "not_a_setting": False}},
+        )
+        config["display"]["tool_progress"] = "all"
+        config["display"]["platforms"]["telegram"]["tool_progress"] = "verbose"
+        assert resolve_display_setting(
+            config, "telegram", key, chat_id="room-quiet",
+        ) is True
+        assert resolve_display_setting(
+            config, "telegram", "tool_progress", chat_id="room-quiet",
+        ) == "verbose"
+
+    @pytest.mark.parametrize("key", _CHANNEL_KEYS)
+    def test_chat_id_none_falls_back(self, key):
+        from gateway.display_config import resolve_display_setting
+
+        config = _channel_display(
+            key, global_value=False, platform_value=True,
+            channels={"room-quiet": {key: False}},
+        )
+        bare = _channel_display(key, global_value=False, platform_value=True)
+        assert resolve_display_setting(config, "telegram", key) is True
+        assert resolve_display_setting(config, "telegram", key, chat_id=None) == (
+            resolve_display_setting(bare, "telegram", key)
+        )
+
+    @pytest.mark.parametrize("key", _CHANNEL_KEYS)
+    def test_numeric_yaml_key_matches_string_chat_id(self, key):
+        from gateway.display_config import resolve_display_setting
+
+        config = _channel_display(
+            key, platform_value=True, channels={424242: {key: False}},
+        )
+        assert resolve_display_setting(
+            config, "telegram", key, chat_id="424242",
+        ) is False
+        assert resolve_display_setting(config, "telegram", key, chat_id="1") is True
+
+
+def test_has_platform_display_override_sees_channel_overrides():
+    from gateway.run import _has_platform_display_override
+
+    config = {
+        "display": {
+            "platforms": {
+                "telegram": {
+                    "channel_overrides": {
+                        "room-quiet": {
+                            "busy_ack_detail": False,
+                            "tool_progress": "off",
+                        },
+                    },
+                },
+            },
+        },
+    }
+    assert _has_platform_display_override(
+        config, "telegram", "busy_ack_detail", chat_id="room-quiet",
+    ) is True
+    assert _has_platform_display_override(
+        config, "telegram", "busy_ack_detail", chat_id="room-other",
+    ) is False
+    assert _has_platform_display_override(config, "telegram", "busy_ack_detail") is False
+    assert _has_platform_display_override(
+        config, "telegram", "tool_progress", chat_id="room-quiet",
+    ) is False
+    platform_only = {
+        "display": {"platforms": {"telegram": {"interim_assistant_messages": False}}},
+    }
+    assert _has_platform_display_override(
+        platform_only, "telegram", "interim_assistant_messages",
+    ) is True
+
+
+def test_interim_and_busy_ack_change_only_for_overridden_chat(monkeypatch):
+    """The turn surface and the busy ack read the channel layer for that chat only."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    import gateway.run as gateway_run
+    from gateway.platforms.base import Platform, SessionSource
+    from gateway.platforms.event import MessageEvent, MessageType
+
+    quiet, loud = "room-quiet", "room-loud"
+    config = {
+        "display": {
+            "platforms": {
+                "telegram": {
+                    "interim_assistant_messages": True,
+                    "long_running_notifications": True,
+                    "busy_ack_detail": True,
+                    "tool_progress": "all",
+                    "channel_overrides": {
+                        quiet: {
+                            "interim_assistant_messages": False,
+                            "long_running_notifications": False,
+                            "busy_ack_detail": False,
+                            "tool_progress": "off",
+                        },
+                    },
+                },
+            },
+        },
+        "onboarding": {"seen": {"busy_input_prompt": True}},
+    }
+    holder = {"config": config}
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: holder["config"])
+
+    runner = object.__new__(gateway_run.GatewayRunner)
+    runner.adapters = {Platform.TELEGRAM: SimpleNamespace(platform=Platform.TELEGRAM)}
+    runner._voice_mode = {}
+    runner._prefill_messages = []
+    runner._ephemeral_system_prompt = ""
+    runner._reasoning_config = None
+    runner._provider_routing = {}
+    runner._fallback_model = None
+    runner._session_db = None
+    runner._running_agents = {}
+    runner.session_store = SimpleNamespace(_entries={}, _save=lambda: None)
+    runner.hooks = SimpleNamespace(loaded_hooks=False)
+    runner.config = SimpleNamespace(
+        thread_sessions_per_user=False,
+        group_sessions_per_user=False,
+        stt_enabled=False,
+    )
+
+    def surface(chat_id):
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id=chat_id, chat_type="dm")
+        disp = runner._run_agent_display_settings(source)
+        return disp
+
+    quiet_disp, loud_disp = surface(quiet), surface(loud)
+    assert quiet_disp.interim_assistant_messages_enabled is False
+    assert loud_disp.interim_assistant_messages_enabled is True
+    assert quiet_disp._display_surface_mode(
+        "long_running_notifications", default=True, allow_generic=True,
+    ) == "off"
+    assert loud_disp._display_surface_mode(
+        "long_running_notifications", default=True, allow_generic=True,
+    ) == "raw"
+    assert quiet_disp.progress_mode == loud_disp.progress_mode == "all"
+
+    holder["config"] = copy.deepcopy(config)
+    del holder["config"]["display"]["platforms"]["telegram"]["channel_overrides"]
+    plain = surface(loud)
+    assert plain.interim_assistant_messages_enabled is True
+    assert plain._display_surface_mode(
+        "long_running_notifications", default=True, allow_generic=True,
+    ) == "raw"
+
+    holder["config"] = config
+    agent = MagicMock()
+    agent.get_activity_summary.return_value = {
+        "api_call_count": 4,
+        "max_iterations": 60,
+        "current_tool": "terminal",
+    }
+
+    def ack(chat_id):
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id=chat_id, chat_type="dm")
+        event = MessageEvent(
+            text="ping", message_type=MessageType.TEXT, source=source, message_id="m1",
+        )
+        return runner._compose_busy_ack_message(
+            event, 0.0, None, agent,
+            is_steer_mode=False, is_queue_mode=False, is_redirect_mode=False,
+            demoted_for_subagents=False, demoted_for_compression=False,
+        )
+
+    quiet_ack, loud_ack = ack(quiet), ack(loud)
+    assert "iteration 4/60" in loud_ack
+    assert "running: terminal" in loud_ack
+    assert "iteration 4/60" not in quiet_ack
+    assert "running: terminal" not in quiet_ack
+
+    holder["config"] = copy.deepcopy(config)
+    del holder["config"]["display"]["platforms"]["telegram"]["channel_overrides"]
+    plain_ack = ack(loud)
+    assert "iteration 4/60" in plain_ack
+    assert ack(quiet) == plain_ack

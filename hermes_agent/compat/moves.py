@@ -35,6 +35,7 @@ MOVES: dict[str, str] = {
     "tools.checkpoint_manager": "agent.checkpoints.manager",
     "tools.environments": "terminal_backends",
     "tools.environments.base": "terminal_backends.environment",
+    "tools.environments.dbus_session_env": "terminal_backends.dbus_session_env",
     "tools.clarify_gateway": "approval.clarify_gateway",
     "tools.credential_files": "terminal_backends.credential_files",
     "tools.daemon_pool": "agent.daemon_pool",

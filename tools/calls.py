@@ -186,8 +186,8 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     """Handle a Tool Search bridge call (tool_search / tool_describe / tool_call).
 
     None when *function_name* is not a bridge tool; ``(result, None)`` for a
-    finished catalog read or error; ``(None, (name, args))`` when a validated
-    tool_call should be re-dispatched as the real tool.
+    finished catalog read or error; ``(None, (name, args, needs_validation))``
+    when a validated tool_call should be re-dispatched as the real tool.
     """
     try:
         from tools import deferral as ts
@@ -213,6 +213,16 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     # session (clarify in a subagent) must not be told to "call it directly".
     underlying_name, underlying_args, err = ts.resolve_underlying_call(args, ts.session_tool_names(current_defs))
     if err or not underlying_name:
+        direct = ts.directly_listed_target(args, current_defs)
+        if direct is not None:
+            dn, da = direct
+            catalog_read = ts.bridge_catalog_read_kind(dn)
+            if catalog_read == "search":
+                return ts.dispatch_tool_search(da, current_tool_defs=current_defs, call=call), None
+            if catalog_read == "describe":
+                return ts.dispatch_tool_describe(da, current_tool_defs=current_defs, call=call), None
+            # Third element is needs_validation: a session-listed tool is not a deferred revival.
+            return None, (dn, da, False)
         if parked := _resolve_parked_bridge_call(ts, args, enabled_toolsets, disabled_toolsets):
             return parked
         return tool_error(err or "tool_call could not be resolved"), None

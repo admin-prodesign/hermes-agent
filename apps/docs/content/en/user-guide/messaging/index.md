@@ -1029,7 +1029,14 @@ display:
       # Or quiet them entirely
       interim_assistant_messages: false
       long_running_notifications: false
+      # One chat, not the whole platform. These three keys only.
+      channel_overrides:
+        "123456789":
+          interim_assistant_messages: false
+          busy_ack_detail: true
 ```
+
+A value under `display.platforms.<platform>.channel_overrides.<chat_id>` wins over the platform setting, which wins over the global `display.<key>`, which wins over the built-in default. Only `interim_assistant_messages`, `long_running_notifications`, and `busy_ack_detail` are read there; any other key in the chat block is ignored. A missing chat id, or a chat with no entry, keeps that platform's behavior. The id is the conversation's chat id, and a numeric id matches whether or not it is quoted.
 
 ### Warning and error notifications (opt-in suppression)
 
