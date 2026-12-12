@@ -176,6 +176,9 @@ def test_real_cli_startup_and_commands_run_no_plugin_code_in_the_cli(tmp_path, m
 @pytest.mark.platforms("linux")
 def test_pre_command_fires_once_in_the_gateway_and_cli_plugins_reads_its_list(tmp_path, monkeypatch, capsys):
     import hermes_cli.plugins as plugins_mod
+    # Earlier files in a pooled worker import ``hermes_plugins.*``. This test
+    # only cares that the parent process did not load plugins while driving the CLI.
+    plugins_before = {m for m in sys.modules if m.startswith("hermes_plugins.")}
     from agent.i18n import t
     from cli import HermesCLI
     root = Path(__file__).resolve().parents[2]
@@ -249,7 +252,7 @@ def test_pre_command_fires_once_in_the_gateway_and_cli_plugins_reads_its_list(tm
         thread.join(timeout=5)
 
     assert proc.pid != os.getpid()
-    assert not [m for m in sys.modules if m.startswith('hermes_plugins.')]
+    assert not [m for m in sys.modules if m.startswith('hermes_plugins.') and m not in plugins_before]
     assert 'plugins.list' in wire.calls
     detail = (f"(1 {t('cli.plugins.count_noun_tools')}, 1 {t('cli.plugins.count_noun_hooks')}, "
               f"1 {t('cli.plugins.count_noun_commands')})")
