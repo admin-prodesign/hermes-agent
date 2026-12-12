@@ -41,9 +41,11 @@ concurrency:
 jobs:
   comment:
     name: CI review comment (live)
-    # Fork PRs get no comment: the poller needs a write token, and the
-    # ``pull_requests`` payload is empty for a fork run.
+    # Upstream only. The poller holds a runner for up to 40 minutes, and this
+    # fork does not use the review comment. workflow_run reads this file from
+    # the default branch, so the guard applies after it is on main.
     if: >-
+      github.repository_owner == 'NousResearch' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"

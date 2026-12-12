@@ -42,6 +42,8 @@ concurrency:
 jobs:
   contracts:
     name: Termux packaging contracts on Linux
+    # This fork does not publish Termux packages. Skip the lane here.
+    if: github.repository_owner == 'NousResearch'
     runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 15
     steps:
@@ -72,6 +74,7 @@ jobs:
 
   tui:
     name: Prebuilt TUI checks
+    if: github.repository_owner == 'NousResearch'
     runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 15
     steps:
@@ -102,7 +105,7 @@ jobs:
   # keeps a fork or an unprovisioned main green instead of red.
   r2-provisioned:
     name: Detect R2 credentials
-    if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+    if: github.repository_owner == 'NousResearch' && (github.event_name != 'pull_request' && github.event_name != 'pull_request_target')
     runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 5
@@ -121,7 +124,7 @@ jobs:
     needs: r2-provisioned
     # A stable-release candidate run still fails loudly on missing R2: the
     # release must not pass on a skipped verification.
-    if: needs.r2-provisioned.outputs.configured == 'true' || inputs.release == true
+    if: github.repository_owner == 'NousResearch' && (needs.r2-provisioned.outputs.configured == 'true' || inputs.release == true)
     runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404-arm' || 'ubuntu-24.04-arm' }}"
     environment: release-signing
     timeout-minutes: 45
