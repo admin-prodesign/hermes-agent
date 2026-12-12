@@ -39,8 +39,16 @@ on:
         type: boolean
         default: false
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'apps/docs/**'
+      - 'docs/**'
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'apps/docs/**'
+      - 'docs/**'
 
 permissions:
   contents: read
@@ -53,11 +61,14 @@ permissions:
 # dispatch on main and above all a stable-release workflow_call run are never
 # cancelled — the caller's own concurrency uses github.run_id, so even a parent
 # rerun cannot kill this child mid-flight.
+# The group name is ci-hosted- so a run still queued on a Blacksmith label
+# this fork does not have cannot pin later runs: a queued run is not in
+# progress, so cancel-in-progress never clears that group.
 # Release (workflow_call with inputs.release) never cancels and never gets
 # cancelled: its group is github.run_id. PRs collapse per-PR; pushes use the
 # ref as before.
 concurrency:
-  group: ci-${{ inputs.release == true && github.run_id || (github.event_name == 'pull_request' && github.event.pull_request.number || github.ref) }}
+  group: ci-hosted-${{ inputs.release == true && github.run_id || (github.event_name == 'pull_request' && github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ inputs.release != true && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main')) }}
 
 jobs:
@@ -73,7 +84,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────
   detect:
     name: Detect affected areas
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 3
     outputs:
       python: ${{ steps.gate-lanes.outputs.python }}
@@ -358,7 +369,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 15
     outputs:
       needs-json: ${{ steps.evaluate.outputs.needs-json }}

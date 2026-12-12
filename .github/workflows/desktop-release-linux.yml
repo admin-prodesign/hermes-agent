@@ -51,7 +51,8 @@ env:
 jobs:
   validate:
     name: Verify Linux candidate claim
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 10
     permissions:
@@ -106,10 +107,10 @@ jobs:
   build-linux-x64:
     name: bundled linux-x64
     if: >-
-      needs.validate.outputs.linux-x64 == 'true'
+      github.repository_owner == 'NousResearch' && needs.validate.outputs.linux-x64 == 'true'
       && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.')
     needs: [validate]
-    runs-on: ${{ matrix.target.runner }}
+    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.target.runner || (contains(matrix.target.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}"
     # Stage GPU engines and bootstrap Python in 24.04; build the desktop in 22.04.
     environment: release-signing
     cache-mode: write
@@ -298,10 +299,10 @@ jobs:
   build-linux-arm64:
     name: bundled linux-arm64
     if: >-
-      needs.validate.outputs.linux-arm64 == 'true'
+      github.repository_owner == 'NousResearch' && needs.validate.outputs.linux-arm64 == 'true'
       && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.')
     needs: [validate]
-    runs-on: ${{ matrix.target.runner }}
+    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.target.runner || (contains(matrix.target.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}"
     container:
       image: ${{ matrix.target.image }}
       options: --cap-add SYS_ADMIN
@@ -327,7 +328,7 @@ jobs:
     name: Smoke Linux x64 AppImage
     needs: [validate, build-linux-x64]
     if: >-
-      !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
       && needs.validate.outputs.linux-x64 == 'true'
       && needs.build-linux-x64.result == 'success'
       && needs.build-linux-x64.outputs.staged == 'success'
@@ -357,7 +358,7 @@ jobs:
     name: Smoke Linux arm64 AppImage
     needs: [validate, build-linux-arm64]
     if: >-
-      !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
       && needs.validate.outputs.linux-arm64 == 'true'
       && needs.build-linux-arm64.result == 'success'
       && needs.build-linux-arm64.outputs.staged == 'success'

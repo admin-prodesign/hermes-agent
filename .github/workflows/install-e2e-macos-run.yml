@@ -92,7 +92,7 @@ jobs:
     if: >-
       inputs.install-method == 'desktop-installer@latest' && inputs.tag-has-desktop
       && contains(fromJSON('["open-app-update", "hermes-desktop-app-update", "hermes-update", "installer-script", "installer-script+desktop"]'), inputs.update-method)
-    runs-on: blacksmith-12vcpu-macos-latest
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-12vcpu-macos-latest' || 'ubuntu-24.04' }}"
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
     steps:

@@ -130,7 +130,8 @@ env:
 jobs:
   pick-releases:
     name: Pick release tags
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 5
     outputs:
       tags: ${{ steps.pick.outputs.tags }}
@@ -197,7 +198,8 @@ jobs:
   generate-matrix:
     name: Expand combinations
     needs: pick-releases
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch' && success()
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 5
     outputs:
       linux: ${{ steps.gen.outputs.linux }}
@@ -260,10 +262,10 @@ jobs:
     # Only the bundled legs read this plan, so source-only runs skip it; an explicit
     # bundled route still runs it, so bundle-plan.mjs fails fast on a missing manifest.
     if: >-
-      inputs.windows-bundle-manifest != ''
+      github.repository_owner == 'NousResearch' && inputs.windows-bundle-manifest != ''
       || inputs.macos-bundle-manifest != ''
       || contains(fromJSON('["bundled", "windows-bundled", "macos-bundled"]'), inputs.route)
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 10
     outputs:
       windows: ${{ steps.inputs.outputs.windows }}
@@ -292,7 +294,7 @@ jobs:
 
   windows-bundled:
     name: ${{ matrix.name }}
-    if: inputs.windows-bundle-manifest != '' && contains(fromJSON('["all", "bundled", "windows-bundled"]'), inputs.route)
+    if: github.repository_owner == 'NousResearch' && (inputs.windows-bundle-manifest != '' && contains(fromJSON('["all", "bundled", "windows-bundled"]'), inputs.route))
     needs: bundle-inputs
     strategy:
       fail-fast: false
@@ -309,7 +311,7 @@ jobs:
 
   macos-bundled:
     name: ${{ matrix.name }}
-    if: inputs.macos-bundle-manifest != '' && contains(fromJSON('["all", "bundled", "macos-bundled"]'), inputs.route)
+    if: github.repository_owner == 'NousResearch' && (inputs.macos-bundle-manifest != '' && contains(fromJSON('["all", "bundled", "macos-bundled"]'), inputs.route))
     needs: bundle-inputs
     strategy:
       fail-fast: false
@@ -328,7 +330,7 @@ jobs:
     name: ${{ matrix.name }}
     # The generator applies the route; an OS it selected no legs for is skipped
     # (GitHub rejects an empty matrix).
-    if: needs.generate-matrix.outputs.linux-legs != '0'
+    if: github.repository_owner == 'NousResearch' && (needs.generate-matrix.outputs.linux-legs != '0')
     needs: generate-matrix
     strategy:
       # One leg breaking is worth knowing about even if another already
@@ -347,7 +349,7 @@ jobs:
 
   windows:
     name: ${{ matrix.name }}
-    if: needs.generate-matrix.outputs.windows-legs != '0'
+    if: github.repository_owner == 'NousResearch' && (needs.generate-matrix.outputs.windows-legs != '0')
     needs: generate-matrix
     strategy:
       fail-fast: false
@@ -364,7 +366,7 @@ jobs:
 
   macos:
     name: ${{ matrix.name }}
-    if: needs.generate-matrix.outputs.macos-legs != '0'
+    if: github.repository_owner == 'NousResearch' && (needs.generate-matrix.outputs.macos-legs != '0')
     needs: generate-matrix
     strategy:
       fail-fast: false
@@ -406,7 +408,8 @@ jobs:
   # looks it up by that name.
   leg-player:
     name: Upload leg player
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 5
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
@@ -432,9 +435,9 @@ jobs:
   # the source install/update paths.
   source-gate:
     name: Source matrix gate
-    if: always() && inputs.release == true
+    if: github.repository_owner == 'NousResearch' && (always() && inputs.release == true)
     needs: [generate-matrix, linux, windows, macos, macos-gui]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 5
     steps:
       - name: Evaluate source legs
@@ -470,9 +473,9 @@ jobs:
 
   report:
     name: Result chart
-    if: always()
+    if: github.repository_owner == 'NousResearch' && (always())
     needs: [leg-player, pick-releases, linux, windows, macos, macos-gui, bundle-inputs, windows-bundled, macos-bundled]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 10
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1

@@ -59,6 +59,7 @@ Hermes 有多种不同的可插拔接口——有些使用 Python `register_*` A
 | `search_messages` | `store.search.search_messages`，返回 `SearchHit` 记录 |
 | `export_session`、`export_all`、`prune_sessions` | `store.maintenance.export_session`、`store.maintenance.export_all`、`store.maintenance.prune_sessions` |
 | `delete_session`、`clear_messages` | `store.sessions.delete`、`store.messages.replace_transcript(session_id, [], ReplaceMode.DESTRUCTIVE)` |
+| `delete_sessions(ids)` | 对每个 id 调用一次 `store.sessions.delete`（各自提交），然后对整批只调用一次 `session_retention.after_sessions_removed`。`delete_session` 仍在每次删除后收集退役媒体 |
 | `get_meta`、`set_meta`、`list_meta_prefix` | `store.state_meta.get`、`store.state_meta.set`、`store.state_meta.list_prefix` |
 | `StateDbCorruptError`、`StateDbReplacedError` | `persistence.StoreQuarantined`、`persistence.StoreReplaced` |
 | `SessionCompressionInProgressError`、`DeletedWalGenerationError` | `persistence.CompressionInProgress`、`persistence.DeletedWalGeneration` |

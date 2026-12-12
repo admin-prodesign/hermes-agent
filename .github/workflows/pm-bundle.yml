@@ -57,7 +57,10 @@ concurrency:
 jobs:
   bundle:
     name: bundle ${{ matrix.target.label }}
-    runs-on: ${{ matrix.target.runner }}
+    # This fork does not publish PM bundles. The matrix includes macOS and
+    # Windows ARM labels this repo cannot host, so the job does not start here.
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.target.runner || (contains(matrix.target.runner, 'windows') && 'windows-latest' || (contains(matrix.target.runner, 'macos') && 'ubuntu-24.04' || (contains(matrix.target.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04'))) }}"
     # Leave time for setup, cache saves and smoke tests around the wheel build.
     timeout-minutes: 180
     strategy:
