@@ -370,10 +370,8 @@ def _pull_on_canvas(slide: Any, *, slide_width: int, slide_height: int) -> None:
     for shape in slide.shapes:
         if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
             continue
-        if shape.left < 0:
-            shape.left = 0
-        if shape.top < 0:
-            shape.top = 0
+        shape.left = max(shape.left, 0)
+        shape.top = max(shape.top, 0)
         if shape.left + shape.width > max_x:
             shape.left = max(0, max_x - shape.width)
         if shape.top + shape.height > max_y:
@@ -704,7 +702,7 @@ def _write_zip(path: Path, parts: dict[str, bytes]) -> None:
 
 
 def _rels_entries(xml: bytes) -> list[tuple[str, str, str]]:
-    root = ET.fromstring(xml)
+    root = ET.fromstring(xml)  # noqa: S314
     rows: list[tuple[str, str, str]] = []
     for child in root:
         if child.tag.endswith('Relationship'):

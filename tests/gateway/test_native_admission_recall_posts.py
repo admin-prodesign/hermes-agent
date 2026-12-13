@@ -14,6 +14,7 @@ from gateway.platforms.base import SendResult
 from gateway.run import GatewayRunner
 from gateway.session_authority import initialize_session_authority
 from gateway.session_results import execution_result
+from persistence_assembly import close_stores_under
 from tests.waiting import async_wait_until
 
 SENDER = 'user_123'
@@ -60,4 +61,4 @@ async def test_mattermost_thread_recall_posts_reach_the_turn(tmp_path, monkeypat
         await async_wait_until(lambda: len(sent) >= 1, timeout=20, what='reply to a thread post')
         assert turns == [THREAD_POSTS], turns
     finally:
-        authority.db.close()
+        close_stores_under(authority.persistence.scope.profile_dir)

@@ -330,12 +330,12 @@ def graft_native_from_spec(
 
 __all__ = [
     'CLASS_SCHEMA',
-    'decide_picture_disposition',
-    'normalize_pixel_class',
-    'validate_class_payload',
     'classify_picture_once',
+    'decide_picture_disposition',
+    'graft_native_from_spec',
+    'normalize_pixel_class',
+    'picture_png_bytes',
     'run_classify_picture',
     'sorted_picture_shapes',
-    'picture_png_bytes',
-    'graft_native_from_spec',
+    'validate_class_payload',
 ]

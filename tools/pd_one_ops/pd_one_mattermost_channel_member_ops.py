@@ -12,8 +12,7 @@ CONFIRMATION = "ADD_CHANNEL_MEMBER"
 
 def normalize_username(username: str) -> str:
     text = str(username or "").strip()
-    if text.startswith("@"):
-        text = text[1:]
+    text = text.removeprefix("@")
     if not USERNAME_RE.fullmatch(text):
         raise ValueError(f"invalid username: {username!r}")
     return text

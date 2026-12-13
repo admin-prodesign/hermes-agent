@@ -147,7 +147,6 @@ def test_text_plus_designed_picture_converts_without_pasting_png(pdone_roots, mo
     out = pdone_roots / "artifacts/mixed_designed_out.pptx"
     png = pdone_roots / "artifacts/mixed_designed_px.png"
     _write_text_plus_picture(source, png)
-    src_hash = hashlib.sha256(png.read_bytes()).hexdigest()
 
     def _classify(**_kwargs):
         return {

@@ -250,7 +250,7 @@ class TestPreToolCallBlocking:
         monkeypatch.setattr("hermes_cli.plugins.invoke_hook", fake_invoke_hook)
         monkeypatch.setattr("tools.calls.registry.dispatch",
                             lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not run")))
-        monkeypatch.setattr("tools.file_tools_read_tracking.notify_other_tool_call",
+        monkeypatch.setattr("tools.builtin.files.tracking.notify_other_tool_call",
                             lambda task_id: notifications.append(task_id))
 
         result = json.loads(handle_function_call("web_search", {"q": "test"}, task_id="t1"))
@@ -500,7 +500,7 @@ class TestBridgeDispatch:
 
         with patch("tools.schemas.get_tool_definitions", return_value=[]), \
              patch.object(ts, "resolve_underlying_call", return_value=("mcp_x", {"a": 1}, None)), \
-             patch.object(ts, "scoped_tool_names", return_value=frozenset({"mcp_x"})), \
+             patch.object(ts, "scoped_deferrable_names", return_value=frozenset({"mcp_x"})), \
              patch.object(ts, "validate_deferred_call_args", return_value=None), \
              patch("tools.calls.registry.dispatch", return_value='{"ok": true}') as disp:
             out = handle_function_call("tool_call", {"name": "mcp_x"}, task_id="t")

@@ -8,12 +8,45 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v1.0.2` (NousResearch/hermes-agent), annotated `1b2bfa83bc7b66bfeafaacacaf711e560df19ee6`, peeled `750c82d8c6ea29fe0d431cd71d4baef86692eb64` |
-| Before (fork main) | `a39076e9b831e6bf809bf58a885d85dd812cca33` (v1.0.0 overlay plus #145–#158: pptx picture routing, Mattermost mention repair, nemo idle/cutover/admission gates, PD One room allow). |
-| After (rebase merge) | `999e07276aee32ada369bc7cca60537c43533eb1` — first parent the peeled tag `750c82d8c6ea`, second parent `a39076e9b831`. |
-| Previous overlay | `v1.0.0` peeled `2e0157dd930767521e3f9ed1a7f61a7b59a0576d` (PR #144, merge `f284c01a46`, fork main then `a8a1ae8310`). |
-| Method | checkout the peeled tag, branch `overlay/v1.0.2`, then `git merge --no-ff origin/main`. `v1.0.0` is an ancestor of `v1.0.2`, so no `-s ours` step. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
-| Recorded before state | HEAD `a39076e9b831`; dirty list empty on this run. |
+| Destination tag | official `v1.0.3` (NousResearch/hermes-agent), annotated `be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`, peeled `0d1146454c1f98757ec420f14ab480c29dc8367e` |
+| Before (fork main) | `bc8d7f8c0ce8d37629c476b731c4d30f6321021a` (v1.0.2 overlay, PR #159, plus the GitHub-hosted runner fallback). |
+| After (rebase merge) | `64853885c04e4720a79287faef0c98b5f4935421` — first parent the peeled tag `0d1146454c1f`, second parent `bc8d7f8c0c`. |
+| Previous overlay | `v1.0.2` peeled `750c82d8c6ea29fe0d431cd71d4baef86692eb64` (PR #159). Annotated tag `1b2bfa83bc7b66bfeafaacacaf711e560df19ee6`. |
+| Method | checkout the peeled tag, branch `overlay/v1.0.3`, then `git merge --no-ff origin/main`. `v1.0.2` is an ancestor of `v1.0.3`, so no `-s ours` step. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
+| Recorded before state | HEAD `bc8d7f8c0c`; dirty list empty on this run. Andy approved the cutover on 2026-12-13. |
+
+## KEEP scorecard (v1.0.3 rebase)
+
+Conflicted, kept. None were skipped. DROP none. UPSTREAM-NOW none.
+
+| Surface | Result |
+|---|---|
+| `gateway/platforms/event.py` | v1.0.3 voice consult fields (`voice_consult`, `voice_text_mirror`, `voice_reply_consumed`) stay, in that order. House `recall_posts` stays after them. |
+| `gateway/run_turn.py` | v1.0.3 `_follow_up_turn_event` claim stays on the event-less follow-up. House `next_memory_recall = None` stays on that same path. |
+| `gateway/session_envelope.py` | v1.0.3 `_VOICE_FIELDS` validation stays. House `recall_posts` validation stays. `recall_posts` was already in `_CONTEXT_FIELDS`. |
+| `tui_gateway/contracts/canonical_sessions.py` | v1.0.3 `VoiceAside` import stays. House `SessionCreateSource` from `gateway.session_policy.SURFACES` (includes `pdapp-executor`) stays. |
+| `tests/gateway/test_status.py` | Both new tests stay: upstream empty-lock probe and house `clear_all_platforms`. |
+| `.github/workflows/*` | v1.0.3 job graph stays (new needs, timeouts, `prepare-inputs`, `macos-gui`, windows baseline). Fork runner fallback stays (`NousResearch` keeps the Blacksmith label, this fork uses `ubuntu-24.04` / `ubuntu-24.04-arm` / `windows-latest`). Release, canary, install-e2e, and PM-bundle jobs stay skipped unless the owner is NousResearch. `docker-preview.yml` build stays on its exact Blacksmith label; the workflow never starts unless the repository is `NousResearch/hermes-agent`. |
+| `tools/builtin/files/extract.py` | `tools.read_extract` moved here. The house import in `tools/pd_one_ops/pd_one_office_file_ops.py` follows it. |
+| `tools/toolsets.py` | MCP merge lives here now. House `toolsets_request_no_tools` still blocks default MCP injection for an empty toolset (`bot_room`, or no toolsets). |
+| `approval.gate` | `tools.approval` moved here. The house worker-scheduling test patches `approval.gate.request_tool_approval`. |
+| `tools/deferral.py` | `tool_call` membership is `scoped_deferrable_names`. The house unwrap test patches that name. Directly-listed unwrap (`needs_validation=False`) stays. |
+
+`_config_version` becomes **58**. Migration 57 → 58 writes `voice.voice_chat_mode: chained` when an existing file has no engine picked, so an upgrade does not start a live voice model. A profile that already set the key keeps it. New or changed defaults a running install picks up only when the key is absent from its `config.yaml`:
+
+- `voice.voice_chat_mode`: `"chained"` → `"auto"` for a new file. Migration 58 pins an existing unset file back to `chained`.
+- `compression.codex_responses_native`: `false` → `"auto"` (official Codex subscription only).
+- `compression.prepare_ahead`: `false` → `true`.
+- `auxiliary.voice_chat.reasoning_effort`: `""` → `"none"`.
+- `tts.openai.voice`: `"alloy"` → `""` (marin for gpt-*-tts on OpenAI/Nous, alloy for tts-1).
+- `tts.openai.instructions`: new, a warm conversational line.
+- `stt.gemini`: new, model `gemini-transcribe-1`, mode `verbatim`.
+
+Dependency delta `v1.0.2` → `v1.0.3`: `voice` and `stt-whisper` pin `av` `18.1.0` → `18.1.1`. Dev extra gains `hypothesis==6.170.29`. `uv.lock` adds `hypothesis` `6.170.29` and `sortedcontainers` `2.4.0`, and moves `av` `18.1.0` → `18.1.1`. Desktop drops `shiki`, `react-shiki`, and `@streamdown/code`, and adds `@pierre/highlights` `0.2.0`. No install extra was added or removed. House `[nemo]` pins are unchanged versus fork main. `requires-python`, `.python-version`, and `.nvmrc` are unchanged.
+
+Removed-name scan (`v1.0.2` → `v1.0.3`): 52 deleted Python modules (the file-tool tests plus `tools/file_state.py`), 19 renames (file tools into `tools/builtin/files/`, `hermes_cli/goals.py` into the `goals` package, google-workspace scripts into `optional-skills`), 173 classes gone from the tree, 176 public defs gone from the tree, 0 enum members, 0 extras, 0 console scripts. No KEEP-file hit on a removed class, def, extra, or old import path after `tools.read_extract` was retargeted. `hermes_cli.goals` remains a package that re-exports the house names.
+
+Fork-only workflow fixes on main stay. Nothing in DROP or UPSTREAM-NOW was replayed.
 
 ## KEEP scorecard (v1.0.2 rebase)
 

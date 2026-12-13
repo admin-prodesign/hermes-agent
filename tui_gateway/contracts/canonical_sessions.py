@@ -9,7 +9,7 @@ from pydantic import Field, RootModel
 from gateway.session_policy import SURFACES
 
 from .base import JsonValue, Params, Result, WireEnum
-from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
+from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -277,6 +277,7 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     voice_context: str | None = None
     interrupted: bool = False
     voice_turn: bool = False
+    voice_aside: VoiceAside | None = None
     # Desktop composer presentation, committed per admission (``display_v1``): a hidden widget
     # intent persists ``display_kind=hidden`` (never a user bubble); a large paste's preview is
     # titler input only, never model input.
@@ -333,6 +334,7 @@ class CanonicalInterruptParams(CanonicalControlParams):
 
 class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
+    voice_aside: VoiceAside | None = None
 
 
 class CanonicalCorrectionAck(Result):

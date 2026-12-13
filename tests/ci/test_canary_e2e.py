@@ -79,8 +79,9 @@ def test_every_call_is_the_claims_call_on_the_dispatched_commit():
         assert job["with"]["commit"] == "${{ needs.resolve.outputs.commit }}", name
         claim = [c for c in claim_jobs.values() if c.get("uses") == job["uses"]]
         assert len(claim) == 1, f"{name}: stable-release.yml calls {job['uses']} {len(claim)} times"
-        # The claim tag is the only input a manual commit dispatch has no value for.
-        expected = {k: v for k, v in claim[0]["with"].items() if k not in {"commit", "exclude-ref"}}
+        # The claim tag and a retry's test overlay are the inputs a manual commit dispatch has no
+        # value for.
+        expected = {k: v for k, v in claim[0]["with"].items() if k not in {"commit", "exclude-ref", "tested-commit"}}
         assert {k: v for k, v in job["with"].items() if k != "commit"} == expected, name
         # A nested job asking for more than the caller grants fails the run at startup.
         assert job.get("permissions") == claim[0].get("permissions"), name
@@ -136,7 +137,7 @@ def test_stable_release_tracks_only_completed_admitted_canary_runs(admit_result,
     assert job["permissions"] == {"contents": "read", "actions": "read", "issues": "write"}
     assert job["concurrency"]["cancel-in-progress"] == "false"
     ctx = {
-        "github": {"run_id": RUN_ID},
+        "github": {"run_id": RUN_ID, "repository_owner": "NousResearch"},
         "needs": {
             "admit": {"result": admit_result, "outputs": {"policy": policy}},
             "complete": {"result": "failure"},

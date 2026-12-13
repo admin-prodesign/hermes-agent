@@ -101,7 +101,7 @@ def _extract(tar: tarfile.TarFile, dest: Path) -> None:
     if sys.version_info >= (3, 12):
         tar.extractall(root, filter="data")
     else:
-        tar.extractall(root)
+        tar.extractall(root)  # noqa: S202
 
 
 def extract_tar_bytes(payload: bytes, dest: Path) -> None:

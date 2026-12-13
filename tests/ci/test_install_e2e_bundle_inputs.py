@@ -44,7 +44,13 @@ def _job_runs(job: dict, inputs: dict[str, object], status: dict[str, bool] | No
         return effective_status["success"]
     if not _STATUS_FN_RE.search(str(expr)) and not effective_status["success"]:
         return False
-    return gha.condition(expr, {"inputs": inputs, "__status__": effective_status})
+    return gha.condition(expr, {
+        "inputs": inputs,
+        "__status__": effective_status,
+        # Fork workflows skip this job unless the owner is NousResearch.
+        # The cases above are that upstream path.
+        "github": {"repository_owner": "NousResearch"},
+    })
 
 
 @pytest.mark.parametrize(

@@ -25,7 +25,7 @@ _EXPR_RE = re.compile(r"\$\{\{\s*([^}]+?)\s*\}\}")
 # (the aggregator job running the budget check itself, plus heavy conditional/release E2E lanes).
 EXEMPT_CI_JOBS: tuple[str, ...] = (
     "All required checks pass (v2)",
-    "e2e",
+    "e2e (*/*)",
     "e2e-upgrade-plan",
     "e2e-upgrade (*)",
     "Windows install + update E2E",
@@ -195,6 +195,18 @@ def _expand_job_names(job_id: str, job_cfg: dict) -> list[str]:
         return [template]
     combos: list[dict[str, str]] = []
     include = matrix.get("include")
+    if isinstance(include, str):
+        # Fork matrix is a fromJSON() of the upstream lanes or the Windows-only
+        # fallback. Expand every embedded array so each lane name stays budgeted.
+        decoded: list[dict[str, str]] = []
+        for raw in re.findall(r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]", include):
+            try:
+                payload = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, list):
+                decoded.extend(item for item in payload if isinstance(item, dict))
+        include = decoded
     axis_keys = [k for k in matrix if k not in ("include", "exclude")]
     if axis_keys:
         axis_values: list[list[str]] = []
