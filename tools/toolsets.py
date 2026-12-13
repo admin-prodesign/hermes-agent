@@ -1118,7 +1118,11 @@ def _merge_mcp_servers(
     explicit_passthrough = {ts[4:] if ts.startswith("mcp-") and ts not in known
                             and ts[4:] in known else ts for ts in explicit_passthrough}
     result = explicit_passthrough - known
-    if "no_mcp" in toolset_names:
+    # An empty native toolset (bot_room, or no toolsets) means no tools. Default MCP
+    # merge must not inject every enabled server into that selection.
+    # Imported here: hermes_cli.tools_config imports this module at load.
+    from hermes_cli.tools_config import toolsets_request_no_tools
+    if "no_mcp" in toolset_names or toolsets_request_no_tools(toolset_names, known):
         return result - {"no_mcp"}
     explicit_mcp_servers = explicit_passthrough & enabled_mcp_servers
     # A listed server that is configured but disabled is still the user's server selection: it stays

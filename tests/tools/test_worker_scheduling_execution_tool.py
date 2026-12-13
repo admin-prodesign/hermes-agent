@@ -11,7 +11,7 @@ def _available(monkeypatch):
 def test_live_action_magic_phrase_still_requires_human_gate(monkeypatch):
     _available(monkeypatch)
     monkeypatch.setattr(
-        "tools.approval.request_tool_approval",
+        "approval.gate.request_tool_approval",
         lambda *a, **k: {"approved": False, "message": "approval required"},
     )
     monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not run")))

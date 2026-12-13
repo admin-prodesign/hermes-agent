@@ -219,7 +219,7 @@ def _read_structured_office(path: Path) -> dict[str, Any]:
 
 
 def _read_anydoc_text(path: Path) -> dict[str, Any]:
-    from tools.read_extract import ExtractionError, extract_document_text
+    from tools.builtin.files.extract import ExtractionError, extract_document_text
 
     try:
         text = extract_document_text(str(path))
