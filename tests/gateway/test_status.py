@@ -1884,3 +1884,18 @@ def test_runtime_lock_probe_writes_nothing_into_an_empty_lock_file(tmp_path):
 
     assert status.is_gateway_runtime_lock_active(lock) is False
     assert lock.read_bytes() == b""
+
+
+def test_clear_all_platforms_wipes_primary_and_profile_entries(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    import json
+    from gateway import status
+    (tmp_path / "gateway_state.json").write_text(json.dumps({
+        "platforms": {
+            "telegram": {"state": "connected"},
+            "reviewer:discord": {"state": "fatal"},
+        }
+    }))
+    status.write_runtime_status(clear_all_platforms=True)
+    payload = json.loads((tmp_path / "gateway_state.json").read_text())
+    assert payload.get("platforms") == {}

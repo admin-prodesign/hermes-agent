@@ -56,7 +56,8 @@ env:
 jobs:
   validate:
     name: Verify Windows bundle claim
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 10
     permissions:
@@ -105,8 +106,8 @@ jobs:
     name: Assemble and stage the Windows universal bundle
     needs: [validate]
     if: >-
-      !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
-    runs-on: blacksmith-32vcpu-windows-2025
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-32vcpu-windows-2025' || 'windows-latest' }}"
     environment: release-signing
     cache-mode: read
     timeout-minutes: 45

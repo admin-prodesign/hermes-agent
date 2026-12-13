@@ -27,7 +27,8 @@ concurrency:
 jobs:
   resolve:
     name: Resolve the commit under test
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 2
     outputs:
       commit: ${{ steps.commit.outputs.commit }}
@@ -47,6 +48,7 @@ jobs:
       pull-requests: write
       actions: read
       security-events: write
+    if: github.repository_owner == 'NousResearch' && success()
     uses: ./.github/workflows/ci.yaml
     with:
       commit: ${{ needs.resolve.outputs.commit }}
@@ -58,6 +60,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+    if: github.repository_owner == 'NousResearch' && success()
     uses: ./.github/workflows/install-e2e.yml
     with:
       commit: ${{ needs.resolve.outputs.commit }}
@@ -67,6 +70,7 @@ jobs:
 
   windows-live:
     needs: resolve
+    if: github.repository_owner == 'NousResearch' && success()
     uses: ./.github/workflows/windows-venv-e2e.yml
     with:
       commit: ${{ needs.resolve.outputs.commit }}

@@ -45,8 +45,8 @@ jobs:
     # main commit needs to ship live before the next release tag — e.g.
     # a skills-index PR that doesn't touch apps/docs/** paths and so
     # doesn't auto-deploy via the deploy-docs path.
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch' && (github.event_name == 'release' || github.event_name == 'workflow_dispatch')
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 30
     steps:
       - name: Trigger Vercel Deploy
@@ -56,7 +56,7 @@ jobs:
 
   deploy-docs:
     if: github.repository == 'NousResearch/hermes-agent'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 30
     environment:
       name: github-pages

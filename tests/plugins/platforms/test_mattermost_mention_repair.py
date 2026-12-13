@@ -1,0 +1,101 @@
+"""Mattermost mention-repair on empty @mention-only thread replies."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from gateway.config import PlatformConfig
+
+
+def _make_mention_repair_adapter():
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
+
+    adapter = MattermostAdapter(
+        PlatformConfig(
+            enabled=True,
+            token="test-token",
+            extra={
+                "url": "https://mm.example.com",
+                "mention_repair_on_empty_reply": True,
+            },
+        ),
+    )
+    adapter._bot_username = "pdone"
+    return adapter
+
+
+def _thread_reply_post(*, message: str) -> tuple[dict, dict]:
+    post = {
+        "id": "mention-reply",
+        "root_id": "root-1",
+        "user_id": "user-1",
+        "channel_id": "ch-1",
+        "message": message,
+    }
+    data = {"channel_type": "O", "sender_name": "@human"}
+    return post, data
+
+
+@pytest.mark.asyncio
+async def test_empty_message_does_not_fetch_thread_or_repair():
+    adapter = _make_mention_repair_adapter()
+    adapter._api_get = AsyncMock()
+    post, data = _thread_reply_post(message="")
+
+    result = await adapter._try_mention_repair_from_empty_reply(post, data)
+
+    assert result is False
+    adapter._api_get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mention_plus_other_text_does_not_fetch_thread_or_repair():
+    adapter = _make_mention_repair_adapter()
+    adapter._api_get = AsyncMock()
+    post, data = _thread_reply_post(message="@pdone look at this")
+
+    result = await adapter._try_mention_repair_from_empty_reply(post, data)
+
+    assert result is False
+    adapter._api_get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mention_only_reply_replays_prior_unmentioned_post():
+    adapter = _make_mention_repair_adapter()
+    prior_post = {
+        "id": "prior-post",
+        "user_id": "user-1",
+        "channel_id": "ch-1",
+        "message": "image context from earlier",
+        "create_at": 200,
+    }
+    adapter._api_get = AsyncMock(
+        return_value={
+            "posts": {
+                "mention-reply": {
+                    "id": "mention-reply",
+                    "user_id": "user-1",
+                    "message": "@pdone",
+                    "create_at": 300,
+                },
+                "prior-post": prior_post,
+            },
+        },
+    )
+    adapter._dispatch_inbound_post = AsyncMock()
+    post, data = _thread_reply_post(message="@pdone")
+
+    result = await adapter._try_mention_repair_from_empty_reply(post, data)
+
+    assert result is True
+    adapter._api_get.assert_awaited_once_with("posts/root-1/thread")
+    adapter._dispatch_inbound_post.assert_awaited_once()
+    dispatched_args, dispatched_kwargs = adapter._dispatch_inbound_post.await_args
+    dispatched_post, dispatched_data, message_text = dispatched_args
+    assert dispatched_kwargs == {"thread_id_override": "root-1"}
+    assert dispatched_post is prior_post
+    assert message_text == "image context from earlier"
+    assert dispatched_data is data

@@ -1,5 +1,8 @@
 name: Docker Build, Test, and Publish
 
+# Forks skip every job (repository owner is not NousResearch). A path
+# filter would still build images on Dockerfile edits; this fork does not
+# publish them, so the job guard is the cheaper choice.
 on:
   # This workflow owns its own triggers. ci.yml does not call it.
   # A reusable-workflow call keeps the caller run in progress for that full time.
@@ -58,7 +61,7 @@ permissions:
 # (test/publish) of this workflow live inside ONE parent run, and a
 # shared group would cancel the parent mid-release.
 concurrency:
-  group: docker-${{ inputs.release-phase && github.run_id || github.event.pull_request.number || github.ref }}-${{ inputs.release-phase || 'standalone' }}
+  group: docker-hosted-${{ inputs.release-phase && github.run_id || github.event.pull_request.number || github.ref }}-${{ inputs.release-phase || 'standalone' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -83,7 +86,8 @@ jobs:
   # never weakened.
   mode:
     name: Resolve release phase and affected areas
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 10
     outputs:
       phase: ${{ steps.resolve.outputs.phase }}
@@ -169,7 +173,7 @@ jobs:
             runner: blacksmith-16vcpu-ubuntu-2404-arm
             platform: linux/arm64
 
-    runs-on: ${{ matrix.runner }}
+    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.runner || (contains(matrix.runner, 'windows') && 'windows-latest' || (contains(matrix.runner, 'macos') && 'ubuntu-24.04' || (contains(matrix.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04'))) }}"
     timeout-minutes: 45
     steps:
       - name: Checkout code
@@ -375,7 +379,7 @@ jobs:
           - arch: arm64
             runner: blacksmith-32vcpu-ubuntu-2404-arm
             platform: linux/arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.runner || (contains(matrix.runner, 'windows') && 'windows-latest' || (contains(matrix.runner, 'macos') && 'ubuntu-24.04' || (contains(matrix.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04'))) }}"
     timeout-minutes: 30
     steps:
       - name: Checkout trusted source
@@ -468,7 +472,7 @@ jobs:
     # registry config. Not useblacksmith/setup-docker-builder: its no-cache-key fallback marks
     # docker.io `http = true`, Docker Hub 301s the plain-HTTP manifest PUT to HTTPS, Go replays
     # it as a GET, and the commit 404s (v0.22.3 rc.1-rc.4).
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     needs: [mode, publish]
     timeout-minutes: 10
     environment: container-publish
@@ -548,7 +552,7 @@ jobs:
   # login/push fails loudly (missing credentials) instead of faking green.
   release-publish:
     name: Publish tested Docker image (${{ matrix.variant }}/${{ matrix.arch }})
-    if: needs.mode.outputs.phase == 'publish'
+    if: github.repository_owner == 'NousResearch' && (needs.mode.outputs.phase == 'publish')
     needs: [mode]
     environment: container-publish
     strategy:
@@ -556,7 +560,7 @@ jobs:
       matrix:
         arch: [amd64, arm64]
         variant: [slim, desktop]
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-32vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 45
     env:
       ARCH: ${{ matrix.arch }}
@@ -645,13 +649,13 @@ jobs:
   # to the parent release receipt. Registry-side only; nothing is rebuilt.
   release-publish-manifest:
     name: Assemble versioned manifest and digest receipt
-    if: needs.mode.outputs.phase == 'publish'
+    if: github.repository_owner == 'NousResearch' && (needs.mode.outputs.phase == 'publish')
     needs: [mode, release-publish]
     # imagetools needs no BuildKit, but it reads the current builder's buildkitd.toml
     # registry config. Not useblacksmith/setup-docker-builder: its no-cache-key fallback marks
     # docker.io `http = true`, Docker Hub 301s the plain-HTTP manifest PUT to HTTPS, Go replays
     # it as a GET, and the commit 404s (v0.22.3 rc.1-rc.4).
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     outputs:
       digest: ${{ steps.list.outputs.digest }}
     timeout-minutes: 15
@@ -777,9 +781,9 @@ jobs:
   # publisher turns this red instead of letting the phase go green.
   release-phase-gate:
     name: Docker phase requirements met
-    if: always() && inputs.release-phase != ''
+    if: github.repository_owner == 'NousResearch' && (always() && inputs.release-phase != '')
     needs: [mode, build, release-publish, release-publish-manifest]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 5
     steps:
       - name: Validate phase job results

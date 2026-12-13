@@ -63,6 +63,7 @@ const navigation: NavigationConfig = {
         'user-guide/session-storage-recovery',
         'user-guide/profiles',
         'user-guide/profile-distributions',
+        'user-guide/pd-one-safe-ops',
         'user-guide/multi-profile-gateways',
         'user-guide/multi-connection-desktop',
         'user-guide/git-worktrees',
@@ -225,6 +226,15 @@ const navigation: NavigationConfig = {
                   items: [
                     'user-guide/skills/bundled/email/email-email-inbox-triage',
                     'user-guide/skills/bundled/email/email-himalaya',
+                  ],
+                },
+                {
+                  type: 'category',
+                  label: 'mattermost-playbooks',
+                  key: 'skills-bundled-mattermost-playbooks',
+                  collapsed: true,
+                  items: [
+                    'user-guide/skills/bundled/mattermost-playbooks/mattermost-playbooks-mattermost-playbooks',
                   ],
                 },
                 {
