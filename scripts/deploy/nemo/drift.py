@@ -81,7 +81,7 @@ def _file_bytes(path: Path) -> bytes:
 def blob_hash(path: Path) -> str:
     """Raw git blob hash (no ``.gitattributes`` filters). Used only in tests."""
     data = _file_bytes(path)
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324
 
 
 def _git(argv: list[str], timeout: float, *, stdin: bytes | None = None) -> subprocess.CompletedProcess:

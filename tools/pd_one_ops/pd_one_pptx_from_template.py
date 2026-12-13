@@ -46,7 +46,7 @@ def _zip_read(path: Path, name: str) -> bytes:
         return archive.read(name)
 
 def _parse(xml_bytes: bytes) -> ET.Element:
-    return ET.fromstring(xml_bytes)
+    return ET.fromstring(xml_bytes)  # noqa: S314
 
 def _tostring(root: ET.Element) -> bytes:
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)

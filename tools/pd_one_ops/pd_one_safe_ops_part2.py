@@ -633,7 +633,7 @@ def extract_docx(path: Path) -> dict[str, Any]:
             document_xml = archive.read(info)
         if b'<!DOCTYPE' in document_xml.upper() or b'<!ENTITY' in document_xml.upper():
             raise ValueError('DOCX document XML contains a forbidden declaration')
-        root = ET.fromstring(document_xml)
+        root = ET.fromstring(document_xml)  # noqa: S314
         body_wide_paragraphs = root.findall('.//w:p', ns)
         if len(body_wide_paragraphs) > 5000:
             raise ValueError('DOCX exceeds the 5000 paragraph extraction limit')
@@ -720,7 +720,7 @@ def inspect_docx_body_xml(path: Path, paragraph_indices: list[int]) -> dict[str,
         document_xml = archive.read(info)
     if b'<!DOCTYPE' in document_xml.upper() or b'<!ENTITY' in document_xml.upper():
         raise ValueError('DOCX document XML contains a forbidden declaration')
-    root = ET.fromstring(document_xml)
+    root = ET.fromstring(document_xml)  # noqa: S314
     paragraphs = root.findall('.//w:p', ns)
     max_index = max(paragraph_indices)
     if max_index >= len(paragraphs):
@@ -751,7 +751,7 @@ def inspect_docx_table_structure(path: Path) -> dict[str, Any]:
             raise ValueError('DOCX is missing word/document.xml') from exc
     if b'<!DOCTYPE' in document_xml.upper() or b'<!ENTITY' in document_xml.upper():
         raise ValueError('DOCX document XML contains a forbidden declaration')
-    root = ET.fromstring(document_xml)
+    root = ET.fromstring(document_xml)  # noqa: S314
     all_tables = root.findall(f".//{q('tbl')}")
     tables: list[dict[str, Any]] = []
     cells_scanned = 0
@@ -915,7 +915,7 @@ def _extract_pptx_stdlib(path: Path, stats: dict[str, Any]) -> dict[str, Any]:
             document_xml = archive.read(info)
             if b'<!DOCTYPE' in document_xml.upper() or b'<!ENTITY' in document_xml.upper():
                 raise ValueError('PPTX slide XML contains a forbidden declaration')
-            root = ET.fromstring(document_xml)
+            root = ET.fromstring(document_xml)  # noqa: S314
             texts: list[str] = []
             for node in root.findall('.//a:t', ns):
                 text = (node.text or '').strip()
@@ -966,7 +966,7 @@ def _normalize_pptx_ooxml_member(raw: str) -> str:
 def _pptx_ooxml_drawingml_texts(xml_bytes: bytes) -> list[str]:
     if b'<!DOCTYPE' in xml_bytes.upper() or b'<!ENTITY' in xml_bytes.upper():
         raise ValueError('PPTX member XML contains a forbidden declaration')
-    root = ET.fromstring(xml_bytes)
+    root = ET.fromstring(xml_bytes)  # noqa: S314
     texts: list[str] = []
     for element in root.iter():
         tag = element.tag or ''
@@ -1558,7 +1558,7 @@ def cmd_svg_artifact_inspect(args: argparse.Namespace) -> None:
         if '<!doctype' in lowered or '<!entity' in lowered:
             fail('SVG DOCTYPE/entity declarations are not allowed')
         try:
-            root = ET.fromstring(source)
+            root = ET.fromstring(source)  # noqa: S314
         except ET.ParseError as exc:
             logging.getLogger('pd_one_ops').exception('pd one command failed')
             fail(f'invalid SVG XML: {exc}')

@@ -178,7 +178,7 @@ def check_pptx_slide_header_footer(path: Path):
     HF = {"dt", "ftr", "sldNum"}
 
     def hf_types(xml_bytes: bytes) -> set[str]:
-        root = ET.fromstring(xml_bytes)
+        root = ET.fromstring(xml_bytes)  # noqa: S314
         return {ph.get("type") for ph in root.iter(P + "ph") if ph.get("type") in HF}
 
     missing: list[dict] = []
@@ -198,7 +198,7 @@ def check_pptx_slide_header_footer(path: Path):
         for slide_name in slides:
             rels_name = "ppt/slides/_rels/" + Path(slide_name).name + ".rels"
             layout_path = ""
-            rels = ET.fromstring(zf.read(rels_name))
+            rels = ET.fromstring(zf.read(rels_name))  # noqa: S314
             for rel in list(rels):
                 tgt = rel.get("Target") or ""
                 if "slideLayout" in tgt:

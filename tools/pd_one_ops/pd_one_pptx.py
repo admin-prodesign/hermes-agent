@@ -247,7 +247,7 @@ def action_convert(
 ) -> dict[str, Any]:
     from tools.pd_one_ops import pd_one_pptx_company_convert as company
 
-    source = _require_path(source_path, INPUT_ROOTS(), 'source')
+    _require_path(source_path, INPUT_ROOTS(), 'source')
     result = company.run_action(
         action='convert',
         source_path=source_path,

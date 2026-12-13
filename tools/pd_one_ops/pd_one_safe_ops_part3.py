@@ -1623,7 +1623,7 @@ def _office_docprops_parse_xml(payload: bytes, allowed_fields: tuple[str, ...]) 
     if '<!doctype' in lowered or '<!entity' in lowered:
         fail('Office docProps XML DOCTYPE/entity declarations are not allowed')
     try:
-        root = ET.fromstring(text)
+        root = ET.fromstring(text)  # noqa: S314
     except ET.ParseError as exc:
         logging.getLogger('pd_one_ops').exception('pd one command failed')
         fail(f'invalid Office docProps XML: {exc}')

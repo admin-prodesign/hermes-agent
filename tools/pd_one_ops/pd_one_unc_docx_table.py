@@ -205,7 +205,7 @@ def extract_named_tables(document_xml: bytes | str, table_name: str) -> dict[str
     raw = document_xml.encode("utf-8") if isinstance(document_xml, str) else document_xml
     if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
         fail("DOCX document XML contains a forbidden declaration")
-    root = ET.fromstring(raw)
+    root = ET.fromstring(raw)  # noqa: S314
     body = root.find(_q("body"))
     blocks = list(body) if body is not None else list(root)
     matches: list[dict[str, Any]] = []

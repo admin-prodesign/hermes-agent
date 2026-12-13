@@ -374,7 +374,7 @@ def review_log_id_for_record(record: dict[str, str]) -> str:
     if post_id:
         return f'RL-{ts}-{post_id[:8]}'
     key = '|'.join(str(record.get(k) or '') for k in ['timestamp_utc', 'user_id', 'channel_id', 'category', 'request_summary'])
-    digest = hashlib.sha1(key.encode('utf-8')).hexdigest()[:10]
+    digest = hashlib.sha1(key.encode('utf-8')).hexdigest()[:10]  # noqa: S324
     return f'RL-{ts}-{digest}'
 
 def ensure_review_log_id(record: dict[str, str]) -> dict[str, str]:

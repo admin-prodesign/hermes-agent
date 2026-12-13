@@ -104,8 +104,7 @@ def nudge_slide_pictures(slide: Any, *, slide_width: int, slide_height: int) -> 
                     top = candidate_top
         if left + width > slide_width:
             left = max(0, slide_width - width)
-        if top < 0:
-            top = 0
+        top = max(top, 0)
         shape.left = left
         shape.top = top
         _contain_fit_resize(shape, max_width=slide_width - left, max_height=footer_y - top)

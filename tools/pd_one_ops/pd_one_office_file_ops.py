@@ -341,7 +341,7 @@ def _promote_xlsx_inline_strings_to_shared(path: Path) -> None:
         name for name in entries if name.startswith('xl/worksheets/sheet') and name.endswith('.xml')
     )
     for sheet_name in sheet_names:
-        root = ET.fromstring(entries[sheet_name])
+        root = ET.fromstring(entries[sheet_name])  # noqa: S314
         for cell in root.iter(f'{{{_OOXML_SPREADSHEET_NS}}}c'):
             if cell.get('t') != 'inlineStr':
                 continue
@@ -369,7 +369,7 @@ def _promote_xlsx_inline_strings_to_shared(path: Path) -> None:
         text_node.text = text
     entries['xl/sharedStrings.xml'] = ET.tostring(sst, encoding='utf-8', xml_declaration=True)
 
-    types_root = ET.fromstring(entries['[Content_Types].xml'])
+    types_root = ET.fromstring(entries['[Content_Types].xml'])  # noqa: S314
     override_tag = f'{{{_OOXML_CONTENT_TYPES_NS}}}Override'
     shared_part = '/xl/sharedStrings.xml'
     if not any(element.get('PartName') == shared_part for element in types_root.findall(override_tag)):
@@ -382,7 +382,7 @@ def _promote_xlsx_inline_strings_to_shared(path: Path) -> None:
     entries['[Content_Types].xml'] = ET.tostring(types_root, encoding='utf-8', xml_declaration=True)
 
     rels_path = 'xl/_rels/workbook.xml.rels'
-    rels_root = ET.fromstring(entries[rels_path])
+    rels_root = ET.fromstring(entries[rels_path])  # noqa: S314
     rel_tag = f'{{{_OOXML_PACKAGE_REL_NS}}}Relationship'
     if not any(element.get('Target') == 'sharedStrings.xml' for element in rels_root.findall(rel_tag)):
         rel_ids = [

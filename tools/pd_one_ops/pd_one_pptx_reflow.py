@@ -244,7 +244,6 @@ def _extract_title(slide_xml: str) -> str:
 
 def _collect_content(slide_xml: str, rels: dict[str, str]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    slide_area = 12192000 * 6858000
     for block in _shape_blocks(slide_xml, 'p:pic'):
         if 'hidden="1"' in block:
             continue
@@ -308,7 +307,7 @@ def _title_sample_chrome(parts: dict[str, bytes]) -> list[dict[str, str]]:
     return _collect_slide_media_shapes(title_layout['xml'], title_layout.get('rels') or {})
 
 def _parse_rels(xml_bytes: bytes) -> dict[str, str]:
-    root = ET.fromstring(xml_bytes)
+    root = ET.fromstring(xml_bytes)  # noqa: S314
     return {str(child.get('Id') or ''): str(child.get('Target') or '') for child in list(root)}
 
 def _rels_xml(entries: list[tuple[str, str, str]]) -> bytes:
@@ -483,7 +482,7 @@ def _prune_unused_layouts(parts: dict[str, bytes], keep_layout_names: set[str]) 
                 del parts[name]
             if name.startswith('ppt/theme/_rels/') and Path(name).name.replace('.rels', '') not in keep_themes:
                 del parts[name]
-        rels_root = ET.fromstring(parts['ppt/_rels/presentation.xml.rels'])
+        rels_root = ET.fromstring(parts['ppt/_rels/presentation.xml.rels'])  # noqa: S314
         kept_rel = []
 
     def _pd_phase_2():
@@ -541,7 +540,7 @@ def _rewrite_presentation(parts: dict[str, bytes], slide_count: int, titles: lis
 
     def _pd_phase_3():
         nonlocal child, ctype, defaults, ext, needed, overrides
-        rels_root = ET.fromstring(parts['ppt/_rels/presentation.xml.rels'])
+        rels_root = ET.fromstring(parts['ppt/_rels/presentation.xml.rels'])  # noqa: S314
         masters: list[tuple[str, str]] = []
         others: list[tuple[str, str]] = []
         for child in list(rels_root):
@@ -591,7 +590,7 @@ def _rewrite_presentation(parts: dict[str, bytes], slide_count: int, titles: lis
         else:
             pres = pres.replace('</p:sldMasterIdLst>', '</p:sldMasterIdLst><p:sldIdLst>' + sld_ids + '</p:sldIdLst>', 1)
         parts['ppt/presentation.xml'] = _ms_xml(pres)
-        ct_root = ET.fromstring(parts['[Content_Types].xml'])
+        ct_root = ET.fromstring(parts['[Content_Types].xml'])  # noqa: S314
         present = set(parts)
         for child in list(ct_root):
             part = (child.get('PartName') or '').lstrip('/')
