@@ -709,8 +709,14 @@ def test_explicit_valid_server_url_is_applied_stripped():
     assert env["BWS_SERVER_URL"] == "https://vault.bitwarden.eu"
 
 
-_RATE_LIMITED = ("Error: Received error message from server: [429 Too Many Requests] "
-                 "{\"message\":\"Slow down! Too many requests. Try again in 1s.\"}")
+def _rate_limited_stderr(retry_seconds: int) -> str:
+    return (
+        "Error: Received error message from server: [429 Too Many Requests] "
+        f'{{"message":"Slow down! Too many requests. Try again in {retry_seconds}s."}}'
+    )
+
+
+_RATE_LIMITED = _rate_limited_stderr(1)
 
 
 def test_rate_limited_fetch_is_retried_with_growing_backoff(monkeypatch, tmp_path):
@@ -720,8 +726,11 @@ def test_rate_limited_fetch_is_retried_with_growing_backoff(monkeypatch, tmp_pat
     home.mkdir()
     fake_binary = tmp_path / "bws"
     fake_binary.write_text("")
-    replies = [mock.Mock(returncode=1, stdout="", stderr=_RATE_LIMITED)] * 2 + [
-        mock.Mock(returncode=0, stdout=_fake_bws_payload([{"key": "K1", "value": "v1"}]), stderr="")]
+    replies = [
+        mock.Mock(returncode=1, stdout="", stderr=_rate_limited_stderr(1)),
+        mock.Mock(returncode=1, stdout="", stderr=_rate_limited_stderr(2)),
+        mock.Mock(returncode=0, stdout=_fake_bws_payload([{"key": "K1", "value": "v1"}]), stderr=""),
+    ]
     calls = []
 
     def run(*args, **kwargs):
