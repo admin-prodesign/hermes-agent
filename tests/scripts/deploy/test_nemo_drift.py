@@ -152,6 +152,9 @@ def test_batch_hash_object_calls_scale_with_attr_groups_not_files(mixed_eol_repo
     assert len(hashed) == len(items)
     hash_object = [argv for argv in calls if "hash-object" in argv]
     assert hash_object
-    assert all("--stdin-paths" in argv for argv in hash_object)
-    assert len(hash_object) == len(groups)
+    stdin_paths = [argv for argv in hash_object if "--stdin-paths" in argv]
+    per_path = [argv for argv in hash_object if any(a.startswith("--path=") for a in argv)]
+    # CRLF groups fall back to per-file ``--path`` when batched stdin-paths disagrees (git 2.56+).
+    assert len(stdin_paths) + len(per_path) == len(hash_object)
+    assert len(hash_object) >= len(groups)
     assert len(hash_object) < len(items)

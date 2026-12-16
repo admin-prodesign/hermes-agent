@@ -149,6 +149,31 @@ def _synthetic_attributes(values: tuple[str, ...]) -> str:
     return ("* " + " ".join(tokens) + "\n") if tokens else ""
 
 
+def _hash_group_per_file(
+    mirror: Path, group_items: list[tuple[str, Path]], *, timeout: float,
+) -> dict[str, str]:
+    return {
+        rel: worktree_blob_hash(mirror, rel, path, timeout=timeout) for rel, path in group_items
+    }
+
+
+def _stdin_paths_matches_per_file(
+    mirror: Path, group_items: list[tuple[str, Path]], attr_file: Path, *, timeout: float, run: GitRun,
+) -> bool:
+    """``hash-object --stdin-paths`` can disagree with per-file ``--path`` on CRLF (git 2.56+)."""
+    try:
+        batched = _hash_stdin_paths(mirror, group_items, attr_file, timeout=timeout, run=run)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return False
+    for rel, path in group_items:
+        try:
+            if batched.get(rel) != worktree_blob_hash(mirror, rel, path, timeout=timeout):
+                return False
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            return False
+    return True
+
+
 def attribute_groups(
     mirror: Path, sha: str, rels: list[str], *, timeout: float = 60.0, run: GitRun | None = None,
 ) -> dict[tuple[str, ...], list[str]]:
@@ -221,10 +246,16 @@ def worktree_blob_hashes(
     with tempfile.TemporaryDirectory(prefix="nemo-drift-attrs-") as raw:
         attr_file = Path(raw) / "attributes"
         for key, rels in groups.items():
+            group_items = [(rel, by_rel[rel]) for rel in rels]
             attr_file.write_text(_synthetic_attributes(key), encoding="utf-8")
-            hashes.update(_hash_stdin_paths(
-                mirror, [(rel, by_rel[rel]) for rel in rels], attr_file, timeout=timeout, run=git,
-            ))
+            if _stdin_paths_matches_per_file(
+                mirror, group_items, attr_file, timeout=timeout, run=git,
+            ):
+                hashes.update(_hash_stdin_paths(
+                    mirror, group_items, attr_file, timeout=timeout, run=git,
+                ))
+            else:
+                hashes.update(_hash_group_per_file(mirror, group_items, timeout=timeout))
     return hashes
 
 
