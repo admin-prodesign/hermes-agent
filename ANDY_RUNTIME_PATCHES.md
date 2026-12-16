@@ -8,12 +8,46 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v1.0.3` (NousResearch/hermes-agent), annotated `be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`, peeled `0d1146454c1f98757ec420f14ab480c29dc8367e` |
-| Before (fork main) | `bc8d7f8c0ce8d37629c476b731c4d30f6321021a` (v1.0.2 overlay, PR #159, plus the GitHub-hosted runner fallback). |
-| After (rebase merge) | `64853885c04e4720a79287faef0c98b5f4935421` — first parent the peeled tag `0d1146454c1f`, second parent `bc8d7f8c0c`. |
-| Previous overlay | `v1.0.2` peeled `750c82d8c6ea29fe0d431cd71d4baef86692eb64` (PR #159). Annotated tag `1b2bfa83bc7b66bfeafaacacaf711e560df19ee6`. |
-| Method | checkout the peeled tag, branch `overlay/v1.0.3`, then `git merge --no-ff origin/main`. `v1.0.2` is an ancestor of `v1.0.3`, so no `-s ours` step. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
-| Recorded before state | HEAD `bc8d7f8c0c`; dirty list empty on this run. Andy approved the cutover on 2026-12-13. |
+| Destination tag | official `v1.0.4` (NousResearch/hermes-agent), annotated `1afa1d5329a971289fd52f00210d4b4b98e85da6`, peeled `3158e0779add50282a6fa69e16e4eb2a26a9a623` |
+| Before (fork main) | `71d0b9d2f6530a9fcaf6c4687cf3c47f8baad70c` (v1.0.3 overlay, PR #162). |
+| After (rebase merge) | `2a6733d06d2271f3ab58f1fb5808fc291c175ac4` — first parent the peeled tag `3158e0779a`, second parent `71d0b9d2f6`. |
+| Previous overlay | `v1.0.3` peeled `0d1146454c1f98757ec420f14ab480c29dc8367e` (PR #162). Annotated tag `be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`. |
+| Method | checkout the peeled tag, branch `overlay/v1.0.4`, then `git merge --no-ff origin/main`. `v1.0.3` is an ancestor of `v1.0.4`, so no `-s ours` step. A canary tag sits on the same commit (`canary.20261214T150348Z-v1.0.4`); it is ignored. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
+| Recorded before state | HEAD `71d0b9d2f6`; dirty list empty on this run. Andy approved the cutover on 2026-12-16. |
+
+## KEEP scorecard (v1.0.4 rebase)
+
+Conflicted, kept. None were skipped. DROP none. UPSTREAM-NOW none.
+
+| Surface | Result |
+|---|---|
+| `.github/workflows/desktop-bundle-smoke.yml` | v1.0.4 runs Windows legs on GitHub-hosted `windows-2025` (Blacksmith Windows denies CreateProcess on the installed MSIX). House owner gate stays (`github.repository_owner == 'NousResearch'`), and the fork fallback stays `ubuntu-24.04` / `ubuntu-24.04-arm` / `windows-latest`. The NousResearch Windows label is `windows-2025`, not the old Blacksmith Windows label. |
+| `.github/workflows/install-e2e-windows-bundled.yml` | Same split. House owner gate stays. NousResearch uses v1.0.4's `windows-2025` (arm stays `windows-latest-32-arm-core`). Fork fallback stays `windows-latest`. |
+| `apps/docs/src/lib/navigation-data.ts` | v1.0.4 replaced the hand-written sidebar with Fumadocs `meta.json` and left this file as the `navigationLabel` helper. The helper stays. The house page `user-guide/pd-one-safe-ops` is registered in `apps/docs/content/en/user-guide/meta.json` between `profile-distributions` and `multi-profile-gateways`. Upstream pages that the old sidebar also named (`nemo-relay`, `run-nemotron-3-ultra-free`) are already in the v1.0.4 meta files. |
+
+`_config_version` becomes **59**. Migration 58 → 59 deletes `voice.gpt_live.model` when it is still the old default `gpt-live-1`, so the call follows the new default `gpt-live-1.1`. Any other saved model is kept. Set `voice.gpt_live.model: gpt-live-1` again after upgrade to pin the deprecated model. New or changed defaults a running install picks up only when the key is absent from its `config.yaml`:
+
+- `goals.max_turns`: `20` → `250`.
+- `plugins.auto_apply`: `false` → `true` (unattended catalog/git plugin apply; `hermes plugins auto-update off` turns it off).
+- `plugins.require_https_downloads`: new, default `false`.
+- `runtime.disk_reserve_mb`: new, default `16`.
+- `worktree_min_free_gb`: new, default `2` (`0` turns the free-space gate off).
+- `agent.audio_input_mode` and `agent.video_input_mode`: new, default `auto`. `agent.image_input_mode` stays `auto`.
+- `voice.gpt_live.model`: default `gpt-live-1` → `gpt-live-1.1` (migration 59 drops a saved `gpt-live-1`).
+
+Dependency delta `v1.0.3` → `v1.0.4`: no package pin change. `pyproject.toml` adds pytest `faulthandler_timeout = 240`. `uv.lock`, `pm/lock.json`, `pnpm-lock.yaml`, `requires-python`, `.python-version`, and `.nvmrc` are unchanged between the tags. No install extra was added or removed. House `[nemo]` pins are unchanged versus fork main. `uv sync --frozen --dry-run` with extras `all` and `nemo` plus groups `dev` and `test` resolves 144 packages.
+
+Removed-name scan (`v1.0.3` → `v1.0.4`): 6 deleted Python modules (`apps/docs/scripts/generate-llms-txt.py`, `gateway/pool_claim.py`, `hermes_cli/shared_profile_warning.py`, `hermes_cli/web_routers/pool_claim.py`, and the two tests that covered the docs generator and the shared-profile warning), 0 git renames (`gateway/pool_claim.py` became the `gateway/pool_claim/` package), 0 classes gone from the tree, 67 public module-level defs gone from the tree (mostly tests of those deleted modules), 0 enum members, 0 extras, 0 console scripts. No KEEP-file hit. House still imports `hermes_cli.pool_claim`, which remains.
+
+Fork-only workflow fixes on main stay. Nothing in DROP or UPSTREAM-NOW was replayed.
+
+Post-merge, `scripts/check` failed three guards that compare this tree with fork main:
+
+- `pm/nix_admission.py` is a v1.0.4 install-root site (the Nix package is the tree executing the file). The house baseline did not name it. It is now baselined at 1, with that reason.
+- `tools.pd_one_safe_ops`, `tools.pd_one_wiki_tools`, and `tools.worker_scheduling_execution_tool` call `registry.register()` at import and were absent from `_TOOL_MODULES`, so discovery never loaded them. They are listed now. Their toolsets stay off the core set (`pdone_safe_ops_builtin`, `pd_one_wiki`, `worker_scheduling_execution`).
+- `CommandPaletteBody` was 4 lines over the 300-line cap after v1.0.4's archived-session filter. The filter stays; it is one line so the function is back at the cap.
+
+`python scripts/check --only install-root,tool-discovery,health` then passed (0 blocking). Advisory findings were already on the tree.
 
 ## KEEP scorecard (v1.0.3 rebase)
 
@@ -197,9 +231,9 @@ Historical reference — eleven content conflicts; see git history at `7119fda28
 
 None. Nothing in those classes was replayed, because there is nothing in those classes.
 
-## Schema / `_config_version`
+## Schema / `_config_version` (v1.0.0-era note)
 
-`_config_version` on this tree is **57** (`hermes_cli/config_defaults.py`). Fork main was **56**. The only new migration is 56 → 57: `delegation.max_iterations` is removed when it is still the old default `250` (unlimited, same as `agent.max_turns`). A value a profile set itself is kept. No config keys were removed. New keys that deep-merge: `onboarding.step`, `plugins.mcp_tools`.
+The current stamp is in the v1.0.4 scorecard above (**59**). At the v1.0.0 overlay this tree was **57** (`hermes_cli/config_defaults.py`). Fork main was **56**. The only new migration is 56 → 57: `delegation.max_iterations` is removed when it is still the old default `250` (unlimited, same as `agent.max_turns`). A value a profile set itself is kept. No config keys were removed. New keys that deep-merge: `onboarding.step`, `plugins.mcp_tools`.
 
 This rebase does not edit host or profile configs, does not set `prompt_caching.cache_ttl`, and does not replace `jobs.json`. pdneo and pdone pick up migration 57 on first startup if their stamp is below 57. They need a hand edit only if they were relying on the implicit 250 iteration cap and want that cap to stay: set `delegation.max_iterations` to a number that is not the stale default before upgrade, or set it again after the migration clears 250.
 
