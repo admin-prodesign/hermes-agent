@@ -84,11 +84,14 @@ def blob_hash(path: Path) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324
 
 
-def _git(argv: list[str], timeout: float, *, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+def _git(
+    argv: list[str], timeout: float, *, stdin: bytes | None = None,
+    cwd: str | os.PathLike[str] | None = None,
+) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["GIT_ATTR_NOSYSTEM"] = "1"
     return subprocess.run(
-        argv, input=stdin, capture_output=True, timeout=timeout, check=False, env=env,
+        argv, input=stdin, capture_output=True, timeout=timeout, check=False, env=env, cwd=cwd,
     )
 
 
@@ -172,11 +175,16 @@ def attribute_groups(
 def _hash_stdin_paths(
     mirror: Path, items: list[tuple[str, Path]], attr_file: Path, *, timeout: float, run: GitRun,
 ) -> dict[str, str]:
-    payload = "".join(f"{path}\n" for _, path in items).encode("utf-8", "surrogateescape")
+    file_paths = [path.resolve() for _, path in items]
+    root = Path(os.path.commonpath([str(p) for p in file_paths]))
+    if root.is_file():
+        root = root.parent
+    # Repo-relative paths + cwd match ``hash-object --path=<rel>`` (absolute stdin-paths diverge on git 2.56+).
+    payload = "".join(f"{rel}\n" for rel, _ in items).encode("utf-8", "surrogateescape")
     completed = run(
         ["git", "--git-dir", str(mirror), "-c", f"core.attributesFile={attr_file}",
          "hash-object", "--stdin-paths"],
-        timeout, stdin=payload,
+        timeout, stdin=payload, cwd=root,
     )
     if completed.returncode != 0:
         raise _git_error(completed, "git hash-object --stdin-paths failed")

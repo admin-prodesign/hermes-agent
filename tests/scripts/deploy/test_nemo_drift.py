@@ -141,11 +141,11 @@ def test_batch_hash_object_calls_scale_with_attr_groups_not_files(mixed_eol_repo
 
     calls: list[list[str]] = []
 
-    def spy(argv: list[str], timeout: float, *, stdin: bytes | None = None):
+    def spy(argv: list[str], timeout: float, *, stdin: bytes | None = None, cwd=None):
         calls.append(argv)
         return subprocess.run(
             argv, input=stdin, capture_output=True, timeout=timeout, check=False,
-            env={**os.environ, "GIT_ATTR_NOSYSTEM": "1"},
+            env={**os.environ, "GIT_ATTR_NOSYSTEM": "1"}, cwd=cwd,
         )
 
     hashed = worktree_blob_hashes(mirror, sha, items, run=spy)
