@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from packaging.requirements import Requirement
 
-from scripts.deploy.nemo.extras import DIST, declared, missing
+from scripts.deploy.nemo.extras import DIST, declared, missing, provides_extras
 from scripts.deploy.nemo.manifest import write_manifest
 from scripts.deploy.nemo.rollout import (
     Restart, Stage, plan_stages, restart_when_idle, restarts_from, rollback_restarts,
@@ -238,7 +238,7 @@ def _release(releases: Path, name: str) -> Path:
 
 def _satisfied_extra() -> str:
     """An extra this interpreter fully installs, so the gate's requirement check can pass."""
-    for extra in metadata.metadata(DIST).get_all("Provides-Extra") or []:
+    for extra in provides_extras():
         if not missing(declared([extra])):
             return extra
     pytest.skip("no extra of hermes-agent is fully installed in this interpreter")

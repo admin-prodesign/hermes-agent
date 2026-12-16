@@ -21,6 +21,7 @@ from hermes_cli.webapp import webapp_dist_dir
 from scripts.deploy.nemo.cli import main
 from scripts.deploy.nemo.drift import _is_build_output
 from scripts.deploy.nemo.webapp_bundle import WEBAPP_BUNDLE_INDEX, webapp_bundle_problem
+from tests.scripts.deploy.idle_gateway import serve_gateway
 
 ROOT = Path(__file__).resolve().parents[3]
 CUTOVER = ROOT / "scripts" / "deploy" / "nemo" / "cutover.sh"
@@ -186,6 +187,10 @@ def _run_cutover(home: Path, unit_dir: Path) -> subprocess.CompletedProcess[str]
     for db in (home / "state.db", home / "profiles" / "pdone" / "state.db"):
         db.parent.mkdir(parents=True, exist_ok=True)
         sqlite3.connect(db).close()
+    # Cutover's idle gate treats a missing control socket as busy; without these,
+    # ``poll_until_quiet`` sleeps until the subprocess timeout.
+    serve_gateway(home)
+    serve_gateway(home / "profiles" / "pdone")
     env = os.environ.copy()
     env["HERMES_HOME"] = str(home)
     env["NEMO_PYTHON"] = sys.executable

@@ -52,6 +52,7 @@ hold_deploy_lock() {
     inherited)
       export NEMO_DEPLOY_LOCK_FD="${nemo_lock_fd}"
       if [[ "${NEMO_AUTODEPLOY_WORKER:-}" == "1" ]]; then
+        # shellcheck disable=SC2034 -- read by cutover.sh after sourcing common.sh
         nemo_deploy_from_worker=1
       fi
       ;;

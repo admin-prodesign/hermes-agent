@@ -88,7 +88,7 @@ async def test_gateway_titles_original_request_without_changing_model_input(tmp_
     defaults = TurnContext()
     display = SimpleNamespace(**{name: getattr(defaults, name) for name in runner._DISPLAY_TO_TURN_CTX})
     display.platform_key = "discord"
-    display.resolve_display_setting = lambda *args: False
+    display.resolve_display_setting = lambda *args, **kwargs: False
     runner._run_agent_display_settings = lambda source: display
 
     def run_without_delivery(ctx, worker, *args):
