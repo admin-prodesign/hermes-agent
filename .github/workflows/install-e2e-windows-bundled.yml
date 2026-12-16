@@ -68,9 +68,9 @@ jobs:
     name: Windows packaged bundle (open-app-update)
     if: github.repository_owner == 'NousResearch' && (inputs.install-method == 'packaged-app' && inputs.update-method == 'open-app-update')
     # GitHub-hosted on purpose: Blacksmith Windows runners can deny CreateProcess on the installed
-    # MSIX exe under C:\Program Files\WindowsApps ("Access is denied."). The fork fallback stays
-    # windows-latest when the owner gate is absent.
-    runs-on: "${{ github.repository_owner == 'NousResearch' && (inputs.bundle-arch == 'arm64' && 'windows-latest-32-arm-core' || 'windows-2025') || 'windows-latest' }}"
+    # MSIX exe under C:\Program Files\WindowsApps ("Access is denied."). Arm64 stays on an arm
+    # label even when the owner gate is absent, so the leg cannot land on an x64 runner.
+    runs-on: "${{ inputs.bundle-arch == 'arm64' && 'windows-latest-32-arm-core' || 'windows-2025' }}"
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1

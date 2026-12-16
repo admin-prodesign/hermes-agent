@@ -148,9 +148,9 @@ def emit_wiki_update_candidate(
 EMIT_WIKI_UPDATE_CANDIDATE_SCHEMA = {
     "name": "emit_wiki_update_candidate",
     "description": (
-        "PD One/Hermes-only: emit a structured company-wiki update candidate "
-        "from Mattermost conversation context. This does not edit canonical wiki "
-        "pages; Hermes/PD Neo intake validates, reviews, and applies separately."
+        "Emit a company-wiki update candidate. "
+        "This does not edit canonical wiki pages. Hermes/PD Neo intake validates, "
+        "reviews, and applies it from Mattermost context."
     ),
     "parameters": {
         "type": "object",

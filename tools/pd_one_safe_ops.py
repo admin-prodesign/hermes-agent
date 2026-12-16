@@ -307,9 +307,9 @@ registry.register(
     schema={
         "name": "pd_one_hr_private_lookup",
         "description": (
-            "Return withheld HRS private columns only when the current Mattermost "
-            "destination is an HR or admin DM, or a channel whose members all have "
-            "those roles. The destination is the bound session, not an argument."
+            "Return withheld HRS columns only for an HR or admin destination. "
+            "The Mattermost destination must be an HR or admin DM, or a channel "
+            "whose members all have those roles. It is the bound session, not an argument."
         ),
         "parameters": {
             "type": "object",
