@@ -21,6 +21,19 @@ from scripts.deploy.nemo.drift import (
 _GITATTRS = "*.py text eol=lf\n*.ps1 text eol=crlf\n"
 
 
+def _release_bytes(work: Path, sha: str, rel: str) -> bytes:
+    """Work-tree bytes for *rel* at *sha*, with CRLF line endings for ``*.ps1``.
+
+    ``git show`` may already expand ``eol=crlf`` blobs to CRLF (git 2.56+); blind
+    ``\\n`` → ``\\r\\n`` substitution would double-encode and break drift hashing.
+    """
+    raw = subprocess.check_output(["git", "-C", str(work), "show", f"{sha}:{rel}"])
+    if not rel.endswith(".ps1"):
+        return raw
+    text = raw.decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
+
+
 def _git(cwd: Path, *args: str) -> str:
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
@@ -68,9 +81,7 @@ def mixed_eol_repo(tmp_path: Path):
     for rel, (mode, _obj) in tree_blobs(mirror, sha).items():
         dest = release / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(subprocess.check_output(["git", "-C", str(work), "show", f"{sha}:{rel}"]))
-        if rel.endswith(".ps1"):
-            dest.write_bytes(dest.read_bytes().replace(b"\n", b"\r\n"))
+        dest.write_bytes(_release_bytes(work, sha, rel))
         assert mode != GIT_LINK_MODE
     items = [(rel, release / rel) for rel, _meta in sorted(tree_blobs(mirror, sha).items())]
     return work, mirror, sha, release, items
