@@ -20,7 +20,11 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from tools.pd_one_ops import pd_one_pptx_reflow as reflow_mod
+from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
+from pptx.oxml.ns import qn
+
 from tools.pd_one_ops.pd_one_pptx_ops import (
+    DEFAULT_FOOTER_TEXT,
     INPUT_ROOTS,
     OUTPUT_ROOTS,
     _is_within,
@@ -339,10 +343,6 @@ def _shape_text_is_source_mark_only(shape: Any) -> bool:
 
 def _scrub_source_page_marks(slide: Any) -> int:
     """Remove source-page notes from the slide; never add or keep 原稿第 / 來源：第."""
-    from pptx.enum.shapes import PP_PLACEHOLDER
-
-    from tools.pd_one_ops.pd_one_pptx_ops import DEFAULT_FOOTER_TEXT
-
     removed = 0
     for shape in list(slide.shapes):
         if _shape_text_is_source_mark_only(shape):
@@ -405,8 +405,6 @@ def _bounds_overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) 
 
 
 def _slide_visual_shapes(slide: Any) -> list[Any]:
-    from pptx.enum.shapes import MSO_SHAPE_TYPE
-
     shapes: list[Any] = []
     for shape in slide.shapes:
         if shape.shape_type in {MSO_SHAPE_TYPE.PICTURE, MSO_SHAPE_TYPE.CHART}:
@@ -451,8 +449,6 @@ def _split_overlapping_visuals(prs: Any) -> int:
 
 
 def _clear_subtitle_title_duplicate(slide: Any) -> None:
-    from pptx.enum.shapes import PP_PLACEHOLDER
-
     title_text = ''
     if slide.shapes.title is not None and getattr(slide.shapes.title, 'has_text_frame', False):
         title_text = (slide.shapes.title.text or '').strip()
@@ -472,8 +468,6 @@ def _clear_subtitle_title_duplicate(slide: Any) -> None:
 
 
 def _refresh_slide_number_fields(prs: Any) -> None:
-    from pptx.oxml.ns import qn
-
     for index, slide in enumerate(prs.slides, start=1):
         for fld in slide._element.iter(qn('a:fld')):
             if (fld.get('type') or '').lower() != 'slidenum':

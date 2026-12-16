@@ -632,8 +632,6 @@ def test_repair_does_not_add_source_page_labels(pdone_roots):
 
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
 def test_overlapping_pictures_split_across_slides(pdone_roots):
-    from pptx.enum.shapes import MSO_SHAPE_TYPE
-
     source = pdone_roots / "artifacts/overlap_split_src.pptx"
     prs = Presentation()
     slide = prs.slides.add_slide(prs.slide_layouts[6])
