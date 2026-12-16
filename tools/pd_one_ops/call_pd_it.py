@@ -3,7 +3,6 @@
 from __future__ import annotations
 import logging
 from tools.pd_one_ops.subprocess_env import hermes_local_cli_env
-from tools.pd_one_ops.subprocess_env import hermes_local_cli_env
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import argparse
 import json
