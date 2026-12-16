@@ -31,7 +31,7 @@ def _requires(dist: str) -> list[str]:
     try:
         return list(metadata.requires(dist) or [])
     except metadata.PackageNotFoundError:
-        data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8-sig"))
         project = data.get("project") or {}
         if canonicalize_name(str(project.get("name") or "")) != canonicalize_name(dist):
             raise
@@ -83,7 +83,7 @@ def provides_extras(dist: str = DIST) -> list[str]:
     try:
         return list(metadata.metadata(dist).get_all("Provides-Extra") or [])
     except metadata.PackageNotFoundError:
-        data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8-sig"))
         project = data.get("project") or {}
         if canonicalize_name(str(project.get("name") or "")) != canonicalize_name(dist):
             return []
