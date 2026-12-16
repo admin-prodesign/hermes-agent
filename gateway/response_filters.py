@@ -371,6 +371,38 @@ def reply_expected_metadata(reply_expected: Optional[bool]) -> dict:
     return {} if reply_expected is None else {"reply_expected": reply_expected}
 
 
+_INVENTED_ROOM_REFUSAL_CHAT_PATTERNS = (
+    re.compile(r"(?is)\bthis\s+(?:chat|channel|room)\s+(?:can(?:not|'t)|cannot)\b"),
+    re.compile(r"(?is)\b(?:can(?:not|'t)|cannot)\s+(?:do|change|edit|update|write)\b.{0,120}\b(?:this\s+)?(?:chat|channel|room)\b"),
+    re.compile(r"(?is)\btell\s+me\s+to\s+restart\b"),
+    re.compile(r"(?is)\brestart\b.{0,80}\b(?:unlock|enable|access)\b"),
+    re.compile(r"(?is)\b(?:tool|tools)\b.{0,60}\b(?:not\s+)?(?:available|enabled|allowed)\b.{0,60}\b(?:this\s+)?(?:chat|channel|room)\b"),
+)
+
+_REAL_PD_ONE_SENDER_DENY_PATTERNS = (
+    re.compile(r"(?is)\bsender\s+policy\s+den(?:y|ies)\b"),
+    re.compile(r"(?is)\bnot\s+allowed\s+by\s+(?:your|the)\s+policy\b"),
+    re.compile(r"(?is)\bwritten\s+(?:channel\s+)?block\b"),
+    re.compile(r"(?is)\bchannel[\s-]specific\s+instructions\b.{0,80}\bblock"),
+)
+
+
+def looks_like_pd_one_invented_room_refusal(response: Any) -> bool:
+    """True when the model claims the room/chat cannot do work or needs a restart to unlock tools."""
+    text = response.strip() if isinstance(response, str) else ""
+    if not text:
+        return False
+    return any(pattern.search(text) for pattern in _INVENTED_ROOM_REFUSAL_CHAT_PATTERNS)
+
+
+def is_pd_one_real_sender_policy_deny(response: Any) -> bool:
+    """True for an explicit sender-policy or written-channel-block deny (still delivered)."""
+    text = response.strip() if isinstance(response, str) else ""
+    if not text:
+        return False
+    return any(pattern.search(text) for pattern in _REAL_PD_ONE_SENDER_DENY_PATTERNS)
+
+
 def is_partial_silence_marker(text: Any) -> bool:
     """True while streamed ``text`` could still resolve to a silence marker.
 

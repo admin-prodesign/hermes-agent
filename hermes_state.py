@@ -415,6 +415,44 @@ class _SessionDB:
                                primary=session_id, sessions_dir=sessions_dir)
         return bool(removed)
 
+    @_held
+    def delete_sessions(
+        self, session_ids: "list[str]", sessions_dir: "Optional[Path]" = None,
+        exclude_active_write_guards: "bool" = False, include_compression_chain: "bool" = False,
+    ) -> "int":
+        """Delete each id with :meth:`delete_session`'s store write, then collect retired media once.
+
+        Returns how many distinct requested ids were removed. Each delete commits on its own, so a
+        process killed mid-batch keeps the earlier deletes; their media candidates stay recorded and
+        the next delete or prune collects them. :meth:`delete_session` is unchanged and still collects
+        after every call. Pass a sequence of ids, not one string.
+        """
+        from session_retention import after_sessions_removed
+
+        if isinstance(session_ids, (str, bytes)):
+            raise TypeError("delete_sessions takes a sequence of session ids")
+        ids = list(dict.fromkeys(sid for sid in session_ids if isinstance(sid, str) and sid))
+        removed = []
+        deleted = 0
+        finished = False
+        try:
+            for session_id in ids:
+                gone = self._store.sessions.delete(
+                    session_id, refuse_guarded=exclude_active_write_guards,
+                    include_compression_chain=include_compression_chain, media_root=_media_root())
+                if gone:
+                    deleted += 1
+                    removed.extend(gone)
+            finished = True
+        finally:
+            # One messages-table pass for every candidate the batch retired, including a batch whose
+            # ids were already gone: a loop of delete_session would have scanned on each call.
+            if ids and (removed or finished):
+                after_sessions_removed(
+                    self._store, self._store.scope.profile_dir, removed, reason="delete",
+                    primary=ids[0] if len(ids) == 1 else None, sessions_dir=sessions_dir)
+        return deleted
+
     # -- messages --------------------------------------------------------------------------
     @_held
     def append_message(

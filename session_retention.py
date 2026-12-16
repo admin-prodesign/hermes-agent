@@ -1,6 +1,6 @@
 """Post-commit work of the session delete, prune and archive verbs, and the automatic archive and prune passes, over the persistence contracts.
 
-A delete or prune verb returns the ids it removed; its caller runs ``after_sessions_removed`` right after the verb commits: the ``on_session_delete`` plugin hook, then retired-media collection, then transcript-file removal. An archive that hid rows runs ``emit_session_deleted`` with ``reason="archive"``. The plugin dispatch, the media release and the spillover reference scan are application services, imported where they run.
+A delete or prune verb returns the ids it removed; its caller runs ``after_sessions_removed`` right after the verb commits: the ``on_session_delete`` plugin hook, then retired-media collection, then transcript-file removal. An archive that hid rows runs ``emit_session_deleted`` with ``reason="archive"``. A caller deleting many sessions (``SessionDB.delete_sessions``) runs that collection once after the batch; ``delete_session`` still runs it after every call. The plugin dispatch, the media release and the spillover reference scan are application services, imported where they run.
 """
 
 from __future__ import annotations

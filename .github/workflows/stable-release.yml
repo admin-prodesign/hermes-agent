@@ -73,7 +73,8 @@ jobs:
     permissions:
       contents: write
       actions: read
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     outputs:
       claim-tag: ${{ steps.admit.outputs.claim-tag }}
       claim-object: ${{ steps.admit.outputs.claim-object }}
@@ -129,7 +130,7 @@ jobs:
   ci:
     name: Full CI pipeline
     needs: admit
-    if: fromJSON(needs.admit.outputs.jobs)['ci']
+    if: github.repository_owner == 'NousResearch' && (fromJSON(needs.admit.outputs.jobs)['ci'])
     permissions:
       contents: read
       pull-requests: write
@@ -147,7 +148,7 @@ jobs:
     # tests still runs this job with its tests off. It builds alongside the
     # gates; only the acceptance join waits for CI.
     if: >-
-      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['docker']
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['docker']
     uses: ./.github/workflows/docker.yml
     secrets: inherit
     with:
@@ -160,7 +161,7 @@ jobs:
   nix:
     needs: admit
     # The claim's policy removes it, not a gate it happens to need.
-    if: fromJSON(needs.admit.outputs.jobs)['nix']
+    if: github.repository_owner == 'NousResearch' && (fromJSON(needs.admit.outputs.jobs)['nix'])
     uses: ./.github/workflows/nix.yml
     with:
       commit: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
@@ -169,7 +170,7 @@ jobs:
 
   pm-bundle:
     needs: admit
-    if: fromJSON(needs.admit.outputs.jobs)['pm-bundle']
+    if: github.repository_owner == 'NousResearch' && (fromJSON(needs.admit.outputs.jobs)['pm-bundle'])
     uses: ./.github/workflows/pm-bundle.yml
     with:
       release: true
@@ -177,7 +178,7 @@ jobs:
 
   termux-checks:
     needs: admit
-    if: fromJSON(needs.admit.outputs.jobs)['termux-checks']
+    if: github.repository_owner == 'NousResearch' && (fromJSON(needs.admit.outputs.jobs)['termux-checks'])
     permissions:
       contents: read
       actions: read
@@ -189,7 +190,7 @@ jobs:
 
   windows-live:
     needs: admit
-    if: fromJSON(needs.admit.outputs.jobs)['windows-live']
+    if: github.repository_owner == 'NousResearch' && (fromJSON(needs.admit.outputs.jobs)['windows-live'])
     uses: ./.github/workflows/windows-venv-e2e.yml
     with:
       commit: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
@@ -198,7 +199,7 @@ jobs:
   install-e2e:
     name: Install and update E2E
     needs: admit
-    if: fromJSON(needs.admit.outputs.jobs)['install-e2e']
+    if: github.repository_owner == 'NousResearch' && (fromJSON(needs.admit.outputs.jobs)['install-e2e'])
     permissions:
       contents: read
       actions: read
@@ -218,9 +219,10 @@ jobs:
     # Run once before candidate builds instead of repeating multi-GB R2 verification
     # inside every per-target validate job. Checks out the trusted controller tree.
     if: >-
-      !cancelled() && needs.admit.result == 'success'
+      github.repository_owner == 'NousResearch'
+      && !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['archive-inputs']
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 60
     permissions:
@@ -243,7 +245,7 @@ jobs:
     needs: [admit, archive-inputs]
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
-      !cancelled() && needs.admit.result == 'success'
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success'
       && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-darwin-arm64']
     permissions:
@@ -269,7 +271,7 @@ jobs:
     needs: [admit, archive-inputs]
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
-      !cancelled() && needs.admit.result == 'success'
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success'
       && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-win32-arm64']
     permissions:
@@ -297,7 +299,7 @@ jobs:
     needs: [admit, archive-inputs]
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
-      !cancelled() && needs.admit.result == 'success'
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success'
       && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-win32-x64']
     permissions:
@@ -325,7 +327,7 @@ jobs:
     needs: [admit, candidates-win32-arm64, candidates-win32-x64]
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
-      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['candidates-win32-bundle']
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['candidates-win32-bundle']
       && (needs.candidates-win32-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-arm64'))
       && (needs.candidates-win32-x64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-x64'))
     permissions:
@@ -350,7 +352,7 @@ jobs:
     # Starts with the gates; the acceptance join is what requires CI.
     # Termux is off by default.
     if: >-
-      !cancelled() && needs.admit.result == 'success'
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success'
       && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-termux']
     permissions:
@@ -377,7 +379,8 @@ jobs:
     # Runs in parallel with transitions-darwin-arm64 / macos-packaged-arm64;
     # candidate-manifest and acceptance still require it to pass.
     if: >-
-      !cancelled() && needs.admit.result == 'success'
+      github.repository_owner == 'NousResearch'
+      && !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['smoke-darwin-arm64']
       && (needs.candidates-darwin-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-darwin-arm64'))
     permissions:
@@ -408,7 +411,8 @@ jobs:
     needs: [admit, candidates-win32-x64]
     # Starts as soon as win32-x64 stages without waiting for win32-arm64 or bundle assembly.
     if: >-
-      !cancelled() && needs.admit.result == 'success'
+      github.repository_owner == 'NousResearch'
+      && !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['smoke-win32-x64']
       && (needs.candidates-win32-x64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-x64'))
     permissions:
@@ -436,7 +440,8 @@ jobs:
     # Runs in parallel with candidates-win32-bundle and transitions-win32 / windows-packaged;
     # candidate-manifest and acceptance still require it to pass.
     if: >-
-      !cancelled() && needs.admit.result == 'success'
+      github.repository_owner == 'NousResearch'
+      && !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['smoke-win32-arm64']
       && (needs.candidates-win32-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-arm64'))
     permissions:
@@ -464,7 +469,7 @@ jobs:
     # Diagnostic only (scripts/releases/lanes.py DIAGNOSTIC_CALLS): off on default stable,
     # on for canaries, never in candidate-manifest, publish-canary, acceptance, or complete needs.
     if: >-
-      !cancelled() && needs.admit.result == 'success'
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success'
       && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-linux-x64']
     permissions:
@@ -487,7 +492,7 @@ jobs:
     # Diagnostic only (scripts/releases/lanes.py DIAGNOSTIC_CALLS): off on default stable,
     # on for canaries, never in candidate-manifest, publish-canary, acceptance, or complete needs.
     if: >-
-      !cancelled() && needs.admit.result == 'success'
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success'
       && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-linux-arm64']
     permissions:
@@ -508,9 +513,9 @@ jobs:
     name: Pin actual OLD and NEW signed packages (darwin-arm64)
     needs: [admit, candidates-darwin-arm64]
     if: >-
-      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['transitions-darwin-arm64']
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['transitions-darwin-arm64']
       && (needs.candidates-darwin-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-darwin-arm64'))
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     outputs:
       windows: ${{ steps.plan.outputs.windows }}
@@ -546,9 +551,9 @@ jobs:
     name: Pin actual OLD and NEW signed packages (win32)
     needs: [admit, candidates-win32-bundle]
     if: >-
-      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['transitions-win32']
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['transitions-win32']
       && (needs.candidates-win32-bundle.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-bundle'))
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     outputs:
       windows: ${{ steps.plan.outputs.windows }}
@@ -584,11 +589,11 @@ jobs:
     name: Stage verified stable candidate artifacts
     # Runs after every candidate build and native smoke (decision 23): a failed
     # smoke fails this job's RELEASE_NEEDS check and stages no manifest.
-    if: always() && fromJSON(needs.admit.outputs.jobs)['candidate-manifest']
+    if: github.repository_owner == 'NousResearch' && (always() && fromJSON(needs.admit.outputs.jobs)['candidate-manifest'])
     needs: [admit, candidates-darwin-arm64, candidates-win32-arm64,
             candidates-win32-x64, candidates-win32-bundle, candidates-termux,
             smoke-darwin-arm64, smoke-win32-arm64, smoke-win32-x64]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 90
     outputs:
@@ -624,8 +629,8 @@ jobs:
   windows-baseline:
     name: Pin the published OLD Windows packages
     needs: admit
-    if: fromJSON(needs.admit.outputs.jobs)['windows-baseline']
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch' && fromJSON(needs.admit.outputs.jobs)['windows-baseline']
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 10
     outputs:
       windows: ${{ steps.plan.outputs.windows }}
@@ -656,7 +661,7 @@ jobs:
     needs: [admit, windows-baseline]
     # Without a published stable baseline there is no OLD package to upgrade from, and an OLD
     # without the package-update drain (#168133) cannot update in-app (not-applicable).
-    if: fromJSON(needs.admit.outputs.jobs)['windows-packaged'] && !contains(fromJSON('["none", "not-applicable"]'), needs.windows-baseline.outputs.baseline)
+    if: github.repository_owner == 'NousResearch' && (fromJSON(needs.admit.outputs.jobs)['windows-packaged'] && !contains(fromJSON('["none", "not-applicable"]'), needs.windows-baseline.outputs.baseline))
     permissions:
       contents: read
       actions: read
@@ -689,9 +694,9 @@ jobs:
     name: Windows signed-package legs reached NEW
     needs: [admit, windows-baseline, windows-packaged]
     if: >-
-      always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['windows-packaged-wait']
+      github.repository_owner == 'NousResearch' && always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['windows-packaged-wait']
       && needs.windows-baseline.result == 'success' && !contains(fromJSON('["none", "not-applicable"]'), needs.windows-baseline.outputs.baseline)
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 10
     permissions:
       actions: read
@@ -723,7 +728,7 @@ jobs:
     # results: a retry that reuses the candidate build leaves a skipped ancestor, which the
     # implicit success() would inherit and skip this test with.
     if: >-
-      !cancelled() && needs.admit.result == 'success' && needs.transitions-darwin-arm64.result == 'success'
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.result == 'success' && needs.transitions-darwin-arm64.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['macos-packaged-arm64'] && needs.transitions-darwin-arm64.outputs.baseline != 'none'
     strategy:
       fail-fast: false
@@ -744,8 +749,8 @@ jobs:
   bootstrap-version:
     name: Bootstrap installer release identity
     needs: admit
-    if: fromJSON(needs.admit.outputs.jobs)['bootstrap-version']
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch' && (fromJSON(needs.admit.outputs.jobs)['bootstrap-version'])
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -777,7 +782,7 @@ jobs:
 
   acceptance:
     name: All release acceptance checks pass
-    if: always()
+    if: github.repository_owner == 'NousResearch' && (always())
     # Reading failed jobs' logs for the report is bounded (failure_report: 3 tries x 60 s).
     timeout-minutes: 20
     needs: [admit, ci, docker, nix, pm-bundle, termux-checks, windows-live, install-e2e,
@@ -787,7 +792,7 @@ jobs:
             candidate-manifest, transitions-darwin-arm64,
             transitions-win32, windows-packaged, macos-packaged-arm64,
             bootstrap-version, windows-baseline, windows-packaged-wait]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     # actions: read lists the run's jobs when a waiver is recorded (scripts/releases/waiver.py).
     permissions:
       contents: read
@@ -830,7 +835,7 @@ jobs:
     # B5: this job pushes only the immutable attempt-ref image tags; the
     # stable/latest aliases move in the ordered publication pass.
     needs: [admit, docker]
-    if: fromJSON(needs.admit.outputs.jobs)['publish-docker']
+    if: github.repository_owner == 'NousResearch' && (fromJSON(needs.admit.outputs.jobs)['publish-docker'])
     uses: ./.github/workflows/docker.yml
     secrets: inherit
     with:
@@ -847,7 +852,7 @@ jobs:
     # the test callers, so the run is publishable (`publishable`) while they still run.
     needs: [admit, candidate-manifest]
     if: >-
-      !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-bundles']
+      github.repository_owner == 'NousResearch' && !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-bundles']
       && needs.candidate-manifest.result == 'success'
     permissions:
       contents: write
@@ -876,8 +881,8 @@ jobs:
     # (else they would read this candidate as OLD and skip the signed-package tests); they are
     # waited for, not required.
     needs: [admit, docker, candidate-manifest, publish-docker, publish-bundles, transitions-win32, transitions-darwin-arm64]
-    if: always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['publishable']
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    if: github.repository_owner == 'NousResearch' && always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['publishable']
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 15
     steps:
@@ -924,10 +929,10 @@ jobs:
     # Store bundle is staged in the archive and never submitted.
     needs: [admit, candidate-manifest, acceptance]
     if: >-
-      !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-canary']
+      github.repository_owner == 'NousResearch' && !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-canary']
       && needs.candidate-manifest.result == 'success'
       && (needs.admit.outputs.require-green != 'true' || needs.acceptance.result == 'success')
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-32vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 120
     permissions:
@@ -996,12 +1001,12 @@ jobs:
     # publish-bundles, publication, complete, or track-canary-red.
     needs: [admit, candidates-linux-x64, candidates-linux-arm64, publish-canary]
     if: >-
-      always() && !cancelled()
+      github.repository_owner == 'NousResearch' && always() && !cancelled()
       && needs.admit.result == 'success'
       && needs.admit.outputs.policy == 'canary'
       && needs.publish-canary.result == 'success'
     continue-on-error: true
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 20
     env:
@@ -1040,7 +1045,7 @@ jobs:
     # and never listed in acceptance, publish-bundles, publication, complete, or track-canary-red.
     needs: [admit, candidates-linux-x64, candidates-linux-arm64]
     if: >-
-      always() && !cancelled()
+      github.repository_owner == 'NousResearch' && always() && !cancelled()
       && needs.admit.result == 'success'
       && needs.admit.outputs.policy == 'stable'
       && needs.candidates-linux-x64.outputs.linux-x64-staged == 'true'
@@ -1048,7 +1053,7 @@ jobs:
       && needs.candidates-linux-arm64.outputs.linux-arm64-staged == 'true'
       && needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed == 'true'
     continue-on-error: true
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 15
     env:
@@ -1086,10 +1091,10 @@ jobs:
     # suite green; without, the accepted candidate.
     needs: [admit, candidate-manifest, acceptance]
     if: >-
-      !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-commit']
+      github.repository_owner == 'NousResearch' && !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-commit']
       && needs.candidate-manifest.result == 'success'
       && (needs.admit.outputs.require-green != 'true' || needs.acceptance.result == 'success')
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     env:
       RELEASE_TAG: ${{ needs.admit.outputs.tag }}
@@ -1120,9 +1125,9 @@ jobs:
 
   publication:
     name: All artifact publication succeeded
-    if: always()
+    if: github.repository_owner == 'NousResearch' && (always())
     needs: [admit, acceptance, publish-docker, publish-bundles, publish-canary, publish-commit]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -1138,7 +1143,7 @@ jobs:
 
   complete:
     name: Stable release is green
-    if: always()
+    if: github.repository_owner == 'NousResearch' && (always())
     outputs:
       check-canary: ${{ steps.sequencer.outputs.check-canary }}
     needs: [admit, ci, docker, acceptance, candidate-manifest, publication, publish-docker,
@@ -1152,7 +1157,7 @@ jobs:
     # registry config. Not useblacksmith/setup-docker-builder: its no-cache-key fallback marks
     # docker.io `http = true`, Docker Hub 301s the plain-HTTP manifest PUT to HTTPS, Go replays
     # it as a GET, and the commit 404s (v0.22.3 rc.1-rc.4).
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     permissions:
       contents: write
@@ -1289,9 +1294,9 @@ jobs:
     name: Request a Canary catch-up after stable publication
     needs: [admit, complete]
     if: >-
-      !cancelled() && needs.admit.outputs.policy == 'stable' && needs.complete.result == 'success'
+      github.repository_owner == 'NousResearch' && !cancelled() && needs.admit.outputs.policy == 'stable' && needs.complete.result == 'success'
       && needs.complete.outputs.check-canary == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     permissions:
       actions: write
     continue-on-error: true
@@ -1316,7 +1321,8 @@ jobs:
     needs: [admit, publish-bundles, publish-canary, publish-linux-updater, stage-linux-evidence,
             complete]
     if: >-
-      always() && !cancelled()
+      github.repository_owner == 'NousResearch'
+      && always() && !cancelled()
       && needs.admit.result == 'success'
       && (needs.admit.outputs.policy == 'canary'
           && contains(fromJSON('["success", "failure"]'), needs.publish-canary.result)
@@ -1326,7 +1332,7 @@ jobs:
     # A purge failure must not redden the release: the sequencer reads this run's conclusion
     # to decide whether to rerun it, and the published bytes are already correct in R2.
     continue-on-error: true
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 20
     permissions:
@@ -1368,7 +1374,7 @@ jobs:
     # dispatches stable-release.yml with GITHUB_TOKEN, and GitHub Actions suppresses
     # downstream workflow_run events from GITHUB_TOKEN-dispatched runs.
     needs: [admit, complete]
-    if: always() && !cancelled() && needs.admit.result == 'success' && needs.admit.outputs.policy == 'canary'
+    if: github.repository_owner == 'NousResearch' && (always() && !cancelled() && needs.admit.result == 'success' && needs.admit.outputs.policy == 'canary')
     continue-on-error: true
     # Share the lock group with install-e2e-red.yml live replays so neither can race
     # on an empty issue list and open a duplicate tracker.
@@ -1376,7 +1382,7 @@ jobs:
       group: >-
         install-e2e-red-tracker-${{ needs.admit.outputs.policy == 'canary' && 'auto' || github.run_id }}
       cancel-in-progress: false
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}"
     timeout-minutes: 5
     permissions:
       contents: read
