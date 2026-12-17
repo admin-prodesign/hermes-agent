@@ -57,8 +57,7 @@ _UNKNOWN_ATTACHMENT_NAME = "(original filename unknown)"
 def discord_triggering_note(message_id: Any) -> str:
     """Model-facing routing note for a Discord turn (rides the API-bound user message only)."""
     return (
-        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin "
-        f"via the discord tools.]"
+        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin via the discord tools.]"
     )
 
 
