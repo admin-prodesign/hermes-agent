@@ -30,7 +30,7 @@ Dependency delta `v1.0.4` → `v1.0.6`: no package pin change. `uv.lock` and `pm
 
 Removed-name scan (`v1.0.4` → `v1.0.6`): 2 deleted Python modules (both tests: `tests/agent/test_moa_context_max_tokens.py`, `tests/hermes_cli/test_import_keep_host.py`), 3 git renames (`agent/credential_pool.py` → `agent/credential_pool/pool.py`, `hermes_cli/backup_keep_host.py` → `hermes_cli/backup_keep_host/policy.py`, `hermes_cli/observability/shared_metrics.py` → `hermes_cli/observability/shared_metrics/store.py`), 3 classes gone from the tree (all test classes), 19 public module-level defs gone from the tree, 0 enum members, 0 extras, 0 console scripts. `ctx_bound` is one of those defs; `agent/memory_provider.py` still re-exports it as `hermes_scope.carry`. The three packages still export the names KEEP code imports (`load_pool`, `SharedMetricsStore`, keep-host lines). No KEEP-file hit needs a retarget.
 
-Fork-only workflow fixes on main stay. Nothing in DROP or UPSTREAM-NOW was replayed.
+Fork-only workflow fixes on main stay. Release legs still require `github.repository_owner == 'NousResearch'` before their official cache-mode condition. `tests-js/setup-pm-cache.test.mjs` evaluates that contract with the owner set to NousResearch, and asserts this fork's owner skips the leg. Nothing in DROP or UPSTREAM-NOW was replayed.
 
 ## KEEP scorecard (v1.0.4 rebase)
 
