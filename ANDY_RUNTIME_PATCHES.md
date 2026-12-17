@@ -8,12 +8,29 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v1.0.4` (NousResearch/hermes-agent), annotated `1afa1d5329a971289fd52f00210d4b4b98e85da6`, peeled `3158e0779add50282a6fa69e16e4eb2a26a9a623` |
-| Before (fork main) | `71d0b9d2f6530a9fcaf6c4687cf3c47f8baad70c` (v1.0.3 overlay, PR #162). |
-| After (rebase merge) | `2a6733d06d2271f3ab58f1fb5808fc291c175ac4` — first parent the peeled tag `3158e0779a`, second parent `71d0b9d2f6`. |
-| Previous overlay | `v1.0.3` peeled `0d1146454c1f98757ec420f14ab480c29dc8367e` (PR #162). Annotated tag `be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`. |
-| Method | checkout the peeled tag, branch `overlay/v1.0.4`, then `git merge --no-ff origin/main`. `v1.0.3` is an ancestor of `v1.0.4`, so no `-s ours` step. A canary tag sits on the same commit (`canary.20261214T150348Z-v1.0.4`); it is ignored. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
-| Recorded before state | HEAD `71d0b9d2f6`; dirty list empty on this run. Andy approved the cutover on 2026-12-16. |
+| Destination tag | official `v1.0.6` (NousResearch/hermes-agent), annotated `adeacc77faed724d112379f8326e1b2f22915a6b`, peeled `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`. Tag time 2026-12-16 23:03 UTC (2026-12-17 in Asia/Taipei). |
+| Before (fork main) | `3d29cbd7fa7e488cdca94f226acd7f1dedf30101` (v1.0.4 overlay, PR #164). |
+| After (rebase merge) | first parent the peeled tag `bfc3c81caa`, second parent `3d29cbd7fa`. The merge commit SHA is the branch head. |
+| Previous overlay | `v1.0.4` peeled `3158e0779add50282a6fa69e16e4eb2a26a9a623` (PR #164). Annotated tag `1afa1d5329a971289fd52f00210d4b4b98e85da6`. |
+| Method | checkout the peeled tag, branch `overlay/v1.0.6`, then `git merge --no-ff` fork main `3d29cbd7fa`. `v1.0.4` is an ancestor of `v1.0.6`, so no `-s ours` step. A canary tag sits on the same commit (`canary.20261216T232433Z-v1.0.6`); it is ignored. Newer untagged upstream main is ignored. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
+| Recorded before state | HEAD `3d29cbd7fa`; dirty list empty on this run. |
+
+## KEEP scorecard (v1.0.6 rebase)
+
+Conflicted, kept. None were skipped. DROP none. UPSTREAM-NOW none.
+
+| Surface | Result |
+|---|---|
+| `cron/job_definition.py` | v1.0.6 paused-draft imports stay (`_current_cron_store`, `_fire_job_lock`, `create_job`, plus `hashlib` / `json` / `Path` / `Collection`). House `normalize_max_tokens` and `prune_max_tokens` stay. `max_tokens` stays in `JOB_DEFINITION_FIELDS`. |
+| `cron/jobs.py` | v1.0.6 `validate_pause_options` (same three pause checks, now in `cron/jobs_invariants.py`) and `paused_draft` persistence stay. House `max_tokens` docstring and persistence stay. Both optional keys are written. |
+
+`_config_version` stays **59**. No new migration. v1.0.4's 58 → 59 still deletes `voice.gpt_live.model` when it is the old default `gpt-live-1`. The only `DEFAULT_CONFIG` edit between the tags is a comment: `browser.idle_stop_minutes` also closes an unused computer_use driver. `_apply_remove_env_if_equals` compares `load_env()` (the dotenv file) instead of the merged env snapshot. No config key was added, removed, or given a new default. A running install does not pick up a new value from this tag.
+
+Dependency delta `v1.0.4` → `v1.0.6`: no package pin change. `uv.lock` and `pm/lock.json` are unchanged between the tags. `pyproject.toml` adds `hermes_secret_port` and `hermes_secret_port.*` to the wheel include list. `pnpm-lock.yaml` changed. `requires-python`, `.python-version`, and `.nvmrc` are unchanged. No install extra was added or removed. House `[nemo]` pins are unchanged versus fork main.
+
+Removed-name scan (`v1.0.4` → `v1.0.6`): 2 deleted Python modules (both tests: `tests/agent/test_moa_context_max_tokens.py`, `tests/hermes_cli/test_import_keep_host.py`), 3 git renames (`agent/credential_pool.py` → `agent/credential_pool/pool.py`, `hermes_cli/backup_keep_host.py` → `hermes_cli/backup_keep_host/policy.py`, `hermes_cli/observability/shared_metrics.py` → `hermes_cli/observability/shared_metrics/store.py`), 3 classes gone from the tree (all test classes), 19 public module-level defs gone from the tree, 0 enum members, 0 extras, 0 console scripts. `ctx_bound` is one of those defs; `agent/memory_provider.py` still re-exports it as `hermes_scope.carry`. The three packages still export the names KEEP code imports (`load_pool`, `SharedMetricsStore`, keep-host lines). No KEEP-file hit needs a retarget.
+
+Fork-only workflow fixes on main stay. Release legs still require `github.repository_owner == 'NousResearch'` before their official cache-mode condition. `tests-js/setup-pm-cache.test.mjs` evaluates that contract with the owner set to NousResearch, and asserts this fork's owner skips the leg. The v1.0.6 blindfold scanner counts the two house cron-budget `getattr` calls in `agent/turn_iteration_prep.py` (baseline 9 → 11) and the pre-existing `inspect.signature` probes in `tools/pd_one_ops/selftest.py` and `tools/pd_one_safe_ops_mcp.py`. Those counts are baselined. Nothing in DROP or UPSTREAM-NOW was replayed.
 
 ## KEEP scorecard (v1.0.4 rebase)
 
@@ -233,7 +250,7 @@ None. Nothing in those classes was replayed, because there is nothing in those c
 
 ## Schema / `_config_version` (v1.0.0-era note)
 
-The current stamp is in the v1.0.4 scorecard above (**59**). At the v1.0.0 overlay this tree was **57** (`hermes_cli/config_defaults.py`). Fork main was **56**. The only new migration is 56 → 57: `delegation.max_iterations` is removed when it is still the old default `250` (unlimited, same as `agent.max_turns`). A value a profile set itself is kept. No config keys were removed. New keys that deep-merge: `onboarding.step`, `plugins.mcp_tools`.
+The current stamp is in the v1.0.6 scorecard above (**59**, unchanged from v1.0.4). At the v1.0.0 overlay this tree was **57** (`hermes_cli/config_defaults.py`). Fork main was **56**. The only new migration is 56 → 57: `delegation.max_iterations` is removed when it is still the old default `250` (unlimited, same as `agent.max_turns`). A value a profile set itself is kept. No config keys were removed. New keys that deep-merge: `onboarding.step`, `plugins.mcp_tools`.
 
 This rebase does not edit host or profile configs, does not set `prompt_caching.cache_ttl`, and does not replace `jobs.json`. pdneo and pdone pick up migration 57 on first startup if their stamp is below 57. They need a hand edit only if they were relying on the implicit 250 iteration cap and want that cap to stay: set `delegation.max_iterations` to a number that is not the stale default before upgrade, or set it again after the migration clears 250.
 
