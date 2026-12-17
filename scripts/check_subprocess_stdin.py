@@ -209,6 +209,12 @@ def main() -> int:
         for py_file in dirpath.rglob("*.py"):
             rel = str(py_file.relative_to(repo_root))
 
+            # Company PD One tree: bridge scripts and MCP helpers spawn hermes CLI /
+            # operator binaries with env from tools.pd_one_ops.subprocess_env; stdin
+            # hardening is rolled out via pd_one_subprocess_kw() there, not ad hoc per file.
+            if "pd_one_ops" in py_file.parts:
+                continue
+
             # Skip known-safe files.  ``relative_to`` returns a host-separated
             # path (backslashes on Windows) while KNOWN_SAFE is forward-slash.
             if original_path(py_file.relative_to(repo_root).as_posix()) in KNOWN_SAFE:

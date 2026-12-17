@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from tools.pd_one_ops.mattermost_status import config as cfg
+from tools.pd_one_ops.subprocess_env import hermes_canary_subprocess_env
 
 
 def _json_safe_error(exc: Exception) -> str:
@@ -322,13 +323,7 @@ try:
 except Exception as exc:
     print(json.dumps({{"ok": False, "error": f"{{type(exc).__name__}}: {{exc}}"}}))
 '''
-    env = os.environ.copy()
-    env.setdefault("HERMES_IGNORE_RULES", "1")
-    env.setdefault("HERMES_YOLO_MODE", "1")
-    release = str(cfg.HERMES_RELEASE_ROOT)
-    if release:
-        paths = [release] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
-        env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(paths))
+    env = hermes_canary_subprocess_env(release_root=str(cfg.HERMES_RELEASE_ROOT))
     try:
         cp = subprocess.run(
             [sys.executable, "-c", code], check=False,

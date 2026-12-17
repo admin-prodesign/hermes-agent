@@ -8,6 +8,7 @@ fi
 
 nemo_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 nemo_repo="$(cd "${nemo_here}/../../.." && pwd)"
+export nemo_deploy_from_worker=0
 
 # uv and other user-local tools (matches service_path_env in autodeploy_units.py).
 export PATH="${HOME}/.local/bin:${PATH}"
@@ -52,7 +53,7 @@ hold_deploy_lock() {
     inherited)
       export NEMO_DEPLOY_LOCK_FD="${nemo_lock_fd}"
       if [[ "${NEMO_AUTODEPLOY_WORKER:-}" == "1" ]]; then
-        nemo_deploy_from_worker=1
+        export nemo_deploy_from_worker=1
       fi
       ;;
     acquired)

@@ -42,8 +42,11 @@ def test_cron_status_names_the_host_gateway_for_a_served_profile(served_host, ca
     from cron import jobs
     from hermes_cli import cron
 
-    monkeypatch.setattr(jobs, "CRON_DIR", served_host / "profiles/served/cron")
-    monkeypatch.setattr(jobs, "JOBS_FILE", served_host / "profiles/served/cron/jobs.json")
+    cron_dir = served_host / "profiles/served/cron"
+    cron_dir.mkdir(parents=True, exist_ok=True)
+    (cron_dir / "output").mkdir(exist_ok=True)
+    monkeypatch.setattr(jobs, "CRON_DIR", cron_dir)
+    monkeypatch.setattr(jobs, "JOBS_FILE", cron_dir / "jobs.json")
     cron.cron_status()
     out = capsys.readouterr().out
 

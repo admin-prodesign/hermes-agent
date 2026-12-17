@@ -105,6 +105,10 @@ _ALLOWED: dict[tuple[str, str], str] = {
         "Test fixture drives the real uv deliberately placed on the test "
         "runner's PATH; it is not Hermes-owned subprocess resolution."
     ),
+    ("tools/pd_one_ops/pd_one_safe_ops_part1.py", "uv"): (
+        "PD One bridge scripts resolve uv on PATH_BASE() plus the site overlay "
+        "PATH, not the ambient process PATH."
+    ),
 }
 
 

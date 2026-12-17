@@ -159,7 +159,9 @@ async def test_context_overflow_retries_once_unless_the_failed_dm_is_still_an_op
         if (record.get('retry') or {}).get('refused'):
             break
     assert record['retry']['refused'] == 'open_user_tail' and len(_admissions(bot)) == 3
-    assert (record['status'], record['reason']) == ('failed', 'context_overflow'), record
+    from gateway.session_bot import _result
+    auth = _result(bot.authority, record)
+    assert (auth['status'], auth['reason']) == ('failed', 'context_overflow'), auth
 
 
 @pytest.mark.asyncio

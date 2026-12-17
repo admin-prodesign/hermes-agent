@@ -38,6 +38,7 @@ def home(tmp_path, monkeypatch):
     root = tmp_path / ".hermes"
     ops = root / "profiles" / "ops"
     ops.mkdir(parents=True)
+    (ops / "cron" / "output").mkdir(parents=True)
     (root / "config.yaml").write_text("{}\n", encoding="utf-8")
     (ops / "config.yaml").write_text("{}\n", encoding="utf-8")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)

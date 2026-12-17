@@ -620,5 +620,64 @@
     "symbol": "_installed_git",
     "kind": "bare_which",
     "reason": "only asks whether the caller's bare git is on PATH; when it is not (Desktop on a Windows install whose only git is install.ps1's PM-staged copy) it defers to update_pause_record._git_executable, the updater's own resolution"
+  },
+  {
+    "path": "gateway/platforms/webhook_filters.py",
+    "symbol": "WebhookRouteProcessor.run_post_script",
+    "kind": "bare_which"
+  },
+  {
+    "path": "profiles/pdone/skills/pd-one-admin/scripts/office_no_corruption_gate.py",
+    "symbol": "check_libreoffice",
+    "kind": "bare_which",
+    "reason": "Skill script probes LibreOffice on the operator workstation PATH before a one-off office gate run."
+  },
+  {
+    "path": "profiles/pdone/skills/productivity/xlsx/scripts/recalc.py",
+    "symbol": "_recalc_with_profile",
+    "kind": "bare_which",
+    "reason": "Skill script resolves LibreOffice for a profile-local recalc helper, not Hermes gateway subprocesses."
+  },
+  {
+    "path": "profiles/pdone/skills/visual-office-qa/scripts/office_visual_qa.py",
+    "symbol": "which_any",
+    "kind": "bare_which",
+    "reason": "Skill script locates office/viewer binaries on the operator PATH for visual QA."
+  },
+  {
+    "path": "tools/pd_one_ops/pd_one_safe_ops_part0.py",
+    "symbol": "find_bin",
+    "kind": "bare_which",
+    "reason": "PD One bridge resolves tools on PATH_BASE() plus the site overlay PATH."
+  },
+  {
+    "path": "tools/pd_one_ops/pd_one_safe_ops_part1.py",
+    "symbol": "cmd_python_docx_dependency_repair",
+    "kind": "bare_which"
+  },
+  {
+    "path": "tools/pd_one_ops/pd_one_safe_ops_part1.py",
+    "symbol": "cmd_python_package_dry_run",
+    "kind": "bare_which"
+  },
+  {
+    "path": "tools/pd_one_ops/pd_one_safe_ops_part1.py",
+    "symbol": "inspect_cad_runtime",
+    "kind": "bare_which"
+  },
+  {
+    "path": "tools/pd_one_ops/pd_one_safe_ops_part2.py",
+    "symbol": "cmd_video_frame_sample",
+    "kind": "bare_which"
+  },
+  {
+    "path": "tools/pd_one_ops/pd_one_typed_media_ops.py",
+    "symbol": "compose",
+    "kind": "bare_which"
+  },
+  {
+    "path": "tools/pd_one_ops/pd_one_typed_media_ops.py",
+    "symbol": "probe_duration",
+    "kind": "bare_which"
   }
 ]

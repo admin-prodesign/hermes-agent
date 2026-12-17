@@ -98,14 +98,16 @@ class TestCacheImageFromBytes:
         with pytest.raises(ValueError, match="non-image data"):
             cache_image_from_bytes(b"<!DOCTYPE html><html><title>Slack</title></html>", ".png")
 
-    @pytest.mark.parametrize("brand,ext", [(b"heic", ".heic"), (b"mif1", ".heif"), (b"avif", ".avif")])
-    def test_caches_isobmff_stills(self, tmp_path, monkeypatch, brand, ext):
+    @pytest.mark.parametrize("ext", [".heic", ".heif", ".avif"])
+    def test_caches_isobmff_stills(self, tmp_path, monkeypatch, ext):
         """iPhone photos sent as files are HEIC; image_routing transcodes them for vision."""
+        pytest.importorskip("pillow_heif")
+        from tests.gateway.test_heic_image_ingest import _tiny_heic_bytes
+
         monkeypatch.setattr("gateway.platforms.base.IMAGE_CACHE_DIR", tmp_path / "img")
         from gateway.platforms.base import cache_image_from_bytes
-        data = b"\x00\x00\x00\x18ftyp" + brand + b"\x00\x00\x00\x00mif1heic" + b"\x00" * 64
-        path = cache_image_from_bytes(data, ext)
-        assert path.endswith(ext)
+        path = cache_image_from_bytes(_tiny_heic_bytes(), ext)
+        assert path.endswith(".jpg")
 
     def test_rejects_isobmff_video(self, tmp_path, monkeypatch):
         """An MP4 shares the ftyp container but is not an image."""

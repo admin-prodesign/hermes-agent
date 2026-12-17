@@ -81,6 +81,9 @@ import math
 import io
 import json
 import os
+
+from terminal_backends.local import build_subprocess_env
+from tools.pd_one_ops.subprocess_env import pd_one_profile_home_env
 import re
 import shlex
 import shutil
@@ -628,9 +631,12 @@ def enforce_drive_acl(file_id: str, requester_user_id: str | None, *, need: str)
     return data
 
 def safe_env() -> dict[str, str]:
-    env = os.environ.copy()
+    env = build_subprocess_env(
+        scrub_secrets=False,
+        inherit_profile_home=False,
+        extra={'HOME': str(ROOT() / 'home')},
+    )
     env['PATH'] = _path_text(PATH_BASE()) + os.pathsep + _path_text(env.get('PATH', ''))
-    env.setdefault('HOME', str(ROOT() / 'home'))
     return env
 
 def find_bin(name: str, extra: list[str] | None=None) -> str | None:
@@ -1372,7 +1378,7 @@ def cmd_google_drive_parent_chain(args: argparse.Namespace) -> None:
     chain: list[dict[str, Any]] = []
     current = file_id
     for _ in range(hops):
-        proc = subprocess.run([gog, 'drive', 'get', current, '--account', account, '--json', '--no-input'], check=False, cwd=resolve_configured_path('~'), env={**os.environ, 'HOME': resolve_configured_path('~')}, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=30)
+        proc = subprocess.run([gog, 'drive', 'get', current, '--account', account, '--json', '--no-input'], check=False, cwd=resolve_configured_path('~'), env=pd_one_profile_home_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=30)
         if proc.returncode != 0:
             chain.append({'id': current, 'error': proc.stderr[-500:] or proc.stdout[-500:]})
             break

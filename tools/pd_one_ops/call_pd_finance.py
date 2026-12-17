@@ -3,6 +3,7 @@
 from __future__ import annotations
 import logging
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
+from tools.pd_one_ops.subprocess_env import hermes_local_cli_env
 import argparse
 import json
 import os
@@ -26,9 +27,7 @@ def _build_smoke_prompt() -> str:
     return 'PD One is invoking PD Finance. Honor SOUL.md call contract.\n\n' + json.dumps(packet, ensure_ascii=False, indent=2)
 
 def _invoke(prompt: str, timeout: int) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    env['PATH'] = resolve_configured_path('~/.local/bin:') + env.get('PATH', '')
-    return subprocess.run([str(HERMES()), '--profile', PROFILE, 'chat', '-Q', '-q', prompt, '--max-turns', '8'], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
+    return subprocess.run([str(HERMES()), '--profile', PROFILE, 'chat', '-Q', '-q', prompt, '--max-turns', '8'], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=hermes_local_cli_env())
 
 def main(argv: list[str] | None=None) -> int:
     parser = argparse.ArgumentParser(description='Call the internal pd-finance bot from PD One only.')

@@ -84,11 +84,14 @@ def blob_hash(path: Path) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324
 
 
-def _git(argv: list[str], timeout: float, *, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+def _git(
+    argv: list[str], timeout: float, *, stdin: bytes | None = None,
+    cwd: str | os.PathLike[str] | None = None,
+) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["GIT_ATTR_NOSYSTEM"] = "1"
     return subprocess.run(
-        argv, input=stdin, capture_output=True, timeout=timeout, check=False, env=env,
+        argv, input=stdin, capture_output=True, timeout=timeout, check=False, env=env, cwd=cwd,
     )
 
 
@@ -97,16 +100,42 @@ def _git_error(completed: subprocess.CompletedProcess, fallback: str) -> Runtime
     return RuntimeError(err or fallback)
 
 
-def worktree_blob_hash(mirror: Path, rel: str, path: Path, *, timeout: float = 60.0) -> str:
+def _git_attributes_argv(mirror: Path, sha: str, scratch: Path, *, timeout: float) -> list[str]:
+    """``-c core.attributesFile=…`` from the deployed SHA's ``.gitattributes``, if any."""
+    completed = subprocess.run(
+        ["git", "--git-dir", str(mirror), "show", f"{sha}:.gitattributes"],
+        capture_output=True, timeout=timeout, check=False,
+    )
+    if completed.returncode != 0 or not (completed.stdout or b"").strip():
+        return []
+    attr_file = scratch / "attributes"
+    attr_file.write_bytes(completed.stdout or b"")
+    return ["-c", f"core.attributesFile={attr_file}"]
+
+
+def worktree_blob_hash(
+    mirror: Path, rel: str, path: Path, *, sha: str | None = None, timeout: float = 60.0,
+) -> str:
     """Hash *path* as git would after applying attribute clean filters for *rel*.
 
     One-file form used as the parity reference and for symlinks. Regular files go
-    through :func:`worktree_blob_hashes`.
+    through :func:`worktree_blob_hashes`. When *sha* is set, attribute rules come
+    from that commit's ``.gitattributes`` (bare ``--git-dir`` has no work tree).
     """
-    completed = subprocess.run(
-        ["git", "--git-dir", str(mirror), "hash-object", f"--path={rel}", "--stdin"],
-        input=_file_bytes(path), capture_output=True, timeout=timeout, check=False,
-    )
+    env = os.environ.copy()
+    env["GIT_ATTR_NOSYSTEM"] = "1"
+    with tempfile.TemporaryDirectory(prefix="nemo-drift-attrs-") as raw:
+        scratch = Path(raw)
+        attr_argv = _git_attributes_argv(mirror, sha, scratch, timeout=timeout) if sha else []
+        if path.is_symlink():
+            argv = ["git", "--git-dir", str(mirror), *attr_argv, "hash-object", f"--path={rel}", "--stdin"]
+            stdin: bytes | None = _file_bytes(path)
+        else:
+            argv = ["git", "--git-dir", str(mirror), *attr_argv, "hash-object", f"--path={rel}", os.fspath(path)]
+            stdin = None
+        completed = subprocess.run(
+            argv, input=stdin, capture_output=True, timeout=timeout, check=False, env=env,
+        )
     if completed.returncode != 0:
         raise _git_error(completed, f"git hash-object --path={rel} failed")
     return (completed.stdout or b"").decode("ascii").strip()
@@ -146,6 +175,26 @@ def _synthetic_attributes(values: tuple[str, ...]) -> str:
     return ("* " + " ".join(tokens) + "\n") if tokens else ""
 
 
+def _hash_group_per_file(
+    mirror: Path, group_items: list[tuple[str, Path]], *, sha: str, timeout: float,
+) -> dict[str, str]:
+    return {
+        rel: worktree_blob_hash(mirror, rel, path, sha=sha, timeout=timeout)
+        for rel, path in group_items
+    }
+
+
+def _stdin_paths_matches_tree(
+    group_items: list[tuple[str, Path]], batched: dict[str, str], tree_objs: dict[str, str],
+) -> bool:
+    """``hash-object --stdin-paths`` can disagree with ``ls-tree`` blobs on CRLF (git 2.56+)."""
+    for rel, _path in group_items:
+        want = tree_objs.get(rel)
+        if want is not None and batched.get(rel) != want:
+            return False
+    return True
+
+
 def attribute_groups(
     mirror: Path, sha: str, rels: list[str], *, timeout: float = 60.0, run: GitRun | None = None,
 ) -> dict[tuple[str, ...], list[str]]:
@@ -172,11 +221,16 @@ def attribute_groups(
 def _hash_stdin_paths(
     mirror: Path, items: list[tuple[str, Path]], attr_file: Path, *, timeout: float, run: GitRun,
 ) -> dict[str, str]:
-    payload = "".join(f"{path}\n" for _, path in items).encode("utf-8", "surrogateescape")
+    file_paths = [path.resolve() for _, path in items]
+    root = Path(os.path.commonpath([str(p) for p in file_paths]))
+    if root.is_file():
+        root = root.parent
+    # Repo-relative paths + cwd match ``hash-object --path=<rel>`` (absolute stdin-paths diverge on git 2.56+).
+    payload = "".join(f"{rel}\n" for rel, _ in items).encode("utf-8", "surrogateescape")
     completed = run(
         ["git", "--git-dir", str(mirror), "-c", f"core.attributesFile={attr_file}",
          "hash-object", "--stdin-paths"],
-        timeout, stdin=payload,
+        timeout, stdin=payload, cwd=root,
     )
     if completed.returncode != 0:
         raise _git_error(completed, "git hash-object --stdin-paths failed")
@@ -199,11 +253,12 @@ def worktree_blob_hashes(
     (blob bytes are the link text).
     """
     git = run or _git
+    tree_objs = {rel: obj for rel, (_mode, obj) in tree_blobs(mirror, sha, timeout=timeout).items()}
     hashes: dict[str, str] = {}
     batched: list[tuple[str, Path]] = []
     for rel, path in items:
         if path.is_symlink() or "\n" in rel or "\n" in os.fspath(path):
-            hashes[rel] = worktree_blob_hash(mirror, rel, path, timeout=timeout)
+            hashes[rel] = worktree_blob_hash(mirror, rel, path, sha=sha, timeout=timeout)
             continue
         batched.append((rel, path))
     if not batched:
@@ -213,10 +268,21 @@ def worktree_blob_hashes(
     with tempfile.TemporaryDirectory(prefix="nemo-drift-attrs-") as raw:
         attr_file = Path(raw) / "attributes"
         for key, rels in groups.items():
+            group_items = [(rel, by_rel[rel]) for rel in rels]
             attr_file.write_text(_synthetic_attributes(key), encoding="utf-8")
-            hashes.update(_hash_stdin_paths(
-                mirror, [(rel, by_rel[rel]) for rel in rels], attr_file, timeout=timeout, run=git,
-            ))
+            try:
+                group_batched = _hash_stdin_paths(
+                    mirror, group_items, attr_file, timeout=timeout, run=git,
+                )
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                hashes.update(_hash_group_per_file(
+                    mirror, group_items, sha=sha, timeout=timeout))
+                continue
+            if _stdin_paths_matches_tree(group_items, group_batched, tree_objs):
+                hashes.update(group_batched)
+            else:
+                hashes.update(_hash_group_per_file(
+                    mirror, group_items, sha=sha, timeout=timeout))
     return hashes
 
 

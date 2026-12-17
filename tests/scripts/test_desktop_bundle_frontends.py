@@ -81,7 +81,11 @@ def test_source_bundle_staging_plants_the_prebuilt_webapp(tmp_path, monkeypatch)
         return subprocess.CompletedProcess(argv, native.main())
 
     monkeypatch.setattr(stage.shutil, "which", lambda _name: "/prepared/node")
-    monkeypatch.setattr("scripts.bundles.payload.snapshot", lambda _root, _ref, destination: destination.mkdir())
+    def _snapshot(_root, _ref, destination):
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / "node_modules").mkdir(exist_ok=True)
+
+    monkeypatch.setattr("scripts.bundles.payload.snapshot", _snapshot)
     monkeypatch.setattr("scripts.build.icon_environment.prepare_icon_environment", lambda *_a: sys.executable)
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(native, "_stage_native", staged)

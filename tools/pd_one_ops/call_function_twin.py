@@ -7,6 +7,7 @@ Twins never DM employees. Do not mint pd-marketing.
 from __future__ import annotations
 import logging
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
+from tools.pd_one_ops.subprocess_env import hermes_local_cli_env
 import argparse
 import json
 import os
@@ -69,10 +70,8 @@ def main(argv: list[str] | None=None) -> int:
         policy = str(args.policy_json or '').strip()
         if policy and short != 'hr':
             cmd.extend(['--policy-json', policy])
-    env = os.environ.copy()
-    env['PATH'] = resolve_configured_path('~/.local/bin:') + env.get('PATH', '')
     try:
-        proc = subprocess.run(cmd, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=max(30, int(args.timeout) + 30), env=env)
+        proc = subprocess.run(cmd, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=max(30, int(args.timeout) + 30), env=hermes_local_cli_env())
     except subprocess.TimeoutExpired:
         logging.getLogger('pd_one_ops').exception('pd one command failed')
         print(f'PD_{short.upper()}_TIMEOUT', file=sys.stderr)

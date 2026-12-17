@@ -353,7 +353,11 @@ class TestVideoDownloadBlock:
 # TestImageDocuments — photos sent "as a file" (uncompressed)
 # ---------------------------------------------------------------------------
 
-_HEIC_BYTES = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 64
+def _heic_document_bytes() -> bytes:
+    pytest.importorskip("pillow_heif")
+    from tests.gateway.test_heic_image_ingest import _tiny_heic_bytes
+
+    return _tiny_heic_bytes()
 
 
 class TestImageDocuments:
@@ -367,8 +371,9 @@ class TestImageDocuments:
         ("IMG_0002.HEIF", "image/heif", ".heif"),
     ])
     async def test_heic_document_is_cached_as_image(self, adapter, file_name, mime_type, ext):
+        payload = _heic_document_bytes()
         doc = _make_document(file_name=file_name, mime_type=mime_type,
-                             file_size=len(_HEIC_BYTES), file_obj=_make_file_obj(_HEIC_BYTES))
+                             file_size=len(payload), file_obj=_make_file_obj(payload))
         msg = _make_message(document=doc)
 
         await adapter._handle_media_message(_make_update(msg), MagicMock())

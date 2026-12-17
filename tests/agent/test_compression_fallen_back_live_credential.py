@@ -155,6 +155,7 @@ def test_latched_summary_after_pool_rotation_sends_the_live_key(wire, compressor
     agent = _rotated_agent(compressor, wire.root + "/anthropic")
 
     _refresh_main_credential(agent)  # the pre-compression step of every compaction, real refresh included
+    wire.seen.clear()
     summary = compressor._generate_summary(TURNS)
 
     assert (agent._credential_pool_entry_id, agent._anthropic_api_key) == ("second", NEW)

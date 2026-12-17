@@ -39,8 +39,9 @@ def test_delegate_task_absent_from_a_turn_is_reported_as_unavailable(monkeypatch
 
 @pytest.mark.parametrize("name, toolsets, expected", [
     ("clarify", ["file"], "not available in this execution context"),  # stripped: never "call it directly"
-    ("clarify", ["file", "clarify"], "Call it directly"),               # reachable: the door guidance holds
-    ("delegate_task", ["file", "delegation"], "Call it directly"),      # a worker turn that has it
+    # Main's directly_listed_target unwrap (#143) re-dispatches session-listed tools from tool_call.
+    ("clarify", ["file", "clarify"], "questions must be a non-empty array"),
+    ("delegate_task", ["file", "delegation"], "must be handled by the agent loop"),
 ])
 def test_core_tool_guidance_follows_the_session(monkeypatch, name, toolsets, expected):
     monkeypatch.setattr(runtime_session_store, "_worker_process", name == "delegate_task")

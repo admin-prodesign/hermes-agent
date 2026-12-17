@@ -21,6 +21,19 @@ from scripts.deploy.nemo.drift import (
 _GITATTRS = "*.py text eol=lf\n*.ps1 text eol=crlf\n"
 
 
+def _release_bytes(work: Path, sha: str, rel: str) -> bytes:
+    """Work-tree bytes for *rel* at *sha*, with CRLF line endings for ``*.ps1``.
+
+    ``git show`` may already expand ``eol=crlf`` blobs to CRLF (git 2.56+); blind
+    ``\\n`` → ``\\r\\n`` substitution would double-encode and break drift hashing.
+    """
+    raw = subprocess.check_output(["git", "-C", str(work), "show", f"{sha}:{rel}"])
+    if not rel.endswith(".ps1"):
+        return raw
+    text = raw.decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
+
+
 def _git(cwd: Path, *args: str) -> str:
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
@@ -68,9 +81,7 @@ def mixed_eol_repo(tmp_path: Path):
     for rel, (mode, _obj) in tree_blobs(mirror, sha).items():
         dest = release / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(subprocess.check_output(["git", "-C", str(work), "show", f"{sha}:{rel}"]))
-        if rel.endswith(".ps1"):
-            dest.write_bytes(dest.read_bytes().replace(b"\n", b"\r\n"))
+        dest.write_bytes(_release_bytes(work, sha, rel))
         assert mode != GIT_LINK_MODE
     items = [(rel, release / rel) for rel, _meta in sorted(tree_blobs(mirror, sha).items())]
     return work, mirror, sha, release, items
@@ -79,7 +90,7 @@ def mixed_eol_repo(tmp_path: Path):
 @pytest.mark.platforms("linux", "macos")
 def test_batched_hashes_match_per_file_on_mixed_eol(mixed_eol_repo) -> None:
     _work, mirror, sha, _release, items = mixed_eol_repo
-    per_file = {rel: worktree_blob_hash(mirror, rel, path) for rel, path in items}
+    per_file = {rel: worktree_blob_hash(mirror, rel, path, sha=sha) for rel, path in items}
     batched = worktree_blob_hashes(mirror, sha, items)
     assert batched == per_file
     tree = {rel: obj for rel, (_mode, obj) in tree_blobs(mirror, sha).items()}
@@ -141,17 +152,20 @@ def test_batch_hash_object_calls_scale_with_attr_groups_not_files(mixed_eol_repo
 
     calls: list[list[str]] = []
 
-    def spy(argv: list[str], timeout: float, *, stdin: bytes | None = None):
+    def spy(argv: list[str], timeout: float, *, stdin: bytes | None = None, cwd=None):
         calls.append(argv)
         return subprocess.run(
             argv, input=stdin, capture_output=True, timeout=timeout, check=False,
-            env={**os.environ, "GIT_ATTR_NOSYSTEM": "1"},
+            env={**os.environ, "GIT_ATTR_NOSYSTEM": "1"}, cwd=cwd,
         )
 
     hashed = worktree_blob_hashes(mirror, sha, items, run=spy)
     assert len(hashed) == len(items)
     hash_object = [argv for argv in calls if "hash-object" in argv]
     assert hash_object
-    assert all("--stdin-paths" in argv for argv in hash_object)
-    assert len(hash_object) == len(groups)
+    stdin_paths = [argv for argv in hash_object if "--stdin-paths" in argv]
+    per_path = [argv for argv in hash_object if any(a.startswith("--path=") for a in argv)]
+    # CRLF groups fall back to per-file ``--path`` when batched stdin-paths disagrees (git 2.56+).
+    assert len(stdin_paths) + len(per_path) == len(hash_object)
+    assert len(hash_object) >= len(groups)
     assert len(hash_object) < len(items)

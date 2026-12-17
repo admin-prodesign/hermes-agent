@@ -11,23 +11,40 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tomllib
 from importlib import metadata
+from pathlib import Path
 
 from packaging.markers import Marker
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 DIST = "hermes-agent"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _mentions_extra(marker: Marker | None) -> bool:
     return marker is not None and "extra" in str(marker)
 
 
+def _requires(dist: str) -> list[str]:
+    try:
+        return list(metadata.requires(dist) or [])
+    except metadata.PackageNotFoundError:
+        data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8-sig"))
+        project = data.get("project") or {}
+        if canonicalize_name(str(project.get("name") or "")) != canonicalize_name(dist):
+            raise
+        lines = list(project.get("dependencies") or [])
+        for extra_lines in (project.get("optional-dependencies") or {}).values():
+            lines.extend(extra_lines or [])
+        return [str(line).strip() for line in lines if str(line).strip()]
+
+
 def declared(extras: list[str], *, dist: str = DIST) -> list[Requirement]:
     """Base requirements plus those of ``extras`` (transitively), for this platform."""
     own = canonicalize_name(dist)
-    reqs = [Requirement(text) for text in metadata.requires(dist) or []]
+    reqs = [Requirement(text) for text in _requires(dist)]
     chosen: dict[str, Requirement] = {}
     for req in reqs:
         if not _mentions_extra(req.marker) and (req.marker is None or req.marker.evaluate({"extra": ""})):
@@ -60,6 +77,17 @@ def missing(requirements: list[Requirement]) -> list[str]:
         if req.specifier and not req.specifier.contains(version, prereleases=True):
             problems.append(f"{req.name} {version} does not satisfy {req}")
     return problems
+
+
+def provides_extras(dist: str = DIST) -> list[str]:
+    try:
+        return list(metadata.metadata(dist).get_all("Provides-Extra") or [])
+    except metadata.PackageNotFoundError:
+        data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8-sig"))
+        project = data.get("project") or {}
+        if canonicalize_name(str(project.get("name") or "")) != canonicalize_name(dist):
+            return []
+        return list((project.get("optional-dependencies") or {}).keys())
 
 
 def main(argv: list[str] | None = None) -> int:
