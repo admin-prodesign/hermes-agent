@@ -1,8 +1,14 @@
 """Terminal bookkeeping phases shared by scheduler execution paths."""
 
+import logging
 import os
 import threading
-from typing import Optional
+from typing import Any, Optional
+
+from agent.turn_iteration_prep import cron_token_budget_note
+from cron.jobs_time import read_max_tokens, resolve_max_tokens_mode
+
+logger = logging.getLogger(__name__)
 
 EMPTY_RESPONSE_ERROR = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
 
@@ -52,6 +58,86 @@ def _classify_delivery_outcome(
     return "suppressed"
 
 
+def arm_cron_token_budget(agent: Any, job: dict) -> None:
+    """Gate a stop-mode cron agent on the job's ``max_tokens``, or leave it uncapped.
+
+    Non-cron sessions never receive ``_cron_max_tokens``. A missing or corrupt cap is
+    unlimited (``read_max_tokens`` warns once) so the tick still runs.
+
+    Warn mode does not arm the hard stop. A job that fires fewer than twice a day, or
+    one with ``max_tokens_mode: warn``, has to finish: stopping it would drop the rest
+    of a rare run. The nemo tripwire posts the PD Error notice; this process does not.
+    """
+    budget = read_max_tokens(job.get("max_tokens") if isinstance(job, dict) else None)
+    if budget is None or resolve_max_tokens_mode(job) == "warn":
+        return
+    agent._cron_max_tokens = budget
+
+
+def _tokens_over_budget(job: dict, result: Any) -> Optional[tuple[int, int]]:
+    """``(used, budget)`` when this run's billed total reached the cap, else None."""
+    budget = read_max_tokens(job.get("max_tokens") if isinstance(job, dict) else None)
+    used = result.get("total_tokens") if isinstance(result, dict) else None
+    if budget is None or isinstance(used, bool) or not isinstance(used, int) or used < budget:
+        return None
+    return used, budget
+
+
+def _append_token_budget_stop(job: dict, final_response: str, used: int, budget: int) -> str:
+    """Stop-mode overage: keep the answer, stamp ``_token_budget_stop``, append the note."""
+    note = cron_token_budget_note(used, budget)
+    job["_token_budget_stop"] = note
+    text = final_response or ""
+    if note in text:
+        return text
+    return f"{text.rstrip()}\n\n{note}" if text.strip() else note
+
+
+def _record_token_budget_warning(job: dict, final_response: str, used: int, budget: int) -> str:
+    """Warn-mode overage: keep the answer unchanged and stamp the warning for bookkeeping.
+
+    Nothing is appended to the response and nothing is posted. The nemo tripwire owns
+    the PD Error channel; a note here would be a second notice on the job's own target.
+    """
+    job["_token_budget_warning"] = {"used": used, "budget": budget}
+    logger.warning(
+        "Job '%s' used %s tokens, over its budget of %s. "
+        "The run was not stopped (max_tokens_mode=warn); no channel notice is sent.",
+        job.get("name") or job.get("id") or "?",
+        f"{used:,}",
+        f"{budget:,}",
+    )
+    return final_response
+
+
+def note_token_budget_stop(job: dict, result: Any, final_response: str) -> str:
+    """If this run's billed tokens reached the job's cap, keep the response.
+
+    Stop mode stamps ``_token_budget_stop`` so bookkeeping records the stop. Warn mode
+    stamps ``_token_budget_warning`` and leaves the response exactly as the run finished.
+
+    ``result['total_tokens']`` is ``session_total_tokens``: uncached input + cache read +
+    cache write + output. The loop already stops before another provider call once the
+    running total reaches the cap; this also covers a final answer whose own call
+    overshot, which never re-enters ``begin_iteration``. Delivery still happens — in
+    stop mode the note is part of the response. A missing cap, or usage the provider
+    did not report, leaves the response unchanged.
+    """
+    over = _tokens_over_budget(job, result)
+    if over is None:
+        return final_response
+    used, budget = over
+    if resolve_max_tokens_mode(job) == "warn":
+        return _record_token_budget_warning(job, final_response, used, budget)
+    return _append_token_budget_stop(job, final_response, used, budget)
+
+
+def _attach_token_budget_warning(mark_kwargs: dict, warning: Any, success: bool, budget_note: Any) -> None:
+    """A warn-mode overage rides along with a normal success. It must not set status."""
+    if warning and success and not budget_note:
+        mark_kwargs["token_budget_warning"] = warning
+
+
 def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, recovered=False,
                          adapters=None, loop=None) -> bool:
     """mark_job_run (owner-fenced) + execution ledger row for a run that reached delivery.
@@ -81,12 +167,17 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     if is_retry_run(job):
         # A re-run of an occurrence that already counted: must not spend another repeat slot.
         mark_kwargs["ladder_rung"] = True
+    budget_note = job.pop("_token_budget_stop", None)
+    token_warning = job.pop("_token_budget_warning", None)
     _hold_s = job.pop("_quota_hold_seconds", None)
     if not d.success and _hold_s:
         # Provider window closed for a known duration: park past it (cron/quota_hold.py, #89376).
         mark_kwargs["quota_hold_seconds"] = _hold_s
         mark_kwargs["recover_consumed_fire"] = bool(job.get("_scheduled_instant"))
-    if d.success and not d.delivery_error and d.should_deliver and job.get("last_delivery_queued"):
+    if (d.success and not d.delivery_error and d.should_deliver and job.get("last_delivery_queued")
+            and not budget_note):
+        # A budget stop keeps its own status. Booking delivery_queued here would let
+        # the delivery write-back rewrite it to "ok" and drop the stop reason.
         mark_kwargs["status"] = "delivery_queued"
     if fire_owner is not None:
         mark_kwargs["expected_fire_owner"] = fire_owner
@@ -95,6 +186,11 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     mark_kwargs["silent"] = bool(d.success and not d.should_deliver)
     if d.blocked_config:
         mark_kwargs["status"] = "blocked_config"
+    elif budget_note and d.success:
+        mark_kwargs["status"] = "token_budget_exceeded"
+        if not d.error:
+            d.error = budget_note
+    _attach_token_budget_warning(mark_kwargs, token_warning, d.success, budget_note)
     # A run that removed its own record has nothing left to mark; the delivery above is its result.
     marked = scheduler.self_removal_delivery_allowed(job["id"]) or scheduler.mark_job_run(
         job["id"], d.success, d.error, **mark_kwargs)

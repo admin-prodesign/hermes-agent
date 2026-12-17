@@ -21,6 +21,15 @@ from hermes_cli import main_web_build
 
 
 @pytest.fixture(autouse=True)
+def _clear_explicit_cli_profile(monkeypatch):
+    """A pooled worker keeps ``_explicit_cli_profile`` after an earlier file's
+    ``_apply_profile_override``. A bare desktop launch must not inherit it.
+    A real process sets the global once from its own argv and never sees another
+    test's flag, so the reset belongs here."""
+    monkeypatch.setattr(cli_main, "_explicit_cli_profile", None)
+
+
+@pytest.fixture(autouse=True)
 def _prepared_build_environment(monkeypatch):
     from hermes_cli import source_build
     monkeypatch.setattr(source_build, "source_build_env", lambda env=None, **kw: {**os.environ, **(env or {})})

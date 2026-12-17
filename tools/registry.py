@@ -104,6 +104,8 @@ _TOOL_MODULES: tuple[str, ...] = (
     "tools.image_generation_tool",
     "tools.kanban_tools",
     "tools.memory_tool",
+    "tools.pd_one_safe_ops",
+    "tools.pd_one_wiki_tools",
     "tools.preview_tool",
     "tools.process_manage_tool",
     "tools.project_tools",
@@ -123,6 +125,7 @@ _TOOL_MODULES: tuple[str, ...] = (
     "tools.video_generation_tool",
     "tools.vision_tools",
     "tools.web_tools",
+    "tools.worker_scheduling_execution_tool",
 )
 
 

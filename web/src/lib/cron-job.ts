@@ -132,6 +132,7 @@ const CRON_LAST_RESULT_TONE: Record<string, CronLastResultTone> = {
   ok: "success",
   delivery_failed: "warning",
   blocked_config: "warning",
+  token_budget_exceeded: "warning",
   error: "destructive",
 };
 

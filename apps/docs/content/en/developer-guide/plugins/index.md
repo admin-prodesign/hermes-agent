@@ -340,6 +340,7 @@ Session storage sits behind a storage interface: typed contracts in `persistence
 | `search_messages` | `store.search.search_messages`, which returns `SearchHit` records |
 | `export_session`, `export_all`, `prune_sessions` | `store.maintenance.export_session`, `store.maintenance.export_all`, `store.maintenance.prune_sessions` |
 | `delete_session`, `clear_messages` | `store.sessions.delete`, `store.messages.replace_transcript(session_id, [], ReplaceMode.DESTRUCTIVE)` |
+| `delete_sessions(ids)` | one `store.sessions.delete` per id (each commits), then one `session_retention.after_sessions_removed` for the batch. `delete_session` still collects retired media after every call |
 | `get_meta`, `set_meta`, `list_meta_prefix` | `store.state_meta.get`, `store.state_meta.set`, `store.state_meta.list_prefix` |
 | `StateDbCorruptError`, `StateDbReplacedError` | `persistence.StoreQuarantined`, `persistence.StoreReplaced` |
 | `SessionCompressionInProgressError`, `DeletedWalGenerationError` | `persistence.CompressionInProgress`, `persistence.DeletedWalGeneration` |

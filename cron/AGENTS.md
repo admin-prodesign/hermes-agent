@@ -15,6 +15,8 @@ injected into the prompt; `no_agent=True` makes the script the whole job; always
 A's last output into job B's prompt), `workdir` (run with that directory's `AGENTS.md`/`CLAUDE.md`
 loaded), `timezone` (pin the cron expression's wall clock to an IANA zone; absent = the profile's
 zone), `grace_minutes` (override the catch-up window; `0` = never catch up, cron only),
+`max_tokens` (optional per-run cap on input + output tokens, cached input included via
+`session_total_tokens`; absent = unlimited; `0` on edit clears it),
 multi-platform delivery.
 
 Hardening invariants — each guards a real failure; don't weaken without answering for it:
