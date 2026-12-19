@@ -676,7 +676,7 @@ class GatewayInboundMixin(
     async def _hm_stop_owner_turn(self, _quick_key: str, *, arrival: Optional[int] = None) -> None:
         """Messaging /stop and /new (busy, idle or confirmed) act on the authority's turn, as main
         cancelled the adapter task that ran it and dropped its pending slot. Cancels the still-queued
-        ``messaging:*`` rows of this route's logical owner first (automation wakes, LOCAL/API input
+        ``messaging:*`` rows and their goal reminders first (other automation, LOCAL/API input
         and ``unknown`` rows are untouched; settled silently, no pause notice), then interrupts the
         claimed generation: a turn still constructing its agent latches the Stop for adopt_agent."""
         from gateway.session_authorities import active_authority
@@ -696,8 +696,7 @@ class GatewayInboundMixin(
         if (store := authority_persistence(authority)) is None:
             raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
         rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
-        # A FIFO paused on a lost (``unknown``) turn is the operator's to resume: its pause notice
-        # promised the queued followers stay saved, so a /new from the chat leaves them queued.
+        # A FIFO paused on a lost unknown turn keeps its queued followers, so /new leaves them.
         paused = any(row.status == 'unknown' for row in rows)
         if not paused:
             # Input (and a command's turn) that arrived before this and is not committed yet never
@@ -710,8 +709,10 @@ class GatewayInboundMixin(
                 ordered = authority._ordered_writes = asyncio.Lock()
             async with ordered:
                 rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
+        from gateway.session_automation import goal_wake_round
         for row in [] if paused else rows:
-            if row.status == 'queued' and row.principal_id.startswith('messaging:'):
+            if row.status == 'queued' and (row.principal_id.startswith('messaging:') or (
+                    row.principal_id == 'automation:' + _quick_key and goal_wake_round(row.request_id)[0])):
                 if arrival is not None and authority.queued_after_relay_command(row.admission_id, arrival):
                     continue
                 # Claimed meanwhile (stale_generation): it runs as main's post-claim race does.
@@ -1441,7 +1442,7 @@ class GatewayInboundMixin(
         start_reply_clock(source, internal=is_internal)
         self._persist_active_agents()
         _run_generation = self._begin_session_run_generation(_quick_key)
-
+        stop_epoch = self._route_stop_epoch(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         try:
             from gateway.session_moa_turn import arm_admitted_moa
             arm_admitted_moa(self, _quick_key, event)  # restored by the finally below
@@ -1463,7 +1464,7 @@ class GatewayInboundMixin(
                 return t("gateway.busy.another_turn_running")
             try:
                 await self._run_post_turn_hooks(
-                    agent_result=_agent_result, source=source, is_internal=is_internal, event=event,
+                    agent_result=_agent_result, source=source, is_internal=is_internal, event=event, stop_epoch=stop_epoch,
                 )
             except Exception as _goal_exc:
                 logger.debug("post-turn hook failed: %s", _goal_exc)
@@ -1524,8 +1525,7 @@ class GatewayInboundMixin(
         message_text = label_shared_sender(
             source, message_text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
             thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
-        # Captured before the channel-context wrap so memory recall can use the new message
-        # without the permission bridge. The model prompt below is unchanged.
+        # New-message text for memory recall, captured before the channel-context wrap.
         event._memory_recall_user_text = message_text
         # After the sender-prefix so the prefix applies only to the trigger message, not the backfill.
         if getattr(event, "channel_context", None):
