@@ -8,12 +8,37 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v1.0.6` (NousResearch/hermes-agent), annotated `adeacc77faed724d112379f8326e1b2f22915a6b`, peeled `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`. Tag time 2026-12-16 23:03 UTC (2026-12-17 in Asia/Taipei). |
-| Before (fork main) | `3d29cbd7fa7e488cdca94f226acd7f1dedf30101` (v1.0.4 overlay, PR #164). |
-| After (rebase merge) | first parent the peeled tag `bfc3c81caa`, second parent `3d29cbd7fa`. The merge commit SHA is the branch head. |
-| Previous overlay | `v1.0.4` peeled `3158e0779add50282a6fa69e16e4eb2a26a9a623` (PR #164). Annotated tag `1afa1d5329a971289fd52f00210d4b4b98e85da6`. |
-| Method | checkout the peeled tag, branch `overlay/v1.0.6`, then `git merge --no-ff` fork main `3d29cbd7fa`. `v1.0.4` is an ancestor of `v1.0.6`, so no `-s ours` step. A canary tag sits on the same commit (`canary.20261216T232433Z-v1.0.6`); it is ignored. Newer untagged upstream main is ignored. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
-| Recorded before state | HEAD `3d29cbd7fa`; dirty list empty on this run. |
+| Destination tag | official `v1.0.7` (NousResearch/hermes-agent), annotated `af27ee1fbc1509659c91463628c3d25b3684e2c2`, peeled `364f6582025d4c9c85690e1030924699f175b02d`. Tag time 2026-12-18 07:05 UTC (2026-12-18 in Asia/Taipei). |
+| Before (fork main) | `09236d840c6ab4fde3c1b4fdf96bfa2e4cba4e72` (v1.0.6 overlay, PR #166). |
+| After (rebase merge) | first parent the peeled tag `364f6582025d`, second parent `09236d840c`. The merge commit is `63171ec2dc9`. |
+| Previous overlay | `v1.0.6` peeled `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0` (PR #166). Annotated tag `adeacc77faed724d112379f8326e1b2f22915a6b`. |
+| Method | checkout the peeled tag, branch `overlay/v1.0.7`, then `git merge --no-ff` fork main `09236d840c`. `v1.0.6` is an ancestor of `v1.0.7`, so no `-s ours` step. Canary tags `canary.20261218T072406Z-v1.0.7` and `canary.20261219T064340Z-v1.0.7` are ignored. Newer untagged upstream main is ignored. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
+| Recorded before state | HEAD `09236d840c`; dirty list empty on this run. |
+
+## KEEP scorecard (v1.0.7 rebase)
+
+Conflicted, kept. None were skipped. DROP none. UPSTREAM-NOW none.
+
+| Surface | Result |
+|---|---|
+| `agent/conversation_loop.py` | v1.0.7 keyword-only `hold_silence_reply` stays. House `memory_recall` stays and is still forwarded into `_run_conversation_turn`. |
+| `agent/turn_facade.py` | Same pair: house `memory_recall` plus v1.0.7 `hold_silence_reply`, both passed through to `run_conversation`. |
+| `Dockerfile` | v1.0.7 `--all-extras --record-selection` stays. `[nemo]` is not an opt-in extra, so `--all-extras` still installs the house production-host closure. The house `[nemo]` comment stays. |
+| `.github/workflows/install-e2e.yml` | v1.0.7 `macos-gui` needs (`pick-releases`, `generate-matrix`, `prepare-inputs`) stay. House owner gate `github.repository_owner == 'NousResearch'` stays. |
+| `tests/fixtures/prompt_surface/surfaces.json` | House token counts stayed where the merge kept them. After render, `desktop.claude` stable tokens follow v1.0.7 (`1552` → `1532`); volatile stays the house `1269`. |
+
+`_config_version` stays **59**. No new migration. New or changed defaults a running install picks up only when the key is absent from its `config.yaml`:
+
+- `display.prompt_suggestions`: new, default `true`.
+- `terminal.ssh_sync_files`: new, default `true`.
+- `terminal.ssh_passthrough_env`: new, default `true`.
+- `model_catalog.url`: `https://hermes-agent.nousresearch.com/docs/api/model-catalog.json` → `https://hermes-assets.nousresearch.com/api/model-catalog.json`.
+
+Dependency delta `v1.0.6` → `v1.0.7`: `pyproject.toml` sets `[project] version` `0.0.0` → `1.0.6` and updates a documents-extra comment. `uv.lock` moves `filelock` `4.2.6` → `4.3.2` and the editable `hermes-agent` version `0.0.0` → `1.0.6`. `pm/lock.json` moves Node `26.12.1` → `26.15.1`. `pnpm-lock.yaml` changed. No install extra was added or removed. House `[nemo]` pins are unchanged versus fork main. `uv sync --frozen --dry-run` with extras `all` and `nemo` plus groups `dev` and `test` resolves 144 packages.
+
+Removed-name scan (`v1.0.6` → `v1.0.7`): 0 deleted files, 0 git renames, 0 classes gone from the tree, 26 public module-level defs gone from the tree (mostly tests), 0 enum members, 0 extras, 0 console scripts. `later_tool_copy_ids` is now the private `_later_tool_copy_ids`. No KEEP-file hit.
+
+Fork-only workflow fixes on main stay. `macos-gui` keeps the house owner gate. `tests-js/setup-pm-cache.test.mjs` still evaluates release-leg `if`s with the owner set to NousResearch. The merge put `gateway/run_inbound.py` at 2002 lines; the memory-recall capture comment and a paused-FIFO note are the same meaning on fewer lines, so the file is back at 2000. `scripts/boundary_lint_baseline.json` records v1.0.7's extra `getattr` in `agent/turn_overflow.py` (10 → 11). Nothing in DROP or UPSTREAM-NOW was replayed.
 
 ## KEEP scorecard (v1.0.6 rebase)
 
@@ -250,7 +275,7 @@ None. Nothing in those classes was replayed, because there is nothing in those c
 
 ## Schema / `_config_version` (v1.0.0-era note)
 
-The current stamp is in the v1.0.6 scorecard above (**59**, unchanged from v1.0.4). At the v1.0.0 overlay this tree was **57** (`hermes_cli/config_defaults.py`). Fork main was **56**. The only new migration is 56 → 57: `delegation.max_iterations` is removed when it is still the old default `250` (unlimited, same as `agent.max_turns`). A value a profile set itself is kept. No config keys were removed. New keys that deep-merge: `onboarding.step`, `plugins.mcp_tools`.
+The current stamp is in the v1.0.7 scorecard above (**59**, unchanged from v1.0.4). At the v1.0.0 overlay this tree was **57** (`hermes_cli/config_defaults.py`). Fork main was **56**. The only new migration is 56 → 57: `delegation.max_iterations` is removed when it is still the old default `250` (unlimited, same as `agent.max_turns`). A value a profile set itself is kept. No config keys were removed. New keys that deep-merge: `onboarding.step`, `plugins.mcp_tools`.
 
 This rebase does not edit host or profile configs, does not set `prompt_caching.cache_ttl`, and does not replace `jobs.json`. pdneo and pdone pick up migration 57 on first startup if their stamp is below 57. They need a hand edit only if they were relying on the implicit 250 iteration cap and want that cap to stay: set `delegation.max_iterations` to a number that is not the stale default before upgrade, or set it again after the migration clears 250.
 
