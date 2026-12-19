@@ -159,6 +159,12 @@ class MessageEvent:
     # The voice model spoke the reply (its own summary): adapters neither read it aloud again
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
+    # Chronological thread/channel posts for memory recall. Authorization evidence stays in
+    # ``channel_context`` (the model prompt) and is not copied here. None: the gateway may fall
+    # back to ``channel_context``. An empty list: the adapter split that evidence out and there
+    # are no recall posts. Keyword-only in practice; appended after the voice fields so
+    # positional callers of those fields stay stable.
+    recall_posts: Optional[list[str]] = None
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)

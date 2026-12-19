@@ -365,25 +365,35 @@ def _append_skipped_tool_results(
 
 
 def _tool_search_scoped_names(agent) -> frozenset:
-    """Deferrable tool names the session may invoke via ``tool_call``; the unwrap bypasses
-    the bridge's scope check in ``tools.calls.handle_function_call``, so restricted sessions
-    validate against this set. Read through the ``get_tool_definitions`` memo on every call
-    and never copied onto the agent: the memo expires with the check_fn verdicts it was
-    filtered on, a per-agent copy keyed on registry generation would not, and a recovered
-    MCP server's tools would stay uncallable for the agent's lifetime."""
+    """Raw tool names the session may invoke through ``tool_call``.
+
+    The unwrap bypasses ``tools.calls.handle_function_call``'s scope check, so restricted
+    sessions validate both deferred and directly-listed tools against this set."""
     try:
         from tools import schemas as tool_schemas
         from tools import deferral as _ts
     except Exception:
         return frozenset()
     try:
-        return _ts.scoped_deferrable_names(tool_schemas.get_tool_definitions(
+        return _ts.scoped_tool_names(tool_schemas.get_tool_definitions(
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
             disabled_toolsets=getattr(agent, "disabled_toolsets", None),
             quiet_mode=True, skip_tool_search_assembly=True,
         ) or [])
     except Exception:
         return frozenset()
+
+
+def _session_tool_defs(agent) -> list:
+    try:
+        from tools import schemas as tool_schemas
+        return tool_schemas.get_tool_definitions(
+            enabled_toolsets=getattr(agent, "enabled_toolsets", None),
+            disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+            quiet_mode=True, skip_tool_search_assembly=True,
+        ) or []
+    except Exception:
+        return []
 
 
 def _canonical_tool_name(function_name: str) -> str:
@@ -410,9 +420,24 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
         from tools import deferral as _ts
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
-        underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
+        tool_defs = _session_tool_defs(agent)
+        session_names = _ts.session_tool_names(tool_defs)
+        underlying, underlying_args, err = _ts.resolve_underlying_call(function_args, session_names)
+        if err or not underlying:
+            # A tool this session lists directly is not a deferred bridge target.
+            # Unwrap it here so checkpointing, guardrails, and hooks see the real name.
+            direct = _ts.directly_listed_target(function_args, tool_defs)
+            if direct is not None:
+                dn, da = direct
+                catalog_read = _ts.bridge_catalog_read_kind(dn)
+                if catalog_read == "search":
+                    return _ts.TOOL_SEARCH_NAME, da, None
+                if catalog_read == "describe":
+                    return _ts.TOOL_DESCRIBE_NAME, da, None
+                return dn, da, None
+            return function_name, function_args, None
         # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
-        if err or not underlying or underlying == _ts.CONNECTOR_BATCH_SENTINEL:
+        if underlying == _ts.CONNECTOR_BATCH_SENTINEL:
             return function_name, function_args, None
         if underlying not in _tool_search_scoped_names(agent):
             if underlying.startswith("mcp__"):
@@ -421,9 +446,13 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
                     return function_name, function_args, None
             # Session-gated GUI tools name their missing surface (#120413); anything else keeps the generic block.
             return function_name, function_args, _ts.scope_block_reason(underlying)
-        # Validate before unwrapping: the generic bridge hides the concrete
-        # parameter schema from provider-native tool-call validation.
-        scope_block = _ts.validate_deferred_call_args(underlying, underlying_args)
+        # Validate deferred calls before unwrapping: the generic bridge hides
+        # their concrete parameter schema from provider-native validation.
+        scope_block = (
+            _ts.validate_deferred_call_args(underlying, underlying_args)
+            if _ts.is_deferrable_tool_name(underlying, _ts.load_config_readonly().effective_defer_tools)
+            else None
+        )
         if scope_block is None:
             return underlying, underlying_args, None
         if flatten_probe:

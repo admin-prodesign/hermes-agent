@@ -197,6 +197,19 @@ describe("cronLastResult", () => {
     expect(cronLastResult({ last_status: "something_new" })?.tone).toBe("destructive");
   });
 
+  it("is amber for a token-budget stop (the cap worked; the run still delivered)", () => {
+    expect(
+      cronLastResult({
+        last_status: "token_budget_exceeded",
+        last_error: "used 2,100,000 tokens (budget 2,000,000)",
+      }),
+    ).toEqual({
+      status: "token_budget_exceeded",
+      tone: "warning",
+      detail: "used 2,100,000 tokens (budget 2,000,000)",
+    });
+  });
+
   it("is amber for blocked_config (preflight refused to burn a run)", () => {
     expect(
       cronLastResult({ last_status: "blocked_config", last_error: "missing API key" }),

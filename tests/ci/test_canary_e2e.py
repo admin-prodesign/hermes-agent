@@ -137,7 +137,7 @@ def test_stable_release_tracks_only_completed_admitted_canary_runs(admit_result,
     assert job["permissions"] == {"contents": "read", "actions": "read", "issues": "write"}
     assert job["concurrency"]["cancel-in-progress"] == "false"
     ctx = {
-        "github": {"run_id": RUN_ID},
+        "github": {"run_id": RUN_ID, "repository_owner": "NousResearch"},
         "needs": {
             "admit": {"result": admit_result, "outputs": {"policy": policy}},
             "complete": {"result": "failure"},

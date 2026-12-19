@@ -21,6 +21,7 @@
     "session-storage-recovery",
     "profiles",
     "profile-distributions",
+    "pd-one-safe-ops",
     "multi-profile-gateways",
     "multi-connection-desktop",
     "git-worktrees",

@@ -24,6 +24,13 @@ const value = (expression, { status = {}, ...context } = {}) => {
 }
 const evaluate = (expression, context) => Boolean(value(expression, context))
 
+// This fork skips release legs unless the repository owner is NousResearch.
+// The cache-mode contract below is the official condition once that gate is open.
+const nousRelease = context => ({
+  ...context,
+  github: { repository_owner: 'NousResearch', ...context.github },
+})
+
 it('pull requests restore the caches main saves and never write their own', () => {
   const step = id => setup.runs.steps.find(candidate => candidate.id === id)
   const base = { toolchain: 'all', cache: 'true', 'cache-python': 'true', 'cache-node': 'true', 'test-environment': 'false', extras: 'voice' }
@@ -117,11 +124,12 @@ it.each([
     // builds of unreviewed inputs run the read-only leg.
     const needs = admitted(targetOf(job))
     const isLinuxOnly = targetOf(job).every(label => label.startsWith('linux-'))
-    expect(evaluate(job.if, { inputs: dispatches.candidate, needs })).toBe(cacheMode === 'write')
-    expect(evaluate(job.if, { inputs: dispatches.claim, needs })).toBe(cacheMode === 'read')
+    expect(evaluate(job.if, nousRelease({ inputs: dispatches.candidate, needs }))).toBe(cacheMode === 'write')
+    expect(evaluate(job.if, nousRelease({ inputs: dispatches.claim, needs }))).toBe(cacheMode === 'read')
+    expect(evaluate(job.if, { inputs: dispatches.candidate, needs, github: { repository_owner: 'admin-prodesign' } }), id).toBe(false)
     if (!isLinuxOnly) {
-      expect(evaluate(job.if, { inputs: dispatches.commit, needs })).toBe(cacheMode === 'read')
-      expect(evaluate(job.if, { inputs: dispatches.channel, needs })).toBe(cacheMode === 'read')
+      expect(evaluate(job.if, nousRelease({ inputs: dispatches.commit, needs }))).toBe(cacheMode === 'read')
+      expect(evaluate(job.if, nousRelease({ inputs: dispatches.channel, needs }))).toBe(cacheMode === 'read')
     }
   }
   const cacheSteps = job.steps.filter(step => step.uses === BUILD_CACHE)
@@ -220,23 +228,23 @@ it('each selection gate joins exactly one target\'s two trust branches after adm
     expect(stager).toBeDefined()
     // One admission switch opens the gate, and both branches run on it alone.
     const [label, ...others] = switches.filter(output =>
-      evaluate(gate.if, { inputs: dispatches.candidate, needs: admitted([output]) }))
+      evaluate(gate.if, nousRelease({ inputs: dispatches.candidate, needs: admitted([output]) })))
     expect(label).toBeDefined()
     expect(others).toEqual([])
     for (const id of branches) {
       const inputs = legs[id]['cache-mode'] === 'write' ? dispatches.candidate : dispatches.commit
-      expect(evaluate(legs[id].if, { inputs, needs: admitted([label]) }), id).toBe(true)
-      expect(evaluate(legs[id].if, { inputs, needs: admitted([]) }), id).toBe(false)
+      expect(evaluate(legs[id].if, nousRelease({ inputs, needs: admitted([label]) })), id).toBe(true)
+      expect(evaluate(legs[id].if, nousRelease({ inputs, needs: admitted([]) })), id).toBe(false)
     }
     // Commit claims require the fresh controller-only staging job; other modes skip it.
     const stagerNeeds = { ...admitted([label]), [commitLeg]: { result: 'success' } }
-    expect(evaluate(stager.if, { inputs: dispatches.claim, needs: stagerNeeds }), stagerId).toBe(true)
-    expect(evaluate(stager.if, { inputs: dispatches.candidate, needs: stagerNeeds }), stagerId).toBe(false)
-    expect(evaluate(stager.if, { inputs: dispatches.commit, needs: stagerNeeds }), stagerId).toBe(false)
+    expect(evaluate(stager.if, nousRelease({ inputs: dispatches.claim, needs: stagerNeeds })), stagerId).toBe(true)
+    expect(evaluate(stager.if, nousRelease({ inputs: dispatches.candidate, needs: stagerNeeds })), stagerId).toBe(false)
+    expect(evaluate(stager.if, nousRelease({ inputs: dispatches.commit, needs: stagerNeeds })), stagerId).toBe(false)
     // The gate runs always() to judge a skipped branch, so it must still
     // refuse a failed admission itself.
     const needs = admitted([label])
-    expect(evaluate(gate.if, { inputs: dispatches.candidate,
-      needs: { validate: { ...needs.validate, result: 'failure' } } })).toBe(false)
+    expect(evaluate(gate.if, nousRelease({ inputs: dispatches.candidate,
+      needs: { validate: { ...needs.validate, result: 'failure' } } }))).toBe(false)
   }
 })
