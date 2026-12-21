@@ -139,7 +139,7 @@ def _safe_staged_source_path(path: str) -> Path:
     if not path:
         raise ValueError('staged_source_path is required for staged_file_replace')
     p = Path(path).expanduser().resolve()
-    allowed_roots = [Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp')), Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/tmp')), Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/projects')), Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/integrations'))]
+    allowed_roots = [Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp')), Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/projects')), Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/integrations'))]
     if not any(str(p).startswith(str(root.resolve()) + os.sep) or p == root.resolve() for root in allowed_roots):
         raise ValueError('staged_source_path must be under an approved PD One tmp/project/integration root')
     if not p.is_file():

@@ -31,15 +31,15 @@ Annual employee trip planning reminder: before next year's employee trip sign-up
 ## Canonical files
 
 Read these first, in this order:
-1. `/home/prodesign/.openclaw/workspace/docs/runbooks/project-workflows/monthly-worker-scheduling.md`
-2. `/home/prodesign/.openclaw/workspace/projects/automatic-worker-scheduling/docs/shift-scheduler-phase1.md`
-3. `/home/prodesign/.openclaw/workspace/projects/automatic-worker-scheduling/docs/shift-scheduler-phase1-implementation-notes.md`
+1. `/home/prodesign/.hermes/profiles/pdone/skills/monthly-worker-scheduling/SKILL.md`
+2. `/home/prodesign/.hermes/profiles/pdone/projects/automatic-worker-scheduling/docs/shift-scheduler-phase1.md`
+3. `/home/prodesign/.hermes/profiles/pdone/projects/automatic-worker-scheduling/docs/shift-scheduler-phase1-implementation-notes.md`
 
 Project home:
-- `/home/prodesign/.openclaw/workspace/projects/automatic-worker-scheduling/`
+- `/home/prodesign/.hermes/profiles/pdone/projects/automatic-worker-scheduling/`
 
 Canonical script:
-- `/home/prodesign/.openclaw/workspace/projects/automatic-worker-scheduling/scripts/shift_scheduler_phase1.py`
+- `/home/prodesign/.hermes/profiles/pdone/projects/automatic-worker-scheduling/scripts/shift_scheduler_phase1.py`
 
 ## Default stance
 
@@ -213,7 +213,7 @@ Reference for the June 2026 manager-night dry-run/writeback receipt and interrup
 Preferred live-run pattern on this host:
 
 ```bash
-cd /home/prodesign/.openclaw/workspace/projects/automatic-worker-scheduling
+cd /home/prodesign/.hermes/profiles/pdone/projects/automatic-worker-scheduling
 HOME=/home/prodesign .venv/bin/python scripts/shift_scheduler_phase1.py \
   --gog-account admin@prodesign-group.com \
   --solve --solve-group <group>

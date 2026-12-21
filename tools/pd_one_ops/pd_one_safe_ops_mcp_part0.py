@@ -20,6 +20,7 @@ class _PdUnset:
         raise UnboundLocalError('pd one local used before assignment')
 _PdUnset = _PdUnset()
 import logging
+from agent.secret_scope import get_secret
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import hashlib
 import importlib.util
@@ -102,7 +103,10 @@ def APPS_SCRIPT_RECEIPTS():
     return Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp/apps-script-mcp'))
 
 def SCHEDULER_PROJECT():
-    return Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/projects/automatic-worker-scheduling'))
+    override = (get_secret('PD_ONE_WORKER_SCHEDULING_PROJECT_DIR', '') or '').strip()
+    if override:
+        return Path(override).expanduser()
+    return Path(resolve_configured_path('~/.hermes/profiles/pdone/projects/automatic-worker-scheduling'))
 
 def SCHEDULER_SCRIPT():
     return SCHEDULER_PROJECT() / 'scripts/shift_scheduler_phase1.py'
@@ -214,7 +218,7 @@ def _worker_scheduling_command(*, action: str, solve_groups: Optional[list[str]]
             raise ValueError('following_month_required_rest_days_count must be between 0 and 31')
     if output_dir:
         out_dir = Path(output_dir)
-        allowed_roots = [Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp')), SCHEDULER_PROJECT() / 'tmp', Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/tmp'))]
+        allowed_roots = [Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp')), SCHEDULER_PROJECT() / 'tmp']
         resolved = out_dir.resolve()
         if not any(str(resolved).startswith(str(root.resolve()) + os.sep) or resolved == root.resolve() for root in allowed_roots):
             raise ValueError('output_dir must be under the approved PD One tmp/scheduler receipt roots')
@@ -359,7 +363,7 @@ def _approved_existing_worker_path(path_text: str, *, required_name: str | None=
     if not path_text:
         raise ValueError('path is required')
     path = Path(path_text).expanduser().resolve()
-    allowed_roots = [Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp')), SCHEDULER_PROJECT() / 'tmp', Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/tmp'))]
+    allowed_roots = [Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp')), SCHEDULER_PROJECT() / 'tmp']
     if not any(str(path).startswith(str(root.resolve()) + os.sep) or path == root.resolve() for root in allowed_roots):
         raise ValueError('path must be under an approved PD One tmp/scheduler receipt root')
     if required_name and path.name != required_name:
@@ -556,7 +560,7 @@ def worker_scheduling_write_generated_schedule_from_report(report_path: str, run
 def _approved_output_dir(output_dir: Optional[str], suffix: str) -> Path:
     if output_dir:
         out_dir = Path(output_dir)
-        allowed_roots = [Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp')), SCHEDULER_PROJECT() / 'tmp', Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/tmp'))]
+        allowed_roots = [Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp')), SCHEDULER_PROJECT() / 'tmp']
         resolved = out_dir.resolve()
         if not any(str(resolved).startswith(str(root.resolve()) + os.sep) or resolved == root.resolve() for root in allowed_roots):
             raise ValueError('output_dir must be under the approved PD One tmp/scheduler receipt roots')
@@ -1555,7 +1559,7 @@ IM_SCHEDULING_GATES = {'audit_rest_requests': 'Gate A — raw rest-request audit
 IM_SCHEDULING_PROFILE = 'im-scheduling'
 
 def _im_scheduling_receipt_path(receipt_path: Optional[str], output_dir: Optional[str]) -> Path:
-    allowed_roots = [WORKER_SCHEDULING_RECEIPTS(), Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp')), SCHEDULER_PROJECT() / 'tmp', Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/tmp'))]
+    allowed_roots = [WORKER_SCHEDULING_RECEIPTS(), Path(resolve_configured_path('~/.hermes/profiles/pdone/tmp')), SCHEDULER_PROJECT() / 'tmp']
     candidates: list[Path] = []
     if receipt_path:
         candidates.append(Path(str(receipt_path)))
