@@ -8,12 +8,42 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v1.0.7` (NousResearch/hermes-agent), annotated `af27ee1fbc1509659c91463628c3d25b3684e2c2`, peeled `364f6582025d4c9c85690e1030924699f175b02d`. Tag time 2026-12-18 07:05 UTC (2026-12-18 in Asia/Taipei). |
-| Before (fork main) | `09236d840c6ab4fde3c1b4fdf96bfa2e4cba4e72` (v1.0.6 overlay, PR #166). |
-| After (rebase merge) | first parent the peeled tag `364f6582025d`, second parent `09236d840c`. The merge commit is `63171ec2dc9`. |
-| Previous overlay | `v1.0.6` peeled `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0` (PR #166). Annotated tag `adeacc77faed724d112379f8326e1b2f22915a6b`. |
-| Method | checkout the peeled tag, branch `overlay/v1.0.7`, then `git merge --no-ff` fork main `09236d840c`. `v1.0.6` is an ancestor of `v1.0.7`, so no `-s ours` step. Canary tags `canary.20261218T072406Z-v1.0.7` and `canary.20261219T064340Z-v1.0.7` are ignored. Newer untagged upstream main is ignored. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
-| Recorded before state | HEAD `09236d840c`; dirty list empty on this run. |
+| Destination tag | official `v1.0.8` (NousResearch/hermes-agent), annotated `23d9d59566e36e5ac6c611ec73328ed4af73762c`, peeled `a6a705983d77be85fa50121eb5f7768f4f6c321d`. Tag time 2026-12-20 08:07 UTC (2026-12-20 in Asia/Taipei). |
+| Before (fork main) | `f657bddc4cacb0a8938a112e138c42afb69d5bd4` (v1.0.7 overlay, PR #167). |
+| After (rebase merge) | first parent the peeled tag `a6a705983d77`, second parent `f657bddc4cac`. The merge commit is `6f91afe08fa`. |
+| Previous overlay | `v1.0.7` peeled `364f6582025d4c9c85690e1030924699f175b02d` (PR #167). Annotated tag `af27ee1fbc1509659c91463628c3d25b3684e2c2`. |
+| Method | checkout the peeled tag, branch `overlay/v1.0.8`, then `git merge --no-ff` fork main `f657bddc4cac`. `v1.0.7` is an ancestor of `v1.0.8`, so no `-s ours` step. Canary tag `canary.20261220T080916Z-v1.0.8` is ignored. Newer untagged upstream main is ignored. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
+| Recorded before state | HEAD `f657bddc4cac`; dirty list empty on this run. No house commits landed on main after PR #167. |
+
+## KEEP scorecard (v1.0.8 rebase)
+
+Conflicted, kept. None were skipped. DROP none. UPSTREAM-NOW none.
+
+| Surface | Result |
+|---|---|
+| `cron/job_definition.py` | v1.0.8 `jitter_seconds` stays in `JOB_DEFINITION_FIELDS`. House `max_tokens` stays, with `normalize_max_tokens` / `prune_max_tokens`. |
+| `cron/jobs.py` | v1.0.8 jitter create/update/prune stays. House `max_tokens` normalizers, persistence, and prune stay. |
+| `cron/jobs_time.py` | v1.0.8 `JITTER_KEY` stays. House `MAX_TOKENS_KEY`, `MAX_TOKENS_MODE_KEY`, `fires_per_24h`, and warn/stop helpers stay. |
+| `hermes_cli/cron.py` / `hermes_cli/subcommands/cron.py` | Both `--jitter-seconds` and `--max-tokens` stay. |
+| `tools/cronjob_tools.py` | Both `jitter_seconds` and CLI-only `max_tokens` stay. |
+| `apps/docs/content/en/user-guide/features/cron.md` | v1.0.8 Jitter section stays. House Token budget section stays. |
+| `gateway/session_policy.py` | v1.0.8 `CREATE_SOURCE_ALIASES` (`desktop`/`webui` → `gui`) stays. House `pdapp-executor` stays in `SURFACES` and `_KEEP_STORED_LABEL`. |
+| `gateway/control_socket.py` | House `exchange_gateway_control` split stays and returns the full JSON object. v1.0.8 `require_absent_pipe` and `server_matches` stay and are forwarded from `query_gateway_control_checked`. |
+| `plugins/platforms/mattermost/adapter.py` | v1.0.8 `authorization_ready` admission and image `link_fallback` stay. House PD One permission bridge, mention repair, PD One channel context, and thread `build_session_key` stay. |
+| `pyproject.toml` / `uv.lock` | v1.0.8 pin bumps stay, including `nemo-relay>=1.0,<2`. House `[nemo]` extra and office test pins stay. |
+
+`_config_version` becomes **60**. Migration 59 → 60 resets `lsp.enabled` `true` → `false` and `lsp.install_strategy` `auto` → `manual` when those keys still hold the old defaults, including a deliberate old opt-in. Set `lsp.enabled: true` after upgrade to turn language servers back on. New or changed defaults a running install picks up only when the key is absent from its `config.yaml`:
+
+- `offline_wait_minutes`: new, default `360` (`0` turns the wait off).
+- `context_hard_ceiling_seconds`: new, default `0` (off).
+- `lsp.enabled`: `true` → `false`.
+- `lsp.install_strategy`: `auto` → `manual`.
+
+Dependency delta `v1.0.7` → `v1.0.8`: several core and extra pins move (`certifi`, `pydantic`, `nemo-relay` `>=0.11,<0.12` → `>=1.0,<2`, and others). No install extra was added or removed. House `[nemo]` pins are unchanged versus fork main. `uv sync --frozen --dry-run` with extras `all` and `nemo` plus groups `dev` and `test` resolves 144 packages. A throwaway `uv pip install --dry-run -e ".[nemo]"` resolves 115 packages.
+
+Removed-name scan (`v1.0.7` → `v1.0.8`): 2 deleted files (`agent/shell_hooks.py` became the `agent/shell_hooks/` package; `plugin-catalog/fedora-intelligence.yaml`), 2 git renames (`agent/context_engine.py` → `agent/context_engine/contract.py`; a nested-root LSP test rename), 3 classes gone from the tree, 24 public module-level defs gone from the tree (mostly tests), 0 enum members, 0 extras, 0 console scripts. KEEP files still import `agent.shell_hooks` and `agent.context_engine`; both packages re-export those names. No KEEP-file hit on a removed class or def.
+
+Fork-only workflow fixes on main stay. The merge put `plugins/platforms/mattermost/adapter.py` at 2388 lines; the helper import and two image-send lines are the same meaning on fewer lines, so the file is back at 2385. Nothing in DROP or UPSTREAM-NOW was replayed. The Mattermost permission-bridge KEEP and every nemo KEEP patch stay.
 
 ## KEEP scorecard (v1.0.7 rebase)
 

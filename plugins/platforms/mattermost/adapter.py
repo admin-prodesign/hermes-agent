@@ -26,8 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from gateway.config import Platform, PlatformConfig
 from gateway.pd_one_channel_scopes import pdone_profile_home
 from gateway.session import build_session_key
-from gateway.platforms.helpers import MessageDeduplicator
-from gateway.platforms.helpers import cancel_task, authorization_ready
+from gateway.platforms.helpers import MessageDeduplicator, cancel_task, authorization_ready
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
@@ -571,8 +570,7 @@ class MattermostAdapter(BasePlatformAdapter):
                     loaded = await self._load_batch_image(image_url, len(file_ids))
                     if loaded is None and not image_url.startswith("file://"):
                         # Refused/failed remote image already left the reply text: keep the link.
-                        sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
-                                               metadata=metadata)
+                        sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url, metadata=metadata)
                         retry.remove((image_url, alt_text))
                         linked = linked or sent.success
                         continue
@@ -596,8 +594,7 @@ class MattermostAdapter(BasePlatformAdapter):
                                chunk_idx + 1, len(chunks), e, exc_info=True)
                 fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
                 delivered, linked = delivered or fallback.success, linked or fallback.link_fallback
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send",
-                          link_fallback=linked and not delivered)
+        return SendResult(success=delivered, error=None if delivered else "all images failed to send", link_fallback=linked and not delivered)
 
     # --- WebSocket ---
 
