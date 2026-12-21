@@ -23,7 +23,10 @@ concurrency:
 jobs:
   windows-bundle-tools:
     name: Cold Windows SDK (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
+    # Signing-SDK check for the upstream Windows bundle. The ARM cell uses a
+    # larger runner this fork does not have.
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && matrix.runner || (contains(matrix.runner, 'windows') && 'windows-latest' || (contains(matrix.runner, 'macos') && 'ubuntu-24.04' || (contains(matrix.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04'))) }}"
     # Cold ARM64 package extraction alone can exceed 15 minutes on the hosted runner.
     timeout-minutes: 45
     strategy:

@@ -271,6 +271,10 @@ FROM runtime_base AS python_deps
 # (aiohttp, so no API server). stage2's dependency refresh restores this
 # baseline into volumes that already lost it.
 #
+# [nemo] is the production-host closure on top of the base install
+# (`.[nemo]`): honcho-ai for the Honcho plugin, and PyYAML for the gateway
+# run script and model_policy/modelctl.py.
+#
 # Source binding is created after the source copy below. setup.py is copied here too: the
 # recorded selection's stamp hashes the packaging files, and must match the full tree copied below.
 COPY pyproject.toml setup.py uv.lock ./

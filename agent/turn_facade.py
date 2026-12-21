@@ -53,6 +53,7 @@ class TurnFacadeMixin:
         relay_metadata: Optional[dict[str, Any]] = None,
         title_user_message: Optional[str]=None,
         prelude: Optional[Generator]=None,
+        memory_recall: Any = None,
         *, hold_silence_reply: bool = False,
     ) -> dict[str, Any]:
         """Forwarder — see ``agent.conversation_loop.run_conversation``."""
@@ -195,6 +196,7 @@ class TurnFacadeMixin:
                         turn_author=turn_author,
                         title_user_message=title_user_message,
                         prelude=prelude,
+                        memory_recall=memory_recall,
                         hold_silence_reply=hold_silence_reply,
                     )
                 finally:

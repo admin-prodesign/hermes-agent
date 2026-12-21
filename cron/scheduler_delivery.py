@@ -209,10 +209,6 @@ def _cron_display_name(job: dict) -> str:
     return _redact_cron_payload(job.get("name") or job.get("id", "cron"), "job name")
 
 
-def _cron_mirror_message(job: dict, text: str) -> str:
-    return f"[Cron delivery: {_cron_display_name(job)}]\n{text}"
-
-
 def _maybe_mirror_cron_delivery(
     job: dict, platform_name: str, chat_id: str, mirror_text: str, thread_id: Optional[str] = None,
     user_id: Optional[str] = None, *, enabled: bool = False,
@@ -235,7 +231,7 @@ def _maybe_mirror_cron_delivery(
         # on every provider, and the prefix preserves the "this came from cron" context that the dropped
         # SQLite mirror metadata would otherwise lose on replay.
         ok = mirror_to_session(
-            platform_name, str(chat_id), _cron_mirror_message(job, text),
+            platform_name, str(chat_id), f"[Cron delivery: {_cron_display_name(job)}]\n{text}",
             source_label="cron", thread_id=thread_id, user_id=user_id, role="user")
         if ok:
             logger.info(
@@ -319,7 +315,7 @@ def _seed_cron_session(
             _entry = session_store.get_or_create_session(dest_source)
             seeded_session_id = getattr(_entry, "session_id", None)
     return mirror_to_session(
-        platform_name, str(chat_id), _cron_mirror_message(job, text),
+        platform_name, str(chat_id), f"[Cron delivery: {_cron_display_name(job)}]\n{text}",
         source_label="cron", thread_id=thread_id, user_id=user_id, role="user",
         session_id=seeded_session_id,
     )
@@ -715,10 +711,12 @@ def _resolve_single_delivery_target(
             if skipped is not None:
                 skipped.append(f"delivery target '{deliver_value}' skipped: {resolution_error}")
             return None
-        # Chat-only target on the origin chat adopts the origin lane where it is a durable place
-        # (Telegram topic, Slack thread); Matrix/Mattermost threads are per-message ids -> top-level.
+        # Chat-only target on the origin chat adopts the origin lane where the thread is a
+        # durable place (Telegram topic, Slack thread, Mattermost root post). Matrix stays
+        # top-level: its origin thread is the creating message's own id. A different channel
+        # never inherits, and an explicit thread is left as written.
         if (
-            thread_id is None and platform_key in ("telegram", "slack")
+            thread_id is None and platform_key in ("telegram", "slack", "mattermost")
             and origin
             and str(origin.get("platform") or "").lower() == platform_key
             and str(origin.get("chat_id")) == str(chat_id)

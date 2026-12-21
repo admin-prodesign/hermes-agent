@@ -494,7 +494,7 @@ class TestBridgeDispatch:
         import tools.deferral as ts
         with patch("tools.schemas.get_tool_definitions", return_value=[]), \
              patch.object(ts, "resolve_underlying_call", return_value=("mcp_x", {"a": 1}, None)), \
-             patch.object(ts, "scoped_deferrable_names", return_value=frozenset()):
+             patch.object(ts, "scoped_tool_names", return_value=frozenset()):
             result = json.loads(handle_function_call("tool_call", {"name": "mcp_x"}))
         assert result.get("error")
 

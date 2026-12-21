@@ -72,9 +72,9 @@ class ErrorKind(str, Enum):
     AUTH_EXPIRED = "auth_expired"        # credentials were valid, aren't now
     REF_INVALID = "ref_invalid"          # a secret reference failed validation
     NETWORK = "network"                  # transport-level failure
+    RATE_LIMITED = "rate_limited"        # backend throttled us (HTTP 429); retry later
     EMPTY_VALUE = "empty_value"          # backend returned nothing for a ref
     TIMEOUT = "timeout"                  # fetch exceeded its wall-clock budget
-    RATE_LIMITED = "rate_limited"        # server throttled the request (429)
     INTERNAL = "internal"                # anything else (bug, unexpected shape)
 
 

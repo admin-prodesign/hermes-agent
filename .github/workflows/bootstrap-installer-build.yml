@@ -42,7 +42,8 @@ env:
 jobs:
   windows-x64:
     name: Hermes-Setup.exe (windows x64, signed)
-    runs-on: blacksmith-2vcpu-windows-2025
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-2vcpu-windows-2025' || 'windows-latest' }}"
     environment: release-signing
     timeout-minutes: 90
     steps:
@@ -154,7 +155,8 @@ jobs:
 
   macos-arm64:
     name: Hermes-Setup.dmg (macos arm64, signed + notarized)
-    runs-on: blacksmith-12vcpu-macos-latest
+    if: github.repository_owner == 'NousResearch'
+    runs-on: "${{ github.repository_owner == 'NousResearch' && 'blacksmith-12vcpu-macos-latest' || 'ubuntu-24.04' }}"
     environment: release-signing
     timeout-minutes: 90
     steps:

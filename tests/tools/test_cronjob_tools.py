@@ -834,3 +834,32 @@ class TestScheduleKnobToolSurface:
             action="create", prompt="x", schedule="every 2h", grace_minutes=30))
         assert created["success"] is False
         assert "grace_minutes" in created["error"]
+
+    def test_create_stores_max_tokens_and_lists_it(self):
+        created = json.loads(cronjob(
+            action="create", prompt="brief", schedule="every 1h", max_tokens="2000000"))
+        assert created["success"] is True, created
+        assert self._stored()["max_tokens"] == 2_000_000
+        assert created["job"]["max_tokens"] == 2_000_000
+
+    def test_edit_zero_or_blank_clears_max_tokens(self):
+        created = json.loads(cronjob(
+            action="create", prompt="brief", schedule="every 1h", max_tokens=2_000_000))
+        job_id = created["job_id"]
+        updated = json.loads(cronjob(action="update", job_id=job_id, max_tokens=0))
+        assert updated["success"] is True, updated
+        assert "max_tokens" not in self._stored()
+
+        cronjob(action="update", job_id=job_id, max_tokens=500)
+        assert self._stored()["max_tokens"] == 500
+        cleared = json.loads(cronjob(action="update", job_id=job_id, max_tokens=""))
+        assert cleared["success"] is True, cleared
+        assert "max_tokens" not in self._stored()
+
+    def test_create_rejects_a_non_positive_token_budget(self):
+        created = json.loads(cronjob(
+            action="create", prompt="brief", schedule="every 1h", max_tokens=0))
+        assert created["success"] is False
+        assert "max_tokens" in created["error"]
+        from cron.jobs import load_jobs
+        assert load_jobs() == []

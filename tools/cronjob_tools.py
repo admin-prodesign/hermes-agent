@@ -425,7 +425,7 @@ def _run_claimed_job(job: dict[str, Any], extra_prompt: Optional[str] = None) ->
         # That is NOT a success for the caller — the calling agent relays this result — so report it as
         # failed and surface the delivery error, which lives in last_delivery_error (last_error is None for
         # these runs, and a bare success=False with error=None reads as an unexplained failure). See #83993.
-        ok = last_status in {"ok", "delivery_queued"}
+        ok = last_status in {"ok", "delivery_queued", "token_budget_exceeded"}
         if execution is not None and execution.get("status") != "completed":
             ok = False
             run_error = execution.get("error") or f"execution ended in {execution.get('status') or 'unknown'} state"
@@ -783,6 +783,9 @@ def _action_create(a: dict[str, Any]) -> str:
             timezone=_normalize_optional_job_value(a["timezone"]),
             grace_minutes=a["grace_minutes"],
             jitter_seconds=a["jitter_seconds"],
+            # CLI-only, like reasoning_effort: absent from CRONJOB_SCHEMA so a model
+            # cannot set its own spend cap.
+            max_tokens=a["max_tokens"],
             pinned=bool(a["pinned"]),
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
@@ -1032,6 +1035,9 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
     if a["timezone"] is not None:
         # '' clears the pin (the job inherits the profile timezone); update_job validates the key.
         updates["timezone"] = _normalize_optional_job_value(a["timezone"]) or ""
+    if a["max_tokens"] is not None:
+        # 0 and "" clear. update_job drops the key; create rejects 0.
+        updates["max_tokens"] = a["max_tokens"]
     if a["grace_minutes"] is not None:
         # '' / null clears the override; 0 is a real value ("never catch up") and passes through.
         updates["grace_minutes"] = (
@@ -1161,7 +1167,8 @@ def cronjob(
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
     grace_minutes: Optional[int | str] = None,
-    jitter_seconds: Optional[int | str] = None) -> str:
+    jitter_seconds: Optional[int | str] = None,
+    max_tokens: Optional[int | str] = None) -> str:
     """Unified cron job management tool."""
     a = dict(locals())
     try:

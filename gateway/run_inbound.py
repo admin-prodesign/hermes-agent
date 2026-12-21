@@ -57,8 +57,7 @@ _UNKNOWN_ATTACHMENT_NAME = "(original filename unknown)"
 def discord_triggering_note(message_id: Any) -> str:
     """Model-facing routing note for a Discord turn (rides the API-bound user message only)."""
     return (
-        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin "
-        f"via the discord tools.]"
+        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin via the discord tools.]"
     )
 
 
@@ -697,8 +696,7 @@ class GatewayInboundMixin(
         if (store := authority_persistence(authority)) is None:
             raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
         rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
-        # A FIFO paused on a lost (``unknown``) turn is the operator's to resume: its pause notice
-        # promised the queued followers stay saved, so a /new from the chat leaves them queued.
+        # A FIFO paused on a lost unknown turn keeps its queued followers, so /new leaves them.
         paused = any(row.status == 'unknown' for row in rows)
         if not paused:
             # Input (and a command's turn) that arrived before this and is not committed yet never
@@ -1527,6 +1525,8 @@ class GatewayInboundMixin(
         message_text = label_shared_sender(
             source, message_text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
             thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
+        # New-message text for memory recall, captured before the channel-context wrap.
+        event._memory_recall_user_text = message_text
         # After the sender-prefix so the prefix applies only to the trigger message, not the backfill.
         if getattr(event, "channel_context", None):
             message_text = f"{event.channel_context}\n\n[New message]\n{message_text}"

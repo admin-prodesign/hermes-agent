@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import logging
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import partial
@@ -171,11 +172,8 @@ class LiveSession:
 
 def _log_drain_failure(task):
     """A dead pump is the one failure this module must never swallow."""
-    if task.cancelled() or task.exception() is None:
-        return
-    import logging
-    logging.getLogger(__name__).error('Session drain task died: %r', task.exception())
-
+    if not task.cancelled() and (exc := task.exception()) is not None:
+        logging.getLogger(__name__).error('Session drain task died: %r', exc)
 
 
 @contextlib.asynccontextmanager
@@ -1914,7 +1912,6 @@ def backfill_legacy_session_owners(store):
     and never overwrites an owner, so every start runs it. A store outside the profile tree has
     no derivable owner and keeps NULL. *store* is the profile's storage interface handle.
     """
-    import logging
     from persistence_assembly import store_location
     stamp = store.sessions.store_owner()
     if not stamp:
@@ -1934,7 +1931,6 @@ def backfill_compression_created_sources(store):
     """List conversations compressed before write-time stamping under their surface again: a chain
     root without a created_source takes its nearest stamped continuation's. Idempotent and never
     overwrites a known value, so every start runs it, like the owner backfill above."""
-    import logging
     from persistence_assembly import store_location
     try:
         stamped = store.lineage.stamp_legacy_compression_chains()

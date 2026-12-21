@@ -124,6 +124,10 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_create.add_argument("--jitter-seconds", dest="jitter_seconds",
         help="Start each cron slot a fixed 0..N seconds late (max 3600), so jobs sharing a "
             "schedule don't all fire at once. Never early; one-shots and manual runs are exact.")
+    cron_create.add_argument("--max-tokens", dest="max_tokens",
+        help="Cap one run of this job at N tokens (input + output, including cached "
+            "input). The run stops cleanly once the total reaches the cap; the output "
+            "so far is still delivered. Omit for no cap.")
     cron_create.add_argument(
         "--continuity", dest="continuity", action="store_const", const=True, default=None,
         help="Each run wakes up with the job's own previous output injected "
@@ -204,6 +208,9 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
             "Pass empty string to restore the computed window.")
     cron_edit.add_argument("--jitter-seconds", dest="jitter_seconds",
         help="Fixed late start of 0..N seconds (max 3600) for each cron slot. 0 clears.")
+    cron_edit.add_argument("--max-tokens", dest="max_tokens",
+        help="Cap one run at N tokens (input + output, including cached input). "
+            "Pass 0 or an empty string to clear the cap.")
 
     # lifecycle actions
     cron_pause = cron_subparsers.add_parser("pause", help="Pause a scheduled job")
