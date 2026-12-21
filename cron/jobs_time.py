@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 TIMEZONE_KEY = "timezone"
 GRACE_KEY = "grace_minutes"
+JITTER_KEY = "jitter_seconds"
 MAX_TOKENS_KEY = "max_tokens"
 MAX_TOKENS_MODE_KEY = "max_tokens_mode"
 
@@ -51,6 +52,9 @@ _EXPLICIT_TOKEN_MODES = frozenset({"stop", "warn"})
 # the most a late run can usefully be.
 MIN_GRACE_MINUTES = 0
 MAX_GRACE_MINUTES = 24 * 60
+
+# Longest late start a job may ask for (one hour); see occurrences.spread_offset_seconds.
+MAX_JITTER_SECONDS = 3600
 
 # A corrupt persisted value would otherwise log on every 60s scan. Warn once per distinct value.
 _warned: set[str] = set()
@@ -127,6 +131,33 @@ def normalize_grace_minutes(value: Any) -> Optional[int]:
             f"grace_minutes must be between {MIN_GRACE_MINUTES} and "
             f"{MAX_GRACE_MINUTES} (0 = never catch up), got {minutes}.")
     return minutes
+
+
+def normalize_jitter_seconds(value: Any) -> Optional[int]:
+    """Validate a job's ``jitter_seconds``: the longest random delay before a scheduled run starts.
+
+    ``None``/``""``/``0`` mean no jitter and are stored as an ABSENT key, so a job without jitter
+    is byte-identical to one created before the field existed.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("jitter_seconds must be a whole number of seconds, not a boolean.")
+    if isinstance(value, str):
+        if not value.strip():
+            return None
+        if not value.strip().isdigit():
+            raise ValueError(f"jitter_seconds must be a whole number of seconds, not {value!r}.")
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"jitter_seconds must be a whole number of seconds, not {value!r}.") from exc
+    if isinstance(value, float) and value != seconds:
+        raise ValueError(f"jitter_seconds must be a whole number of seconds, not {value!r}.")
+    if not 0 <= seconds <= MAX_JITTER_SECONDS:
+        raise ValueError(
+            f"jitter_seconds must be between 0 and {MAX_JITTER_SECONDS} (0 = no jitter), got {seconds}.")
+    return seconds or None
 
 
 def zone_for_job(job_or_timezone: Any) -> Optional[ZoneInfo]:
@@ -233,6 +264,8 @@ def prune_inherited_knobs(record: dict[str, Any]) -> None:
         record.pop(TIMEZONE_KEY, None)
     if GRACE_KEY in record and record.get(GRACE_KEY) is None:
         record.pop(GRACE_KEY, None)
+    if JITTER_KEY in record and not record.get(JITTER_KEY):
+        record.pop(JITTER_KEY, None)
 
 
 def _croniter_cls():

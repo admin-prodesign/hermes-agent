@@ -121,6 +121,9 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
         help="Catch-up window override in minutes (0-1440) for a cron schedule. "
             "Default: half the period, clamped to 2-120 minutes. 0 = never catch up "
             "(a missed occurrence is skipped, not run late).")
+    cron_create.add_argument("--jitter-seconds", dest="jitter_seconds",
+        help="Start each cron slot a fixed 0..N seconds late (max 3600), so jobs sharing a "
+            "schedule don't all fire at once. Never early; one-shots and manual runs are exact.")
     cron_create.add_argument("--max-tokens", dest="max_tokens",
         help="Cap one run of this job at N tokens (input + output, including cached "
             "input). The run stops cleanly once the total reaches the cap; the output "
@@ -203,6 +206,8 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_edit.add_argument("--grace-minutes", dest="grace_minutes",
         help="Catch-up window override in minutes (0-1440). 0 = never catch up. "
             "Pass empty string to restore the computed window.")
+    cron_edit.add_argument("--jitter-seconds", dest="jitter_seconds",
+        help="Fixed late start of 0..N seconds (max 3600) for each cron slot. 0 clears.")
     cron_edit.add_argument("--max-tokens", dest="max_tokens",
         help="Cap one run at N tokens (input + output, including cached input). "
             "Pass 0 or an empty string to clear the cap.")
