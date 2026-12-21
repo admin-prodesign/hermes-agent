@@ -46,7 +46,7 @@ A verification file with `mismatched_actions` 0 proves cell values only. Backgro
 
 During the June 2026 rerun after the `AO1` formula restore, a live writeback output existed at:
 
-`/home/prodesign/.openclaw/workspace/tmp/shift-scheduler-phase3/20260526-122320/summary.json`
+`/home/prodesign/.hermes/profiles/pdone/tmp/shift-scheduler-phase3/20260526-122320/summary.json`
 
 It showed:
 

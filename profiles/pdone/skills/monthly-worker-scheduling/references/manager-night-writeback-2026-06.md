@@ -46,10 +46,10 @@ Live writeback example after explicit Andy/admin approval:
 ## Receipts from the successful writeback
 
 Dry-run output directory:
-- `/home/prodesign/.openclaw/workspace/tmp/shift-scheduler-phase3/20260525-044433`
+- `/home/prodesign/.hermes/profiles/pdone/tmp/shift-scheduler-phase3/20260525-044433`
 
 Live writeback output directory:
-- `/home/prodesign/.openclaw/workspace/tmp/shift-scheduler-phase3/20260525-050351`
+- `/home/prodesign/.hermes/profiles/pdone/tmp/shift-scheduler-phase3/20260525-050351`
 
 Live writeback summary:
 - run group: `manager_night` / `幹部-夜`

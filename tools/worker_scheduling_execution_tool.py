@@ -15,19 +15,32 @@ from typing import Any
 
 from agent.secret_scope import get_secret
 from terminal_backends.local import build_subprocess_env
+from tools.pd_one_ops.site_config import resolve_configured_path
 from tools.registry import registry
 
 TOOLSET = "worker_scheduling_execution"
 TOOL_NAME = "worker_scheduling_execute"
-_PROJECT_OVERRIDE = get_secret("PD_ONE_WORKER_SCHEDULING_PROJECT_DIR", "") or ""
-PROJECT_DIR = Path(_PROJECT_OVERRIDE).expanduser() if _PROJECT_OVERRIDE else (
-    Path.home() / ".openclaw" / "workspace" / "projects" / "automatic-worker-scheduling"
-)
-SCRIPT_PATH = PROJECT_DIR / "scripts" / "shift_scheduler_phase1.py"
-VENV_PYTHON = PROJECT_DIR / ".venv" / "bin" / "python"
 DEFAULT_TIMEOUT_SECONDS = 900
 MAX_OUTPUT_CHARS = 24000
 LIVE_CONFIRM_PHRASE = "RUN LIVE WORKER SCHEDULING WRITE"
+
+
+def _project_dir() -> Path:
+    override = (get_secret("PD_ONE_WORKER_SCHEDULING_PROJECT_DIR", "") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return resolve_configured_path(
+        "~/.hermes/profiles/pdone/projects/automatic-worker-scheduling"
+    )
+
+
+def _script_path() -> Path:
+    return _project_dir() / "scripts" / "shift_scheduler_phase1.py"
+
+
+def _venv_python() -> Path:
+    return _project_dir() / ".venv" / "bin" / "python"
+
 
 ACTIONS = {
     "preflight": [],
@@ -40,7 +53,8 @@ LIVE_ACTIONS = {"sync_source_rollover", "write_generated_schedule"}
 
 
 def _available() -> bool:
-    return PROJECT_DIR.is_dir() and SCRIPT_PATH.is_file() and VENV_PYTHON.is_file()
+    project_dir = _project_dir()
+    return project_dir.is_dir() and _script_path().is_file() and _venv_python().is_file()
 
 
 def _json_result(**kwargs: Any) -> str:
@@ -58,7 +72,7 @@ def _build_command(
     if action not in ACTIONS:
         raise ValueError(f"Unsupported action: {action}")
 
-    cmd = [str(VENV_PYTHON), str(SCRIPT_PATH), *ACTIONS[action]]
+    cmd = [str(_venv_python()), str(_script_path()), *ACTIONS[action]]
     if stdout_summary_only:
         cmd.append("--stdout-summary-only")
 
@@ -85,7 +99,7 @@ def _build_command(
         if not out_path.is_absolute():
             raise ValueError("output_dir must be an absolute path when provided")
         # no-tmp: ok — documented nemo host path or an existing PD One artifact contract
-        allowed_roots = [PROJECT_DIR / "output", Path("/tmp")]
+        allowed_roots = [_project_dir() / "output", Path("/tmp")]
         try:
             resolved = out_path.resolve()
         except FileNotFoundError:
@@ -115,7 +129,7 @@ def worker_scheduling_execute(
         return _json_result(
             success=False,
             error="worker_scheduling_unavailable",
-            detail=f"Expected project/script/python under {PROJECT_DIR}",
+            detail=f"Expected project/script/python under {_project_dir()}",
         )
 
     if action in LIVE_ACTIONS:
@@ -171,7 +185,7 @@ def worker_scheduling_execute(
     try:
         proc = subprocess.run(
             cmd,
-            cwd=str(PROJECT_DIR),
+            cwd=str(_project_dir()),
             env=env,
             stdin=subprocess.DEVNULL,
             text=True,
