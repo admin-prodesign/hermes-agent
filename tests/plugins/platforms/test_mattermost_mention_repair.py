@@ -99,3 +99,75 @@ async def test_mention_only_reply_replays_prior_unmentioned_post():
     assert dispatched_post is prior_post
     assert message_text == "image context from earlier"
     assert dispatched_data is data
+
+
+@pytest.mark.asyncio
+async def test_mention_only_reply_replays_latest_same_author_unmentioned_post():
+    """A bare @mention replays that sender's newest unmentioned thread post, not the root."""
+    adapter = _make_mention_repair_adapter()
+    root = {
+        "id": "root-1",
+        "user_id": "user-1",
+        "channel_id": "ch-1",
+        "message": "old root context",
+        "create_at": 100,
+    }
+    latest = {
+        "id": "latest-unmentioned",
+        "user_id": "user-1",
+        "channel_id": "ch-1",
+        "message": "the real request",
+        "create_at": 450,
+    }
+    thread = {
+        "posts": {
+            "root-1": root,
+            "other-author": {
+                "id": "other-author",
+                "user_id": "user-2",
+                "message": "someone else",
+                "create_at": 400,
+            },
+            "already-mentioned": {
+                "id": "already-mentioned",
+                "user_id": "user-1",
+                "message": "@pdone already asked",
+                "create_at": 300,
+            },
+            "deleted-newer": {
+                "id": "deleted-newer",
+                "user_id": "user-1",
+                "message": "deleted newer",
+                "create_at": 500,
+                "delete_at": 1,
+            },
+            "latest-unmentioned": latest,
+            "mention-reply": {
+                "id": "mention-reply",
+                "user_id": "user-1",
+                "message": "@pdone",
+                "create_at": 600,
+            },
+        },
+    }
+
+    async def _api_get(path):
+        if path == "posts/root-1":
+            return root
+        if path == "posts/root-1/thread":
+            return thread
+        raise AssertionError(path)
+
+    adapter._api_get = AsyncMock(side_effect=_api_get)
+    adapter._dispatch_inbound_post = AsyncMock()
+    post, data = _thread_reply_post(message="@pdone")
+
+    result = await adapter._try_mention_repair_from_empty_reply(post, data)
+
+    assert result is True
+    adapter._api_get.assert_awaited_once_with("posts/root-1/thread")
+    dispatched_post, _data, message_text = (
+        adapter._dispatch_inbound_post.await_args.args
+    )
+    assert dispatched_post["id"] == "latest-unmentioned"
+    assert message_text == "the real request"
