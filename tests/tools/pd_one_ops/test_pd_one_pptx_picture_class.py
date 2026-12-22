@@ -134,6 +134,8 @@ def test_build_picture_deck_does_not_start_model(pdone_roots):
     meta = picture_build.build_picture_deck([spec], output=out, source=source)
     assert meta.get("output_sha256")
     blob = company._package_text(out)
+    assert "原稿第" not in blob
+    assert "來源：第" not in blob
     assert PROCUREMENT_TITLE in blob
     for line in PROCUREMENT_LINES:
         assert line in blob

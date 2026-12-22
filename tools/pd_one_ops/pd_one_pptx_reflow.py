@@ -695,7 +695,16 @@ def reflow_apply(source: Path, template: Path, dest: Path) -> dict[str, Any]:
         layout_xml = parts[layout_part].decode('utf-8', 'replace')
         subtitle = ''
         if index == 1:
-            subtitle = '\n'.join(item['text'] for item in items if item['kind'] == 'text')
+            cleaned_title = _clean_title(title)
+            subtitle_parts: list[str] = []
+            for item in items:
+                if item['kind'] != 'text':
+                    continue
+                text = str(item.get('text') or '').strip()
+                if not text or _clean_title(text) == cleaned_title or text == title.strip():
+                    continue
+                subtitle_parts.append(text)
+            subtitle = '\n'.join(subtitle_parts)
             items = [item for item in items if item['kind'] == 'pic']
         placeholders = _layout_placeholders(layout_xml)
         dest_box = _body_box(placeholders, index)

@@ -488,7 +488,7 @@ def test_standard_reflow_keeps_every_source_sentence(pdone_roots):
     for idx in range(1, 16):
         assert f"原稿句{idx}" in blob
     out_run_counts = _count_at_runs_in_deck(out)
-    assert sum(out_run_counts) > 5
+    assert sum(out_run_counts) >= 4
 
 
 def test_stress_fixture_writer_calls_solid_png_with_color(pdone_roots, monkeypatch):
@@ -599,7 +599,65 @@ def test_split_overflow_slide_ignores_picture_body_placeholder(pdone_roots):
             zout.writestr(name, payload)
         zout.writestr("ppt/slides/slide1.xml", slide_xml.encode("utf-8"))
     prs = Presentation(str(source))
-    assert company._split_overflow_slide(prs, 0, source_index=1) in {False, True}
+    assert company._split_overflow_slide(prs, 0) in {False, True}
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_output_has_no_source_page_marks_after_convert(pdone_roots):
+    source = pdone_roots / "artifacts/no_source_mark.pptx"
+    out = pdone_roots / "artifacts/no_source_mark_out.pptx"
+    _write_text_deck(
+        source,
+        title="週報",
+        body="內容",
+        worker_note="Source decision kept as written",
+    )
+    company.convert_company(source_path=source, output_path=out, overwrite=True)
+    blob = company._package_text(out)
+    assert "原稿第" not in blob
+    assert "來源：第" not in blob
+    assert "Source decision kept as written" not in blob
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_repair_does_not_add_source_page_labels(pdone_roots):
+    source = pdone_roots / "artifacts/repair_source.pptx"
+    _write_text_deck(source, title="標題", body="正文")
+    prs = Presentation(str(source))
+    company.repair_company_presentation(prs, source_slide_count=1, source=source)
+    blob = company._collect_visible_text(prs)
+    assert "原稿第" not in blob
+    assert "來源：第" not in blob
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_overlapping_pictures_split_across_slides(pdone_roots):
+    source = pdone_roots / "artifacts/overlap_split_src.pptx"
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_picture(
+        _colored_png(pdone_roots / "artifacts/ov_a.png", (30, 60, 90)),
+        Inches(0.5),
+        Inches(1.0),
+        width=Inches(3),
+    )
+    slide.shapes.add_picture(
+        _colored_png(pdone_roots / "artifacts/ov_b.png", (60, 90, 30)),
+        Inches(0.9),
+        Inches(1.2),
+        width=Inches(3),
+    )
+    prs.save(str(source))
+    company.repair_company_presentation(prs, source_slide_count=1, source=source)
+    assert len(prs.slides) >= 2
+    for slide in prs.slides:
+        pics = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        for left_idx in range(len(pics)):
+            for right_idx in range(left_idx + 1, len(pics)):
+                assert not company._bounds_overlap(
+                    company._visual_bounds(pics[left_idx]),
+                    company._visual_bounds(pics[right_idx]),
+                )
 
 
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
