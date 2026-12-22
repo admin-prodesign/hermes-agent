@@ -442,6 +442,14 @@ def test_long_text_not_clipped_below_page(pdone_roots):
 
 
 PROCUREMENT_PRINTED_TITLE = "【成本差異與採購優化策略建議】"
+PROCUREMENT_METRIC_LINES = [
+    "15.3元/KG",
+    "12.57%～16.39%",
+    "8.62%",
+    "66萬 KG",
+    "7032E3",
+    "A-300P",
+]
 
 
 def _count_at_runs_in_deck(path: Path) -> list[int]:
@@ -661,6 +669,51 @@ def test_overlapping_pictures_split_across_slides(pdone_roots):
 
 
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_repair_strips_template_demo_kpi_text(pdone_roots):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = "週報"
+    poison = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(6), Inches(1))
+    poison.text_frame.text = "良率 98.7% · 夜班抽檢 · 產能 93% · 換模逾時 18 分"
+    company._strip_template_demo_shapes(slide)
+    blob = company._collect_visible_text(prs)
+    assert "良率 98.7%" not in blob
+    assert "夜班抽檢" not in blob
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_repair_replenishes_procurement_metrics_from_source(pdone_roots):
+    source = pdone_roots / "artifacts/procurement_src.pptx"
+    png = pdone_roots / "artifacts/procurement_px.png"
+    _colored_png(png, (30, 30, 30))
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = PROCUREMENT_PRINTED_TITLE
+    slide.shapes.add_picture(str(png), Inches(0.5), Inches(1.2), width=Inches(9))
+    body = slide.shapes.add_textbox(Inches(0.6), Inches(1.0), Inches(3), Inches(0.5))
+    body.text_frame.text = "\n".join(PROCUREMENT_METRIC_LINES)
+    prs.save(str(source))
+    prs2 = Presentation(str(source))
+    company.repair_company_presentation(prs2, source_slide_count=1, source=source)
+    blob = company._collect_visible_text(prs2)
+    for line in PROCUREMENT_METRIC_LINES:
+        assert line in blob
+    assert not [
+        s for s in prs2.slides[0].shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE
+    ]
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_refresh_slide_number_replaces_literal_hash_placeholder(pdone_roots):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    box = slide.shapes.add_textbox(Inches(8), Inches(5), Inches(1), Inches(0.4))
+    box.text_frame.text = company.SLIDE_NUM_LITERAL_PLACEHOLDER
+    company._refresh_slide_number_fields(prs)
+    assert company.SLIDE_NUM_LITERAL_PLACEHOLDER not in company._collect_visible_text(prs)
+    assert "1" in (box.text_frame.text or "")
+
+
 def test_printed_title_copied_without_rewrite_or_numbering(pdone_roots):
     source = pdone_roots / "artifacts/printed_title.pptx"
     out = pdone_roots / "artifacts/printed_title_out.pptx"
