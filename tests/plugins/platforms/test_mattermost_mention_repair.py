@@ -166,6 +166,8 @@ async def test_mention_only_reply_replays_latest_same_author_unmentioned_post():
 
     assert result is True
     adapter._api_get.assert_awaited_once_with("posts/root-1/thread")
-    dispatched_post, _data, message_text = adapter._dispatch_inbound_post.await_args.args
+    dispatched_post, _data, message_text = (
+        adapter._dispatch_inbound_post.await_args.args
+    )
     assert dispatched_post["id"] == "latest-unmentioned"
     assert message_text == "the real request"
