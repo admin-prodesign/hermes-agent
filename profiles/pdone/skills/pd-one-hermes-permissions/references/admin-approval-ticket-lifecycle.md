@@ -16,6 +16,10 @@ A repeating plan (recurring, cron, daily, weekly, 每天, 每週, 定期, 排程
 
 `admin-approval-request` returns `already_authorized_no_ticket` and writes no ledger row when the exact sender is already allowed and the action is reversible. Every one of these must hold: the policy cache shows that sender active; the target is on that person's file or module allowlist, or the action is a read of data their `dataAccess` already allows; the action is a new versioned artifact, a version-restorable edit, or a one-shot read; it is not a hard stop (ACL, share, move, delete, secrets, gateway, restart, deploy, external send, payroll or people data, script or schema, source write outside a grant); a repeating job has an expiry, an owner, and a destination. In a department channel, do the work there. In a DM, skip only when the result stays in that DM and the data is already in scope. Otherwise the tool returns `redirect_to_department_channel` when it knows the channel, or it opens a ticket. A missing policy cache or grant fails closed to a ticket. `classify` and `allows_portal_dispatch` are not this check.
 
+## Under-scoped draft
+
+`admin-approval-request` does not open a ticket when the action needs a capability the grant does not have. The response is `status=blocked`, `ticket_id` null, `retry_allowed` false, and `blocked_reason` `blocked: grant does not cover requested work:` plus one or more of `secret_store_write_not_in_grant`, `deployment_not_in_grant`, `permission_change_not_in_grant`, `live_home_change_not_in_grant`. `employee_visible_summary` tells Andy and the requester it will not run as drafted. Flags come from `capability_scope`: `credential_changes_allowed`, `deployment_allowed`, `permission_changes_allowed`, and `allowed_write_targets`. A leading "do not" / "not a" does not count. `hard_scope_patterns` is not used. This check runs after the reversible skip and before draft intake, so a grant gap is reported even when the goal and boundaries are still missing. A reversible skip still returns first.
+
 ## Strict decision evidence
 
 1. Locate the exact standalone Mattermost post from the exact authorized sender ID.
