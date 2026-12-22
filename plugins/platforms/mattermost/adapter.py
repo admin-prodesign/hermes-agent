@@ -2171,9 +2171,9 @@ class MattermostAdapter(BasePlatformAdapter):
     ) -> None:
         sender_id, post_id = post.get("user_id", ""), post.get("id", "")
         channel_id = post.get("channel_id", "")
-        is_dm = data.get("channel_type", "O") == "D"
         thread_id = thread_id_override or post.get("root_id") or None
-        if not thread_id and self._reply_mode == "thread" and not is_dm and post_id:
+        # Thread mode: a top-level post (channel or DM) is itself a valid root.
+        if not thread_id and self._reply_mode == "thread" and post_id:
             thread_id = post_id
         if message_text[:1].isspace() and message_text.lstrip().startswith("/"):
             message_text = message_text.lstrip()
