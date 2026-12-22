@@ -904,6 +904,28 @@ def select_anthropic_fallback(pool_token, claude_token) -> Optional[str]:
     return _first_env("ANTHROPIC_API_KEY") or pool_token() or claude_token(read_claude_code_credentials())
 
 
+def anthropic_aux_token_for_route(entry: Any, base_url: Any, model: Optional[str] = None) -> Optional[str]:
+    """Pool token for an auxiliary Anthropic call at ``base_url``, or None when no row may go there.
+
+    A selected row bound to another route is not borrowed, and the unbound resolver is not used
+    as a fallback in that case: the live key of the other endpoint must stay off this call.
+    """
+    from agent.credential_pool import credential_pool_entry_serves_endpoint, load_pool
+    if entry is not None:
+        if not credential_pool_entry_serves_endpoint(entry, base_url):
+            return None
+        key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
+        return str(key or "").strip() or None
+    try:
+        rows = load_pool("anthropic").entries()
+    except Exception:
+        logger.debug("Failed to read Anthropic credential_pool for route check", exc_info=True)
+        rows = []
+    if rows and str(base_url or "").strip() and not any(credential_pool_entry_serves_endpoint(row, base_url) for row in rows):
+        return None
+    return resolve_anthropic_token(model=model)
+
+
 def native_anthropic_fallback_token(base_url: Any, *, model: Optional[str] = None) -> str:
     """``resolve_anthropic_token()`` for a native-anthropic route that has no key of its own, except
     at an Azure Foundry host: it rejects Claude Code OAuth tokens and must get its Azure key (#154242)."""

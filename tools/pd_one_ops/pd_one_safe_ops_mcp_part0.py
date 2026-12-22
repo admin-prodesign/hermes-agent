@@ -22,6 +22,7 @@ _PdUnset = _PdUnset()
 import logging
 from agent.secret_scope import get_secret
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
+from terminal_backends.local import build_subprocess_env
 import hashlib
 import importlib.util
 import json
@@ -148,7 +149,7 @@ def run_json(args: list[str], timeout: int=120, env: dict[str, str] | None=None)
         argv = checked_argv(args)
     except MissingExternalConfig as exc:
         return json.dumps(_missing_config_result(exc), ensure_ascii=False)
-    proc = subprocess.run(argv, check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=timeout, env=child_env() if env is None else env)
+    proc = subprocess.run(argv, check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=timeout, env=child_env() if env is None else env, stdin=subprocess.DEVNULL)
     if proc.returncode != 0:
         return json.dumps({'status': 'error', 'returncode': proc.returncode, 'stderr': proc.stderr[-2000:], 'stdout': proc.stdout[-2000:]}, ensure_ascii=False)
     out = proc.stdout.strip() or '{}'
@@ -258,13 +259,13 @@ def _run_worker_scheduling_command(cmd: list[str], out_dir: Path, timeout_second
         return _json_result({'status': 'error', 'error': 'scheduler_runtime_missing', 'scheduler_python_exists': SCHEDULER_PYTHON().exists(), 'scheduler_script_exists': SCHEDULER_SCRIPT().exists()})
     min_timeout_seconds = int(site_text('WORKER_SCHEDULING_MIN_TIMEOUT_SECONDS') or 30)
     timeout_seconds = max(min_timeout_seconds, min(int(timeout_seconds), 2400))
-    env = {**os.environ, 'HOME': resolve_configured_path('~')}
+    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={'HOME': str(resolve_configured_path('~'))})
     out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / 'summary.json'
     stdout_path = out_dir / 'mcp-scheduler-stdout.log'
     stderr_path = out_dir / 'mcp-scheduler-stderr.log'
     with stdout_path.open('w', encoding='utf-8') as stdout_f, stderr_path.open('w', encoding='utf-8') as stderr_f:
-        proc = subprocess.Popen(cmd, cwd=SCHEDULER_PROJECT(), env=env, text=True, encoding="utf-8", errors="replace", stdout=stdout_f, stderr=stderr_f, shell=False, start_new_session=True)  # detached-spawn: ok — scheduler child must outlive the MCP call; the parent kills the group on timeout
+        proc = subprocess.Popen(cmd, cwd=SCHEDULER_PROJECT(), env=env, text=True, encoding="utf-8", errors="replace", stdout=stdout_f, stderr=stderr_f, shell=False, start_new_session=True, stdin=subprocess.DEVNULL)  # detached-spawn: ok — scheduler child must outlive the MCP call; the parent kills the group on timeout
         try:
             proc.wait(timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
@@ -314,11 +315,11 @@ def _start_worker_scheduling_job(cmd: list[str], out_dir: Path, timeout_seconds:
     stdout_path = out_dir / 'mcp-scheduler-stdout.log'
     stderr_path = out_dir / 'mcp-scheduler-stderr.log'
     job_path = out_dir / 'mcp-scheduler-job.json'
-    env = {**os.environ, 'HOME': resolve_configured_path('~')}
+    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={'HOME': str(resolve_configured_path('~'))})
     stdout_f = stdout_path.open('w', encoding='utf-8')
     stderr_f = stderr_path.open('w', encoding='utf-8')
     try:
-        proc = subprocess.Popen(cmd, cwd=SCHEDULER_PROJECT(), env=env, text=True, encoding="utf-8", errors="replace", stdout=stdout_f, stderr=stderr_f, shell=False, start_new_session=True)  # detached-spawn: ok — scheduler child must outlive the MCP call; the parent kills the group on timeout
+        proc = subprocess.Popen(cmd, cwd=SCHEDULER_PROJECT(), env=env, text=True, encoding="utf-8", errors="replace", stdout=stdout_f, stderr=stderr_f, shell=False, start_new_session=True, stdin=subprocess.DEVNULL)  # detached-spawn: ok — scheduler child must outlive the MCP call; the parent kills the group on timeout
     finally:
         stdout_f.close()
         stderr_f.close()
@@ -592,7 +593,7 @@ def _run_cmd(args: list[str], timeout: int=120) -> dict[str, Any]:
     except MissingExternalConfig as exc:
         return {**_missing_config_result(exc), 'command': [str(arg) for arg in args]}
     try:
-        proc = subprocess.run(args, check=False, env=env, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=timeout)
+        proc = subprocess.run(args, check=False, env=env, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as exc:
         logging.getLogger('pd_one_ops').exception('pd one command failed')
         return {'status': 'error', 'error': 'timeout', 'timeout_seconds': timeout, 'stdout_tail': (exc.stdout or '')[-2000:], 'stderr_tail': (exc.stderr or '')[-2000:], 'command': args}
@@ -1692,7 +1693,7 @@ def worker_scheduling(action: str, payload: Optional[dict[str, Any]]=None, dry_r
 
 def _load_apps_script_content(project: dict[str, str]) -> dict[str, Any]:
     from tools.pd_one_ops.launch import checked_argv
-    proc = subprocess.run(checked_argv([GOG(), '-j', '--account', project['account'], 'appscript', 'content', project['script_id']]), check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=120, shell=False)
+    proc = subprocess.run(checked_argv([GOG(), '-j', '--account', project['account'], 'appscript', 'content', project['script_id']]), check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=120, shell=False, stdin=subprocess.DEVNULL)
     if proc.returncode != 0:
         raise RuntimeError(f'gog appscript content failed: {proc.stderr[-1000:]}')
     data = json.loads(proc.stdout or '{}')
@@ -1707,7 +1708,7 @@ def _export_gog_refresh_token(account: str) -> str:
     os.close(fd)
     try:
         from tools.pd_one_ops.launch import checked_argv
-        proc = subprocess.run(checked_argv([GOG(), 'auth', 'tokens', 'export', account, '--out', tmp, '--overwrite']), check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=60, shell=False)
+        proc = subprocess.run(checked_argv([GOG(), 'auth', 'tokens', 'export', account, '--out', tmp, '--overwrite']), check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=60, shell=False, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
             raise RuntimeError(f'gog token export failed: {proc.stderr[-1000:]}')
         data = json.loads(Path(tmp).read_text(encoding='utf-8-sig'))

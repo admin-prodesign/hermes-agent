@@ -38,6 +38,8 @@ hold_deploy_lock() {
   local home="$1"
   local lock="${home}/deploy/deploy.lock"
   local claim=""
+  # cutover.sh reads this after sourcing; shellcheck still treats common.sh as its own input.
+  # shellcheck disable=SC2034
   nemo_deploy_from_worker=0
   mkdir -p "${home}/deploy"
   if [[ -n "${NEMO_DEPLOY_LOCK_FD:-}" ]]; then
@@ -52,6 +54,7 @@ hold_deploy_lock() {
     inherited)
       export NEMO_DEPLOY_LOCK_FD="${nemo_lock_fd}"
       if [[ "${NEMO_AUTODEPLOY_WORKER:-}" == "1" ]]; then
+        # shellcheck disable=SC2034
         nemo_deploy_from_worker=1
       fi
       ;;

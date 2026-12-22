@@ -5,29 +5,79 @@ Read from the installed ``hermes-agent`` metadata, so the list is whatever
 ``hermes-agent[messaging]`` are followed). Run it with the release's own
 interpreter: ``build.sh`` does after the install, and the adapter gate does
 again before cutover.
+
+CI and a source checkout run this module with an interpreter that has the
+project's dependencies but no installed ``hermes-agent`` distribution. In that
+case the same lists are read from the tree's ``pyproject.toml``.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+import tomllib
 from importlib import metadata
+from pathlib import Path
 
 from packaging.markers import Marker
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 DIST = "hermes-agent"
+_PYPROJECT = Path(__file__).resolve().parents[3] / "pyproject.toml"
 
 
 def _mentions_extra(marker: Marker | None) -> bool:
     return marker is not None and "extra" in str(marker)
 
 
+def _project_table() -> dict:
+    with _PYPROJECT.open("rb") as handle:
+        project = tomllib.load(handle).get("project") or {}
+    if canonicalize_name(str(project.get("name") or "")) != canonicalize_name(DIST):
+        raise metadata.PackageNotFoundError(DIST)
+    return project
+
+
+def _requirement_with_extra(text: str, extra: str) -> str:
+    extra_marker = f'extra == "{extra}"'
+    if ";" in text:
+        base, marker = text.split(";", 1)
+        return f"{base.strip()} ; ({marker.strip()}) and {extra_marker}"
+    return f"{text.strip()} ; {extra_marker}"
+
+
+def _requires_from_pyproject() -> list[str]:
+    project = _project_table()
+    requires = [str(item) for item in project.get("dependencies") or []]
+    for extra, deps in (project.get("optional-dependencies") or {}).items():
+        requires.extend(_requirement_with_extra(str(dep), str(extra)) for dep in deps)
+    return requires
+
+
+def provided_extras(*, dist: str = DIST) -> list[str]:
+    """Extra names declared by the installed distribution, or by ``pyproject.toml``."""
+    try:
+        return list(metadata.metadata(dist).get_all("Provides-Extra") or [])
+    except metadata.PackageNotFoundError:
+        if canonicalize_name(dist) != canonicalize_name(DIST):
+            raise
+        return list(_project_table().get("optional-dependencies") or {})
+
+
+def _requires(dist: str) -> list[str]:
+    try:
+        return list(metadata.requires(dist) or [])
+    except metadata.PackageNotFoundError:
+        if canonicalize_name(dist) != canonicalize_name(DIST):
+            raise
+        return _requires_from_pyproject()
+
+
 def declared(extras: list[str], *, dist: str = DIST) -> list[Requirement]:
     """Base requirements plus those of ``extras`` (transitively), for this platform."""
     own = canonicalize_name(dist)
-    reqs = [Requirement(text) for text in metadata.requires(dist) or []]
+    reqs = [Requirement(text) for text in _requires(dist)]
     chosen: dict[str, Requirement] = {}
     for req in reqs:
         if not _mentions_extra(req.marker) and (req.marker is None or req.marker.evaluate({"extra": ""})):

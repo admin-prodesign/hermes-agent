@@ -2,6 +2,7 @@
 """Typed local video compose and origin-thread media delivery for PD One."""
 from __future__ import annotations
 import logging
+from hermes_platform.resolver.core import locate_command
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import argparse
 import hashlib
@@ -67,10 +68,10 @@ def require_path(raw: str, root: Path, suffixes: set[str], *, must_exist: bool) 
     return path
 
 def probe_duration(path: Path) -> float:
-    ffprobe = shutil.which('ffprobe')
+    ffprobe = next(iter(locate_command('ffprobe').command), None)
     if not ffprobe:
         fail('ffprobe is required')
-    proc = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', str(path)], text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=30, check=False)
+    proc = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', str(path)], text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=30, check=False, stdin=subprocess.DEVNULL)
     if proc.returncode != 0:
         fail(f'ffprobe failed for {path}: {proc.stderr[-400:]}')
     try:
@@ -83,7 +84,7 @@ def probe_duration(path: Path) -> float:
     return duration
 
 def compose(inputs: list[str], output: str) -> dict[str, Any]:
-    ffmpeg = shutil.which('ffmpeg')
+    ffmpeg = next(iter(locate_command('ffmpeg').command), None)
     if not ffmpeg:
         fail('ffmpeg is required')
     if not inputs or len(inputs) > MAX_INPUTS:
@@ -108,14 +109,14 @@ def compose(inputs: list[str], output: str) -> dict[str, Any]:
                 command = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-loop', '1', '-t', f'{STILL_SECONDS:.3f}', '-i', str(source), '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', '30', '-an', str(clip)]
             else:
                 command = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(source), '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-an', str(clip)]
-            proc = subprocess.run(command, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=180, check=False)
+            proc = subprocess.run(command, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=180, check=False, stdin=subprocess.DEVNULL)
             if proc.returncode != 0 or not clip.is_file():
                 fail(f'ffmpeg failed normalizing {source.name}: {proc.stderr[-500:]}')
             clips.append(clip)
         list_file = work / 'concat.txt'
         list_file.write_text(''.join(f"file '{clip}'\n" for clip in clips), encoding='utf-8')
         staged = work / 'output.mp4'
-        concat = subprocess.run([ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', str(list_file), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(staged)], text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=180, check=False)
+        concat = subprocess.run([ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', str(list_file), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(staged)], text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=180, check=False, stdin=subprocess.DEVNULL)
         if concat.returncode != 0 or not staged.is_file():
             fail(f'ffmpeg concat failed: {concat.stderr[-500:]}')
         duration = probe_duration(staged)

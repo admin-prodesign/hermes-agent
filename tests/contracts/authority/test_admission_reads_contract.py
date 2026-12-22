@@ -179,3 +179,23 @@ def test_compact_api_payloads_rewrites_the_settled_candidates(backend, scope_a):
     assert store.admissions.compact_api_payloads(admission_ids=ids) == 0
     # CONTRACT: the digest is untouched, so the exact retry still replays.
     assert store.admissions.admit(epoch=epoch, principal_id="api", session_id=SESSION, request_id="chat-2", payload=history)[1] is False
+
+
+def test_list_pending_admission_probes_reads_queued_started_and_unknown(backend, scope_a, scope_b):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    assert store.admissions.list_pending_admission_probes() == ()
+    queued = _admit(store, epoch, "queued-1")
+    waiting = _admit(store, epoch, "started-1")
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    assert claimed.admission_id == queued.admission_id
+    probes = store.admissions.list_pending_admission_probes()
+    # CONTRACT: pending rows keep status, target, seq and owner epoch; a terminal row is left out; another scope is empty.
+    assert {(p.status, p.target_session_id, p.seq) for p in probes} == {("started", SESSION, queued.seq), ("queued", SESSION, waiting.seq)}
+    assert all(p.owner_epoch == epoch for p in probes)
+    store.admissions.settle(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, outcome="completed")
+    left = store.admissions.list_pending_admission_probes()
+    assert [(p.status, p.seq) for p in left] == [("queued", waiting.seq)]
+    _settle_next(store, epoch)
+    assert store.admissions.list_pending_admission_probes() == ()
+    assert backend.open(scope_b).admissions.list_pending_admission_probes() == ()

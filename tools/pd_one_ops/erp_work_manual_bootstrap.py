@@ -283,7 +283,7 @@ def _register(doc_id: str) -> dict[str, Any]:
 def _watcher_dry_run(doc_id: str) -> str:
     if not WATCHER().is_file():
         return 'watcher_script_missing'
-    proc = subprocess.run([sys.executable, str(WATCHER()), '--dry-run', '--doc-id', doc_id], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=180, check=False)
+    proc = subprocess.run([sys.executable, str(WATCHER()), '--dry-run', '--doc-id', doc_id], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=180, check=False, stdin=subprocess.DEVNULL)
     text = (proc.stdout or '') + (proc.stderr or '')
     if 'unchanged' in text.casefold():
         return 'unchanged'

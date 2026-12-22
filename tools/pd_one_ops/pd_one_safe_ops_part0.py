@@ -65,7 +65,9 @@ class _PdLazyAttr:
 
     def __getattr__(self, name: str):
         return getattr(self._load(), name)
+from hermes_platform.resolver.core import LookupContext, locate_command
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
+from terminal_backends.local import build_subprocess_env
 import argparse
 import base64
 import calendar
@@ -628,8 +630,7 @@ def enforce_drive_acl(file_id: str, requester_user_id: str | None, *, need: str)
     return data
 
 def safe_env() -> dict[str, str]:
-    env = os.environ.copy()
-    env['PATH'] = _path_text(PATH_BASE()) + os.pathsep + _path_text(env.get('PATH', ''))
+    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={'PATH': _path_text(PATH_BASE()) + os.pathsep + _path_text(os.environ.get('PATH', ''))})
     env.setdefault('HOME', str(ROOT() / 'home'))
     return env
 
@@ -638,7 +639,8 @@ def find_bin(name: str, extra: list[str] | None=None) -> str | None:
         candidate = _path_text(c)
         if candidate and Path(candidate).exists() and os.access(candidate, os.X_OK):
             return candidate
-    return shutil.which(name, path=_path_text(PATH_BASE()) + os.pathsep + _path_text(site_text('PATH')))
+    found = locate_command(name, LookupContext(path=_path_text(PATH_BASE()) + os.pathsep + _path_text(site_text('PATH')))).command
+    return found[0] if found else None
 
 def launch_argv(cmd: list[Any]) -> list[str]:
     """``cmd`` as strings; an unset ``pd_one.external.<key>`` fails naming the key."""
@@ -651,7 +653,7 @@ def launch_argv(cmd: list[Any]) -> list[str]:
         raise
 
 def run_json(cmd: list[str], timeout: int=120) -> Any:
-    proc = subprocess.run(launch_argv(cmd), check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=timeout)
+    proc = subprocess.run(launch_argv(cmd), check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=timeout, stdin=subprocess.DEVNULL)
     if proc.returncode != 0:
         fail(f'command failed rc={proc.returncode}: {proc.stderr.strip()[:800] or proc.stdout.strip()[:800]}', proc.returncode)
     out = proc.stdout.strip()
@@ -664,7 +666,7 @@ def run_json(cmd: list[str], timeout: int=120) -> Any:
         return {'raw_stdout': out}
 
 def run_capture(cmd: list[str], timeout: int=120, cwd: str | None=None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(launch_argv(cmd), check=False, cwd=cwd, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=timeout)
+    return subprocess.run(launch_argv(cmd), check=False, cwd=cwd, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=timeout, stdin=subprocess.DEVNULL)
 
 def tail_text(text: str, limit: int=1200) -> str:
     return (text or '')[-limit:]
@@ -1372,7 +1374,7 @@ def cmd_google_drive_parent_chain(args: argparse.Namespace) -> None:
     chain: list[dict[str, Any]] = []
     current = file_id
     for _ in range(hops):
-        proc = subprocess.run([gog, 'drive', 'get', current, '--account', account, '--json', '--no-input'], check=False, cwd=resolve_configured_path('~'), env={**os.environ, 'HOME': resolve_configured_path('~')}, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=30)
+        proc = subprocess.run([gog, 'drive', 'get', current, '--account', account, '--json', '--no-input'], check=False, cwd=resolve_configured_path('~'), env=build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={'HOME': str(resolve_configured_path('~'))}), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=30, stdin=subprocess.DEVNULL)
         if proc.returncode != 0:
             chain.append({'id': current, 'error': proc.stderr[-500:] or proc.stdout[-500:]})
             break
@@ -1415,7 +1417,7 @@ def cmd_google_drive_search_files(args: argparse.Namespace) -> None:
     if not gog:
         fail('gog binary not found')
     query = f"modifiedTime >= '{window_start}' and '{parent_id}' in parents"
-    proc = subprocess.run([gog, 'drive', 'search', query, '--raw-query', '--account', account, '--json', '--no-input', '--max', str(max_files)], check=False, cwd=resolve_configured_path('~'), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=min(int(args.timeout), 120))
+    proc = subprocess.run([gog, 'drive', 'search', query, '--raw-query', '--account', account, '--json', '--no-input', '--max', str(max_files)], check=False, cwd=resolve_configured_path('~'), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=min(int(args.timeout), 120), stdin=subprocess.DEVNULL)
     if proc.returncode != 0:
         fail(proc.stderr[-500:] or proc.stdout[-500:] or 'Drive search failed')
     try:
@@ -1564,7 +1566,7 @@ def cmd_auth_browser_status(args: argparse.Namespace) -> None:
     container = args.container
     info: dict[str, Any] = {'status': 'ok', 'capability': 'pd_one_auth_browser_status', 'container': container}
     if docker:
-        proc = subprocess.run([docker, 'ps', '--filter', f'name={container}', '--format', '{{json .}}'], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=10)
+        proc = subprocess.run([docker, 'ps', '--filter', f'name={container}', '--format', '{{json .}}'], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=10, stdin=subprocess.DEVNULL)
         rows = []
         for line in proc.stdout.splitlines():
             try:

@@ -39,6 +39,7 @@ __all__ = [
     "CarrierRewind",
     "ClaimedAdmission",
     "GateRefusal",
+    "PendingAdmissionProbe",
     "QueuedFold",
     "QueuedReplacement",
     "RetryRewriteRefused",
@@ -116,6 +117,16 @@ class AdmissionRecord:
         # strings), and a value outside them is refused here. ``outcome`` has no CHECK, so it stays the stored string.
         object.__setattr__(self, "intent", AdmissionIntent(self.intent))
         object.__setattr__(self, "status", AdmissionStatus(self.status))
+
+
+@dataclass(frozen=True, slots=True)
+class PendingAdmissionProbe:
+    """A ``queued``, ``started`` or ``unknown`` admission as a quiet-window inspect reads it. Optional columns that the store does not have read ``None``."""
+
+    status: str
+    target_session_id: str | None
+    seq: int | None
+    owner_epoch: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -486,6 +497,10 @@ class AdmissionRepository(Protocol):
 
     def list_unknown(self) -> builtins.list[AdmissionRecord]:
         """Every ``unknown`` admission in ``seq`` order."""
+        ...
+
+    def list_pending_admission_probes(self) -> tuple[PendingAdmissionProbe, ...]:
+        """Every ``queued``, ``started`` or ``unknown`` row. A missing table or ``status`` column reads (). Missing optional columns read ``None``. A store failure raises."""
         ...
 
     def has_pending(self, *, session_ids: Sequence[str] = (), statuses: frozenset[str] | None = None) -> bool:

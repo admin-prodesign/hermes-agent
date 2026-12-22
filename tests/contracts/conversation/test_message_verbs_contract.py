@@ -420,3 +420,20 @@ def test_spillover_reference_rows_have_no_row_cap(backend, scope_a):
     store_a.messages.append_batch(S, [msg(f"spillover/{i}.txt") for i in range(20002)])
     # CONTRACT: every referencing row, in no defined order (a capped read left the sweep unable to remove anything).
     assert set(store_a.messages.spillover_reference_rows()) == {(f"spillover/{i}.txt", None) for i in range(20002)}
+
+
+def test_newest_and_latest_timestamps_read_the_scope_and_one_session(backend, scope_a, scope_b):
+    store_a = backend.open(scope_a)
+    store_b = backend.open(scope_b)
+    assert store_a.messages.newest_timestamp() is None
+    assert store_a.messages.latest_timestamp(S) is None
+    store_a.sessions.create(NewSession(session_id=S, source="cli"))
+    store_a.sessions.create(NewSession(session_id=OTHER, source="cli"))
+    store_a.messages.append(S, msg("first", 1))
+    store_a.messages.append(OTHER, msg("later", 4))
+    store_a.messages.append(S, msg("middle", 2))
+    # CONTRACT: newest is the scope-wide maximum; latest is one session's maximum.
+    assert store_a.messages.newest_timestamp() == ts(4)
+    assert store_a.messages.latest_timestamp(S) == ts(2)
+    assert store_a.messages.latest_timestamp(OTHER) == ts(4)
+    assert store_b.messages.newest_timestamp() is None

@@ -126,7 +126,7 @@ def search_units(units: list[dict[str, Any]], query: str, *, max_results: int=12
     return matches[:max_results]
 
 def _run_json(command: list[str], *, timeout: int) -> dict[str, Any]:
-    proc = subprocess.run(command, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=timeout, check=False)
+    proc = subprocess.run(command, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=timeout, check=False, stdin=subprocess.DEVNULL)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or 'command failed').strip()
         raise RuntimeError(detail[:1200])
@@ -141,7 +141,7 @@ def _run_json(command: list[str], *, timeout: int) -> dict[str, Any]:
 def _download_document(document: dict[str, str], target: Path) -> dict[str, Any]:
     file_id = document['file_id']
     metadata = _run_json(['gog', 'drive', 'get', file_id, '--account', ACCOUNT(), '--json', '--results-only', '--fields', 'id,name,mimeType,modifiedTime,md5Checksum,size', '--no-input'], timeout=60)
-    proc = subprocess.run(['gog', 'drive', 'download', file_id, '--account', ACCOUNT(), '--out', str(target), '--overwrite', '--no-input'], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=120, check=False)
+    proc = subprocess.run(['gog', 'drive', 'download', file_id, '--account', ACCOUNT(), '--out', str(target), '--overwrite', '--no-input'], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=120, check=False, stdin=subprocess.DEVNULL)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or 'download failed').strip()
         raise RuntimeError(detail[:1200])

@@ -641,6 +641,16 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         row = self._table(scope).get(session_id)
         return None if row is None else self._record(scope, row)
 
+    def started_at_if_present(self, session_id: SessionId) -> Optional[float]:
+        record = self.get(session_id)
+        if record is None or record.started_at is None:
+            return None
+        try:
+            value = float(record.started_at)
+        except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
+
     def records_created_surface(self) -> bool:
         return True
 

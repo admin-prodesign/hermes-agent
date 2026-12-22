@@ -2961,7 +2961,7 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
                    requested_model: Optional[str] = None) -> tuple[Optional[Any], Optional[str]]:
     try:
         from agent.anthropic_adapter import build_anthropic_client
-        from agent.anthropic_credentials import resolve_anthropic_token
+        from agent.anthropic_credentials import anthropic_aux_token_for_route
     except ImportError:
         return None, None
     model = _get_aux_model_for_provider("anthropic") or "claude-haiku-4-5-20251001"
@@ -2999,7 +2999,7 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
     if explicit_api_key or base_url_host_matches(base_url, "azure.com"):
         token = explicit_api_key or anthropic_foundry_key(model_cfg, base_url, requested_model or model)
     else:  # the selected row, else the legacy resolver; a caller-named model gates a benched token
-        token = _pool_runtime_api_key(entry) if entry is not None else resolve_anthropic_token(model=_normalize_resolved_model(requested_model, "anthropic"))
+        token = anthropic_aux_token_for_route(entry, base_url, _normalize_resolved_model(requested_model, "anthropic"))
     if not token:
         return None, None
     from agent.anthropic_credentials import _is_oauth_token

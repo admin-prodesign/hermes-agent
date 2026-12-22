@@ -671,3 +671,13 @@ def test_recovery_without_subagents_keeps_todays_signature(coord):
     # CONTRACT: subagent recoveries and limits are optional; the ledger recovery alone is unchanged.
     assert coord.recover_abandoned_delegations(recoveries=[recovery]) == 1
     assert coord.get_delegation(delegation_id=DelegationId("u-1")).delivery_state is DeliveryState.PENDING
+
+
+def test_list_subagent_activity_reads_running_claimed_and_resumable(coord):
+    seed(coord, "run", state=S.RUNNING, now=T0)
+    seed(coord, "claim", state=S.CLAIMED, now=T0 + 1)
+    seed(coord, "resume", state=S.RESUMABLE, now=T0 + 2)
+    seed(coord, "done", state=S.COMPLETED, now=T0 + 3)
+    rows = {(row.state, row.updated_at) for row in coord.list_subagent_activity()}
+    # CONTRACT: running, claimed and resumable rows, with their stamps; a completed row is left out.
+    assert rows == {("running", T0), ("claimed", T0 + 1), ("resumable", T0 + 2)}

@@ -29,6 +29,7 @@ __all__ = [
     "DelegationRoute",
     "GaveUpCompletion",
     "GiveUpOutcome",
+    "SubagentActivity",
     "SubagentLedger",
     "SubagentLimits",
     "SubagentRecord",
@@ -59,6 +60,14 @@ class SubagentState(StrEnum):
     SUPERSEDED = "superseded"
     EXPIRED = "expired"
 
+
+
+@dataclass(frozen=True, slots=True)
+class SubagentActivity:
+    """A ``running``, ``claimed`` or ``resumable`` row's state and ``updated_at`` (``None`` when the column or stamp is missing)."""
+
+    state: str
+    updated_at: Optional[float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +205,10 @@ class SubagentLedger(Protocol):
 
     def list_inflight_subagents(self) -> tuple[SubagentRecord, ...]:
         """Every ``running`` or ``claimed`` row: the boot recovery's plan reads them to judge each owner."""
+        ...
+
+    def list_subagent_activity(self) -> tuple[SubagentActivity, ...]:
+        """``state`` and ``updated_at`` of every ``running``, ``claimed`` or ``resumable`` row. A missing table or ``state`` column reads (). A missing ``updated_at`` column reads ``None`` stamps. A store failure raises."""
         ...
 
     def list_continuable_subagents(self, *, unit_id: str) -> tuple[str, ...]:

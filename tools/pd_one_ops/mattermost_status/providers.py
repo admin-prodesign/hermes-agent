@@ -10,6 +10,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from terminal_backends.local import build_subprocess_env
 from tools.pd_one_ops.mattermost_status import config as cfg
 
 
@@ -322,7 +323,7 @@ try:
 except Exception as exc:
     print(json.dumps({{"ok": False, "error": f"{{type(exc).__name__}}: {{exc}}"}}))
 '''
-    env = os.environ.copy()
+    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False)
     env.setdefault("HERMES_IGNORE_RULES", "1")
     env.setdefault("HERMES_YOLO_MODE", "1")
     release = str(cfg.HERMES_RELEASE_ROOT)
@@ -337,7 +338,7 @@ except Exception as exc:
             stderr=subprocess.STDOUT,
             timeout=cfg.HERMES_CANARY_TIMEOUT,
             env=env,
-        )
+        stdin=subprocess.DEVNULL)
         parsed: dict[str, Any] | None = None
         for line in reversed(cp.stdout.splitlines()):
             line = line.strip()

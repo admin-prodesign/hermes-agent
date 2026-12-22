@@ -2,6 +2,7 @@
 """PD One -> pd-printing specialist call. Not employee-facing."""
 from __future__ import annotations
 import logging
+from terminal_backends.local import build_subprocess_env
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import argparse
 import json
@@ -26,9 +27,8 @@ def _build_smoke_prompt() -> str:
     return 'PD One is invoking PD Printing. Honor SOUL.md call contract.\n\n' + json.dumps(packet, ensure_ascii=False, indent=2)
 
 def _invoke(prompt: str, timeout: int) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    env['PATH'] = resolve_configured_path('~/.local/bin:') + env.get('PATH', '')
-    return subprocess.run([str(HERMES()), '--profile', PROFILE, 'chat', '-Q', '-q', prompt, '--max-turns', '8'], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
+    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={'PATH': str(resolve_configured_path('~/.local/bin')) + ':' + os.environ.get('PATH', '')})
+    return subprocess.run([str(HERMES()), '--profile', PROFILE, 'chat', '-Q', '-q', prompt, '--max-turns', '8'], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, stdin=subprocess.DEVNULL)
 
 def main(argv: list[str] | None=None) -> int:
     parser = argparse.ArgumentParser(description='Call the internal pd-printing bot from PD One only.')

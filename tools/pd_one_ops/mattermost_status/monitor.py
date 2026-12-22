@@ -134,7 +134,7 @@ def log_event(event: dict[str, Any]) -> None:
 
 def run_cmd(args: list[str], timeout: float = cfg.REQUEST_TIMEOUT) -> tuple[bool, str]:
     try:
-        cp = subprocess.run(args, check=False, text=True, encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        cp = subprocess.run(args, check=False, text=True, encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, stdin=subprocess.DEVNULL)
         return cp.returncode == 0, cp.stdout.strip()
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"

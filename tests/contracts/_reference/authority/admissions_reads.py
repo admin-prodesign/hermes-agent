@@ -6,7 +6,7 @@ import json
 import sqlite3
 from typing import Any, Mapping, Sequence
 
-from persistence.authority.admissions import AdmissionRecord, AdmissionResult, AdmissionWait, wait_view
+from persistence.authority.admissions import AdmissionRecord, AdmissionResult, AdmissionWait, PendingAdmissionProbe, wait_view
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, PermanentStoreError
 from session_rules.api_payloads import compacted_api_payload
@@ -117,6 +117,18 @@ class AdmissionReadsMixin:
 
     def list_unknown(self) -> list[AdmissionRecord]:
         return [rows.record(r) for r in rows.rows_by_seq(self._committed()) if r["status"] == "unknown"]
+
+    def list_pending_admission_probes(self) -> tuple[PendingAdmissionProbe, ...]:
+        return tuple(
+            PendingAdmissionProbe(
+                status=str(r["status"]),
+                target_session_id=None if r.get("target_session_id") is None else str(r["target_session_id"]),
+                seq=None if r.get("seq") is None else int(r["seq"]),
+                owner_epoch=None if r.get("owner_epoch") is None else int(r["owner_epoch"]),
+            )
+            for r in rows.rows_by_seq(self._committed())
+            if r["status"] in _PENDING
+        )
 
     def has_pending(self, *, session_ids: Sequence[str] = (), statuses: frozenset[str] | None = None) -> bool:
         targets = set(session_ids)

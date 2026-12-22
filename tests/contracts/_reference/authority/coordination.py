@@ -253,6 +253,16 @@ class InMemoryCoordinationRepository(SubagentRecords, DelegationLedger, Obligati
         # The reference store always has its lease table, so the answer is never None.
         return tuple(holder for holder, expires_at in self._table("coord_turn_leases").values() if float(expires_at) > now)
 
+    def list_live_lease_keys(self, *, now: float) -> tuple[Optional[str], ...]:
+        keys: list[Optional[str]] = []
+        for session_id, (_holder, expires_at) in self._table("coord_turn_leases").items():
+            if expires_at is None or float(expires_at) > now:
+                keys.append(None if session_id is None else str(session_id))
+        for session_id, (_holder, expires_at) in self._table("coord_leases").items():
+            if expires_at is None or float(expires_at) > now:
+                keys.append(None if session_id is None else str(session_id))
+        return tuple(keys)
+
     # ── hygiene streak ───────────────────────────────────────────────────
 
     def increment_hygiene_failure_streak(self, *, session_key: str) -> int:

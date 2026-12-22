@@ -245,6 +245,9 @@ class DelegationLedger:
         # The reference store always has its ledger, so the answer is never None.
         return tuple(_owner(row) for row in self._ledger().values() if row["state"] in _LIVE)
 
+    def count_nonterminal_delegations(self) -> int:
+        return sum(1 for row in self._ledger().values() if row["state"] in _LIVE)
+
     # ── delivery claims ──────────────────────────────────────────────────
 
     def _claimed(self, delegation_id: DelegationId, claim_id: str) -> Optional[dict[str, Any]]:

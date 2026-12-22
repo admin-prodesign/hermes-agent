@@ -57,7 +57,11 @@ class SQLiteStateMetaRepository:
         if not prefix:
             raise ValueError("state_meta prefix must be non-empty")
         with translated():
-            rows = self._store.holder().list_meta_prefix(prefix)
+            holder = self._store.holder()
+            with holder._read_ctx() as conn:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='state_meta'").fetchone() is None:
+                    return ()
+            rows = holder.list_meta_prefix(prefix)
         # The store's LIKE folds ASCII case and returns stored (rowid) order.
         return tuple(StateMetaEntry(key, value) for key, value in rows)
 

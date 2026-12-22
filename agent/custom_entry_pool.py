@@ -360,18 +360,40 @@ def custom_entry_for_identity(provider: Optional[str], config: Optional[dict] = 
                  if _normalize_custom_pool_name(str(e.get("provider_key") or "")) == key), None)
 
 
+def _builtin_pool_serves_route(pool: Any, base_url: Optional[str]) -> Any:
+    """``pool`` when some row may be sent to ``base_url``, else None.
+
+    A built-in row bound to another route must not be rotated or resent after a
+    401 on this call: that key belongs to the other endpoint. Rows or calls
+    without endpoint metadata stay eligible. A partial view is not returned,
+    because persisting one would drop the rows bound elsewhere.
+    """
+    target = str(base_url or "").strip()
+    if not target:
+        return pool
+    entries = getattr(pool, "entries", None)
+    if not callable(entries):
+        # Test doubles and legacy adapters expose only has_credentials()/rotate.
+        return pool
+    from agent.credential_pool import credential_pool_entry_serves_endpoint
+    if any(credential_pool_entry_serves_endpoint(row, target) for row in entries()):
+        return pool
+    return None
+
+
 def pool_for_aux_provider(provider: Optional[str], pool_key: str, load: Callable[[str], Any],
                           base_url: Optional[str] = None) -> Any:
     """``load(pool_key)`` for an auxiliary pool read (the key peek, credential recovery). A custom
     entry's identity (``custom:<name>`` or its bare slug, also as the ``main`` provider's name) loads
     a slug that may also be a same-named built-in's pool, so it gets the entry-scoped view, bound to
-    ``base_url``, the address actually called (default: the entry's); a built-in keeps its whole pool."""
+    ``base_url``, the address actually called (default: the entry's). A built-in keeps its pool only
+    when some row may be sent to ``base_url``."""
     pool = load(pool_key)
     if pool is None:
         return pool
     match = custom_entry_for_identity(provider) or custom_entry_for_identity(pool_key)
     if match is None:
-        return pool
+        return _builtin_pool_serves_route(pool, base_url)
     return entry_scoped_pool(pool, pool_key, match[1], str(base_url or "").strip() or None)
 
 

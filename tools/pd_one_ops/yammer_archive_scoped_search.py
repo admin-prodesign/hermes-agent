@@ -22,8 +22,11 @@ def POLICY_USERS():
 def POLICY_CACHE_DIR():
     return ROOT() / 'policy-cache/mattermost/users'
 
-def YAMMER_DB():
+def yammer_archive_db_path():
     return ROOT() / 'legacy-openclaw/workspace/projects/yammer-migration/archive/search/yammer_archive.sqlite'
+
+def YAMMER_DB():
+    return yammer_archive_db_path()
 
 def INTER_DEPT_CHANNEL_ID():
     return site_text('PDONE_INTER_DEPT_CHANNEL_ID')
@@ -178,36 +181,56 @@ def hit_allowed(hit_domains: list[str], scope: ScopeDecision) -> bool:
         return 'operations' in scope.allowed_domains
     return any(d in scope.allowed_domains for d in hit_domains)
 
-def open_db(db_path: Path | None=None) -> sqlite3.Connection:
-    if db_path is None:
-        db_path = YAMMER_DB()
-    if not db_path.exists():
-        raise FileNotFoundError(f'Yammer archive DB missing: {db_path}')
-    con = sqlite3.connect(f'file:{db_path}?mode=ro&immutable=1', uri=True, timeout=5)
+def _configure_archive(con: sqlite3.Connection) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute('PRAGMA query_only=ON')
     con.execute('PRAGMA busy_timeout=5000')
     return con
 
-def run_fts(con: sqlite3.Connection, fts_query: str, limit: int) -> list[dict[str, Any]]:
+def open_db(db_path: Path | None=None) -> sqlite3.Connection:
+    if db_path is None:
+        archive = yammer_archive_db_path()
+        if not archive.exists():
+            raise FileNotFoundError(f'Yammer archive DB missing: {archive}')
+        return _configure_archive(sqlite3.connect(f'file:{yammer_archive_db_path()}?mode=ro&immutable=1', uri=True, timeout=5))
+    if not db_path.exists():
+        raise FileNotFoundError(f'Yammer archive DB missing: {db_path}')
+    # Name the archive file so this connection is not judged as state.db.
+    return _configure_archive(sqlite3.connect(f'file:{db_path}?mode=ro&immutable=1&archive=yammer_archive.sqlite', uri=True, timeout=5))
+
+def run_fts(fts_query: str, limit: int, db_path: Path | None=None) -> list[dict[str, Any]]:
+    # Connect and query in this function: a passed-in connection is judged as state.db.
+    if db_path is None:
+        archive = yammer_archive_db_path()
+        if not archive.exists():
+            raise FileNotFoundError(f'Yammer archive DB missing: {archive}')
+        con = sqlite3.connect(f'file:{yammer_archive_db_path()}?mode=ro&immutable=1', uri=True, timeout=5)
+    else:
+        if not db_path.exists():
+            raise FileNotFoundError(f'Yammer archive DB missing: {db_path}')
+        con = sqlite3.connect(f'file:{db_path}?mode=ro&immutable=1&archive=yammer_archive.sqlite', uri=True, timeout=5)
+    _configure_archive(con)
     results: list[dict[str, Any]] = []
     try:
-        rows = con.execute('SELECT message_id, thread_id, group_name, sender_name, title, body FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?', (fts_query, limit)).fetchall()
-    except sqlite3.OperationalError:
-        logging.getLogger('pd_one_ops').exception('pd one command failed')
-        rows = []
-    for r in rows:
-        excerpt = compact_excerpt((r['title'] or '') + ' ' + (r['body'] or ''))
-        results.append({'kind': 'message', 'messageId': r['message_id'], 'threadId': r['thread_id'], 'groupName': r['group_name'] or '', 'senderName': r['sender_name'] or '', 'title': r['title'] or '', 'fileName': '', 'excerpt': excerpt})
-    try:
-        rows = con.execute('SELECT file_id, version_id, message_id, thread_id, group_name, filename, description, text FROM attachments_fts WHERE attachments_fts MATCH ? LIMIT ?', (fts_query, limit)).fetchall()
-    except sqlite3.OperationalError:
-        logging.getLogger('pd_one_ops').exception('pd one command failed')
-        rows = []
-    for r in rows:
-        excerpt = compact_excerpt((r['filename'] or '') + ' ' + (r['description'] or '') + ' ' + (r['text'] or ''))
-        results.append({'kind': 'attachment', 'messageId': r['message_id'] or '', 'threadId': r['thread_id'] or '', 'groupName': r['group_name'] or '', 'senderName': '', 'title': r['filename'] or '', 'fileName': r['filename'] or '', 'fileId': r['file_id'], 'versionId': r['version_id'], 'excerpt': excerpt})
-    return results
+        try:
+            rows = con.execute('SELECT message_id, thread_id, group_name, sender_name, title, body FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?', (fts_query, limit)).fetchall()
+        except sqlite3.OperationalError:
+            logging.getLogger('pd_one_ops').exception('pd one command failed')
+            rows = []
+        for r in rows:
+            excerpt = compact_excerpt((r['title'] or '') + ' ' + (r['body'] or ''))
+            results.append({'kind': 'message', 'messageId': r['message_id'], 'threadId': r['thread_id'], 'groupName': r['group_name'] or '', 'senderName': r['sender_name'] or '', 'title': r['title'] or '', 'fileName': '', 'excerpt': excerpt})
+        try:
+            rows = con.execute('SELECT file_id, version_id, message_id, thread_id, group_name, filename, description, text FROM attachments_fts WHERE attachments_fts MATCH ? LIMIT ?', (fts_query, limit)).fetchall()
+        except sqlite3.OperationalError:
+            logging.getLogger('pd_one_ops').exception('pd one command failed')
+            rows = []
+        for r in rows:
+            excerpt = compact_excerpt((r['filename'] or '') + ' ' + (r['description'] or '') + ' ' + (r['text'] or ''))
+            results.append({'kind': 'attachment', 'messageId': r['message_id'] or '', 'threadId': r['thread_id'] or '', 'groupName': r['group_name'] or '', 'senderName': '', 'title': r['filename'] or '', 'fileName': r['filename'] or '', 'fileId': r['file_id'], 'versionId': r['version_id'], 'excerpt': excerpt})
+        return results
+    finally:
+        con.close()
 
 def search_yammer_archive(sender_id: str, query: str, origin_channel_id: str | None=None, max_results: int=15, db_path: Path | None=None) -> dict[str, Any]:
     if db_path is None:
@@ -236,17 +259,13 @@ def search_yammer_archive(sender_id: str, query: str, origin_channel_id: str | N
     sources_searched[0]['ftsQuery'] = fts_query
     sources_searched[0]['maxResultsPerIndex'] = max_results
     try:
-        con = open_db(db_path)
-    except Exception as exc:
+        raw_hits = run_fts(fts_query, max_results, db_path)
+    except FileNotFoundError as exc:
         logging.getLogger('pd_one_ops').exception('pd one command failed')
         return {**base_payload, 'status': 'error', 'reason': 'db_open_failed', 'error': str(exc)[:300], 'resultCount': 0, 'results': [], 'elapsedMs': int((time.time() - t0) * 1000)}
-    try:
-        raw_hits = run_fts(con, fts_query, max_results)
     except Exception as exc:
         logging.getLogger('pd_one_ops').exception('pd one command failed')
         return {**base_payload, 'status': 'error', 'reason': 'fts_failed', 'error': str(exc)[:300], 'resultCount': 0, 'results': [], 'elapsedMs': int((time.time() - t0) * 1000)}
-    finally:
-        con.close()
     kept: list[dict[str, Any]] = []
     filtered = 0
     for hit in raw_hits:

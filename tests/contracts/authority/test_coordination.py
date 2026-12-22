@@ -409,6 +409,23 @@ def test_list_unexpired_turn_lease_holders_reads_unexpired_rows_and_leaves_liven
     assert coord_a.list_unexpired_turn_lease_holders(now=expires_at - 1) == (gone,)
 
 
+def test_list_live_lease_keys_reads_unexpired_turn_leases_and_compression_locks(backend, scope_a, scope_b):
+    store_a = backend.open(scope_a)
+    coord_a = store_a.coordination
+    coord_b = backend.open(scope_b).coordination
+    assert coord_a.list_live_lease_keys(now=time.time()) == ()
+    store_a.sessions.create(NewSession(session_id=ROOT, source="cli"))
+    store_a.sessions.create(NewSession(session_id=OTHER, source="cli"))
+    assert coord_a.try_acquire_turn_lease(session_id=ROOT, holder="holder-a", ttl_seconds=60.0) is True
+    assert coord_a.try_acquire_compression_lock(session_id=OTHER, holder="holder-c", ttl_seconds=60.0) is True
+    now = time.time()
+    # CONTRACT: every live turn-lease and compression-lock key of this store, and none of another scope.
+    assert set(coord_a.list_live_lease_keys(now=now)) == {str(ROOT), str(OTHER)}
+    assert coord_b.list_live_lease_keys(now=now) == ()
+    expires_at = coord_a.turn_lease_expires_at(session_id=ROOT, holder="holder-a")
+    assert str(ROOT) not in coord_a.list_live_lease_keys(now=expires_at)
+
+
 def test_live_work_reads_raise_on_a_torn_down_store(backend, scope_a):
     # CONTRACT: neither read catches a store failure, so a caller can tell a broken store from one with no work.
     coord = backend.open(scope_a).coordination

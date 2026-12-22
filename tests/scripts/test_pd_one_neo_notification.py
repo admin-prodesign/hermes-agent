@@ -169,7 +169,7 @@ def test_hold_expiry_releases_to_mattermost(home: Path, monkeypatch) -> None:
     )
     t_expired = t0 + timedelta(minutes=6)
     assert flush_held(home, dry_run=False, now=t_expired) == 1
-    assert mm == ["stuck job"]
+    assert mm == ["## stuck job\n"]
 
 
 def test_supervisor_dedupes_fingerprint_push(home: Path) -> None:

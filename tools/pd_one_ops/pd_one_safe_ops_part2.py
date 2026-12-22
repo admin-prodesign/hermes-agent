@@ -1,6 +1,7 @@
 from __future__ import annotations
 __all__ = ['ANNOUNCEMENT_SIGNALS', 'PPTX_EXTRACT_MAX_ARCHIVE_BYTES', 'PPTX_EXTRACT_MAX_SLIDES', 'PPTX_EXTRACT_MAX_SLIDE_XML_BYTES', 'PPTX_EXTRACT_MAX_TEXT', 'PPTX_EXTRACT_MAX_TEXTS_PER_SLIDE', 'REWARD_DISCIPLINE_SIGNALS', '_bounded_json_object', '_extract_pptx_stdlib', '_legacy_xls_cell_address', '_legacy_xls_cell_type_label', '_legacy_xls_column_name', '_legacy_xls_decode_cell_value', '_legacy_xls_encryption_probe', '_legacy_xls_jsonable', '_legacy_xls_sheet_attrs', '_legacy_xls_trim_text', '_legacy_xls_visibility_label', '_normalize_mm_username_list', '_normalize_pptx_ooxml_member', '_parse_3mf_slicer_settings', '_pptx_collect_text_frame', '_pptx_is_group', '_pptx_ooxml_drawingml_texts', '_pptx_package_stats', '_pptx_reject_unsafe_zip_name', '_pptx_shape_type_name', '_pptx_trim_text', '_safe_3mf_zip_info', '_validate_artifact_identity_glob', 'channel_policy_suggestion', 'classify_company_announcement', 'cmd_admin_approval_kanban_status', 'cmd_approval_ticket_cancel', 'cmd_artifact_base64_encode', 'cmd_artifact_identity_inventory', 'cmd_doc_extract', 'cmd_hr_policy_lookup', 'cmd_local_artifact_copy', 'cmd_mattermost_channel_create', 'cmd_mattermost_channel_setup', 'cmd_mattermost_member_search', 'cmd_policy_change_apply', 'cmd_policy_change_dry_run', 'cmd_svg_artifact_inspect', 'cmd_video_frame_sample', 'ensure_user', 'extract_by_suffix', 'extract_docx', 'extract_legacy_doc', 'extract_pdf', 'extract_pptx', 'extracted_plain_text', 'inspect_docx_body_xml', 'inspect_docx_paragraph', 'inspect_docx_table_matches', 'inspect_docx_table_structure', 'inspect_legacy_xls', 'inspect_pptx', 'inspect_pptx_ooxml_text', 'is_within', 'ledger_ticket', 'load_hr_policy_lookup_module', 'load_json', 'match_post_terms', 'post_file_entries', 'require_allowed_doc_path', 'require_approved_ticket', 'stable_dump', 'validate_mm_user_id']
 import logging
+from hermes_platform.resolver.core import locate_command
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import argparse
 import base64
@@ -1474,13 +1475,13 @@ def cmd_video_frame_sample(args: argparse.Namespace) -> None:
     if source_size <= 0 or source_size > VIDEO_FRAME_MAX_SOURCE_BYTES:
         fail(f'video size must be 1-{VIDEO_FRAME_MAX_SOURCE_BYTES} bytes: {source_size}')
     fractions = VIDEO_FRAME_DEFAULT_FRACTIONS
-    ffprobe = shutil.which('ffprobe')
-    ffmpeg = shutil.which('ffmpeg')
+    ffprobe = next(iter(locate_command('ffprobe').command), None)
+    ffmpeg = next(iter(locate_command('ffmpeg').command), None)
     if not ffprobe or not ffmpeg:
         fail('ffprobe and ffmpeg are required')
     probe_cmd = [ffprobe, '-v', 'error', '-show_entries', 'format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate', '-of', 'json', str(source)]
     try:
-        probe_proc = subprocess.run(probe_cmd, check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=30)
+        probe_proc = subprocess.run(probe_cmd, check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=30, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         logging.getLogger('pd_one_ops').exception('pd one command failed')
         fail('ffprobe timed out after 30 seconds')
@@ -1510,7 +1511,7 @@ def cmd_video_frame_sample(args: argparse.Namespace) -> None:
         temp_path = output_dir / f'.frame_{index}.{os.getpid()}.tmp.jpg'
         command = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-ss', f'{timestamp:.6f}', '-i', str(source), '-frames:v', '1', '-q:v', '2', str(temp_path)]
         try:
-            proc = subprocess.run(command, check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=60)
+            proc = subprocess.run(command, check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=60, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             logging.getLogger('pd_one_ops').exception('pd one command failed')
             temp_path.unlink(missing_ok=True)

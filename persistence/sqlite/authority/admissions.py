@@ -13,6 +13,7 @@ from persistence.authority.admissions import (
     ANY_HEAD,
     AdmissionRecord,
     AdmissionResult,
+    PendingAdmissionProbe,
     AnyHead,
     ApiTargetClaim,
     CapturedResult,
@@ -29,6 +30,7 @@ from persistence.authority.admissions import AdmissionWait
 from persistence.core.errors import PermanentStoreError
 
 from .._backend import SQLiteStore, register_repository
+from ..gateway._hosted_rooms_common import table_columns, table_exists
 from . import _admission_media as media
 from . import _admission_owner as owner
 from . import _admission_store as store
@@ -263,6 +265,31 @@ class SQLiteAdmissionRepository:
     def list_unknown(self) -> builtins.list[AdmissionRecord]:
         with refused():
             return [_record(row) for row in owner.list_unknown(self._store.holder())]
+
+    def list_pending_admission_probes(self) -> tuple[PendingAdmissionProbe, ...]:
+        with refused():
+            with self._store.holder()._read_ctx() as conn:
+                if not table_exists(conn, "session_admissions"):
+                    return ()
+                columns = table_columns(conn, "session_admissions")
+                if "status" not in columns:
+                    return ()
+                sid = "target_session_id" if "target_session_id" in columns else "NULL"
+                seq = "seq" if "seq" in columns else "NULL"
+                epoch = "owner_epoch" if "owner_epoch" in columns else "NULL"
+                rows = conn.execute(
+                    f"SELECT status, {sid}, {seq}, {epoch} FROM session_admissions "
+                    "WHERE status IN ('queued', 'started', 'unknown')",
+                ).fetchall()
+        probes = []
+        for status, target, seq_value, owner_epoch in rows:
+            probes.append(PendingAdmissionProbe(
+                status=str(status),
+                target_session_id=None if target is None else str(target),
+                seq=None if seq_value is None else int(seq_value),
+                owner_epoch=None if owner_epoch is None else int(owner_epoch),
+            ))
+        return tuple(probes)
 
     def has_pending(self, *, session_ids: Sequence[str] = (), statuses: frozenset[str] | None = None) -> bool:
         with refused():

@@ -121,7 +121,7 @@ def _run_sanitize(path: Path, *, compat: bool=False) -> dict[str, Any]:
     if compat:
         cmd.append('--compat')
     cmd.append(str(path))
-    proc = subprocess.run(cmd, check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=180)
+    proc = subprocess.run(cmd, check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=180, stdin=subprocess.DEVNULL)
     detail = (proc.stderr.strip() or proc.stdout.strip())[-1600:]
     return {'status': 'ok' if proc.returncode == 0 else 'error', 'returncode': proc.returncode, 'detail': detail}
 
@@ -492,7 +492,7 @@ def _apply_minimal_run_patch(paragraph: Any, old_text: str, new_text: str, run_s
 def _run_no_corruption_gate(path: Path) -> dict[str, Any]:
     if not GATE_SCRIPT().is_file():
         return {'status': 'blocked', 'detail': f'gate script not found: {GATE_SCRIPT()}'}
-    proc = subprocess.run([sys.executable, str(GATE_SCRIPT()), str(path)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=180)
+    proc = subprocess.run([sys.executable, str(GATE_SCRIPT()), str(path)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=180, stdin=subprocess.DEVNULL)
     detail = (proc.stderr.strip() or proc.stdout.strip())[-1600:]
     return {'status': 'ok' if proc.returncode == 0 else 'error', 'returncode': proc.returncode, 'detail': detail}
 

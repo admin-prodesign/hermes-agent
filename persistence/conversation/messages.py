@@ -1316,6 +1316,14 @@ class MessageRepository(Protocol):
         """Every stored transcript row in the scope, of every session and visibility."""
         ...
 
+    def newest_timestamp(self) -> Optional[float]:
+        """The newest ``messages.timestamp`` in the scope, or ``None`` when the table, the column or every row is missing."""
+        ...
+
+    def latest_timestamp(self, session_id: SessionId) -> Optional[float]:
+        """The newest ``messages.timestamp`` of ``session_id``, or ``None`` when the table, the columns or every matching row is missing."""
+        ...
+
     def display_count(self, session_id: SessionId) -> int:
         """How many logical messages a display read of this session shows."""
         ...
