@@ -343,3 +343,18 @@ def test_delegated_child_on_a_builtin_named_entry_leases_no_builtin_key(_isolate
         if leased_pool is not None and lease_id:
             leased_pool.release_lease(lease_id)
     assert not {POOLED, BUILTIN} & set(swapped)
+
+
+def test_aux_pool_keeps_a_double_that_cannot_list_entries() -> None:
+    """Auxiliary recovery doubles expose rotate helpers and no ``entries()``."""
+    from agent.custom_entry_pool import pool_for_aux_provider
+
+    class _Pool:
+        def has_credentials(self):
+            return True
+
+    pool = _Pool()
+    assert pool_for_aux_provider(
+        "openai-codex", "openai-codex", lambda _key: pool,
+        "https://chatgpt.com/backend-api/codex",
+    ) is pool

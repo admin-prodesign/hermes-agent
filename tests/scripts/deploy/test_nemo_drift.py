@@ -79,7 +79,7 @@ def mixed_eol_repo(tmp_path: Path):
 @pytest.mark.platforms("linux", "macos")
 def test_batched_hashes_match_per_file_on_mixed_eol(mixed_eol_repo) -> None:
     _work, mirror, sha, _release, items = mixed_eol_repo
-    per_file = {rel: worktree_blob_hash(mirror, rel, path) for rel, path in items}
+    per_file = {rel: worktree_blob_hash(mirror, rel, path, sha=sha) for rel, path in items}
     batched = worktree_blob_hashes(mirror, sha, items)
     assert batched == per_file
     tree = {rel: obj for rel, (_mode, obj) in tree_blobs(mirror, sha).items()}

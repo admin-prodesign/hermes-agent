@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from packaging.requirements import Requirement
 
-from scripts.deploy.nemo.extras import DIST, declared, missing
+from scripts.deploy.nemo.extras import declared, missing, provided_extras
 from scripts.deploy.nemo.manifest import write_manifest
 from scripts.deploy.nemo.rollout import (
     Restart, Stage, plan_stages, restart_when_idle, restarts_from, rollback_restarts,
@@ -128,6 +128,18 @@ def test_the_messaging_extra_declares_the_webhook_dependency() -> None:
         assert "aiohttp" not in {req.name for req in declared([])}
     absent = missing([Requirement("hermes-nemo-test-not-installed==1.0")])
     assert absent and "hermes-nemo-test-not-installed is not installed" in absent[0]
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_declared_extras_fall_back_to_pyproject_when_metadata_is_absent(monkeypatch) -> None:
+    """CI runs the checkout without an installed hermes-agent distribution."""
+    def _missing(name: str, *args, **kwargs):
+        raise metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(metadata, "metadata", _missing)
+    monkeypatch.setattr(metadata, "requires", _missing)
+    assert "messaging" in provided_extras()
+    assert "aiohttp" in {req.name for req in declared(["messaging"])}
 
 
 # ---------------------------------------------------------------- cutover.sh end to end
@@ -238,7 +250,7 @@ def _release(releases: Path, name: str) -> Path:
 
 def _satisfied_extra() -> str:
     """An extra this interpreter fully installs, so the gate's requirement check can pass."""
-    for extra in metadata.metadata(DIST).get_all("Provides-Extra") or []:
+    for extra in provided_extras():
         if not missing(declared([extra])):
             return extra
     pytest.skip("no extra of hermes-agent is fully installed in this interpreter")

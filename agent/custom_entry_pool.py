@@ -371,8 +371,12 @@ def _builtin_pool_serves_route(pool: Any, base_url: Optional[str]) -> Any:
     target = str(base_url or "").strip()
     if not target:
         return pool
+    entries = getattr(pool, "entries", None)
+    if not callable(entries):
+        # Test doubles and legacy adapters expose only has_credentials()/rotate.
+        return pool
     from agent.credential_pool import credential_pool_entry_serves_endpoint
-    if any(credential_pool_entry_serves_endpoint(row, target) for row in pool.entries()):
+    if any(credential_pool_entry_serves_endpoint(row, target) for row in entries()):
         return pool
     return None
 

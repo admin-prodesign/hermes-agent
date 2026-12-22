@@ -97,15 +97,23 @@ def _git_error(completed: subprocess.CompletedProcess, fallback: str) -> Runtime
     return RuntimeError(err or fallback)
 
 
-def worktree_blob_hash(mirror: Path, rel: str, path: Path, *, timeout: float = 60.0) -> str:
+def worktree_blob_hash(
+    mirror: Path, rel: str, path: Path, *, timeout: float = 60.0, sha: str | None = None,
+) -> str:
     """Hash *path* as git would after applying attribute clean filters for *rel*.
 
     One-file form used as the parity reference and for symlinks. Regular files go
-    through :func:`worktree_blob_hashes`.
+    through :func:`worktree_blob_hashes`. Bare mirrors stopped reading
+    ``.gitattributes`` from HEAD by default after Git 2.45, so the deployed SHA
+    is passed as ``attr.tree``; without it ``--path`` hashes the raw CRLF bytes.
     """
+    source = sha or "HEAD"
+    env = os.environ.copy()
+    env["GIT_ATTR_NOSYSTEM"] = "1"
     completed = subprocess.run(
-        ["git", "--git-dir", str(mirror), "hash-object", f"--path={rel}", "--stdin"],
-        input=_file_bytes(path), capture_output=True, timeout=timeout, check=False,
+        ["git", "--git-dir", str(mirror), "-c", f"attr.tree={source}",
+         "hash-object", f"--path={rel}", "--stdin"],
+        input=_file_bytes(path), capture_output=True, timeout=timeout, check=False, env=env,
     )
     if completed.returncode != 0:
         raise _git_error(completed, f"git hash-object --path={rel} failed")
@@ -203,7 +211,7 @@ def worktree_blob_hashes(
     batched: list[tuple[str, Path]] = []
     for rel, path in items:
         if path.is_symlink() or "\n" in rel or "\n" in os.fspath(path):
-            hashes[rel] = worktree_blob_hash(mirror, rel, path, timeout=timeout)
+            hashes[rel] = worktree_blob_hash(mirror, rel, path, timeout=timeout, sha=sha)
             continue
         batched.append((rel, path))
     if not batched:
