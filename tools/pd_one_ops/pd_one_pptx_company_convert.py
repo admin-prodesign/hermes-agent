@@ -77,6 +77,9 @@ SOURCE_ORIGIN_RE = re.compile(r'來源：第\s*\d+\s*頁')
 SOURCE_MARK_RE = re.compile(r'(?:原稿第\s*\d+\s*頁|來源：第\s*\d+\s*頁)')
 DECORATIVE_CARD_INDEX_RE = re.compile(r'^\s*0?[1-3]\s*$')
 PROCESS_LINE_RE = re.compile(r'^\s*\[\?\]')
+PROCUREMENT_TITLE_MARK = '成本差異與採購優化策略建議'
+PROCUREMENT_VALUE_MARKERS = ('15.3', '12.57', '16.39', '8.62', '66萬', '7032E3', 'A-300P')
+SLIDE_NUM_LITERAL_PLACEHOLDER = '<#>'
 A_T_RE = re.compile(r'<a:t>([^<]*)</a:t>')
 PIC_RE = re.compile(r'<p:pic\b')
 CHART_FRAME_RE = re.compile(r'<p:graphicFrame\b')
@@ -469,11 +472,22 @@ def _clear_subtitle_title_duplicate(slide: Any) -> None:
 
 def _refresh_slide_number_fields(prs: Any) -> None:
     for index, slide in enumerate(prs.slides, start=1):
+        num = str(index)
         for fld in slide._element.iter(qn('a:fld')):
             if (fld.get('type') or '').lower() != 'slidenum':
                 continue
             for node in fld.iter(qn('a:t')):
-                node.text = str(index)
+                node.text = num
+        for shape in slide.shapes:
+            if not getattr(shape, 'has_text_frame', False):
+                continue
+            for paragraph in shape.text_frame.paragraphs:
+                for run in paragraph.runs:
+                    if run.text and SLIDE_NUM_LITERAL_PLACEHOLDER in run.text:
+                        run.text = run.text.replace(SLIDE_NUM_LITERAL_PLACEHOLDER, num)
+        for node in slide._element.iter(qn('a:t')):
+            if node.text and SLIDE_NUM_LITERAL_PLACEHOLDER in node.text:
+                node.text = node.text.replace(SLIDE_NUM_LITERAL_PLACEHOLDER, num)
 
 
 def _shape_has_vert_text(shape: Any) -> bool:
@@ -525,6 +539,124 @@ def _is_source_page_label_shape(shape: Any) -> bool:
     if not getattr(shape, 'has_text_frame', False):
         return False
     return bool(SOURCE_MARK_RE.search(shape.text_frame.text or ''))
+
+
+def _slide_has_procurement_title(slide: Any) -> bool:
+    if slide.shapes.title is not None and getattr(slide.shapes.title, 'has_text_frame', False):
+        if PROCUREMENT_TITLE_MARK in (slide.shapes.title.text or ''):
+            return True
+    for shape in slide.shapes:
+        if not getattr(shape, 'has_text_frame', False):
+            continue
+        if PROCUREMENT_TITLE_MARK in (shape.text_frame.text or ''):
+            return True
+    return False
+
+
+def _procurement_lines_from_source_xml(slide_xml: str) -> list[str]:
+    title = _source_slide_title(slide_xml)
+    lines = list(_source_body_lines(slide_xml))
+    known = {line.strip() for line in lines}
+    for chunk in A_T_RE.findall(slide_xml):
+        for raw in chunk.splitlines():
+            line = raw.strip()
+            if not line or line == title:
+                continue
+            if reflow_mod._clean_title(line) == title:
+                continue
+            if reflow_mod._is_brand_or_footer_text(line):
+                continue
+            if reflow_mod._is_gallery_demo_text(line):
+                continue
+            if any(frag in line for frag in WORKER_NOTE_FRAGMENTS):
+                continue
+            if line in known:
+                continue
+            lines.append(line)
+            known.add(line)
+    return lines
+
+
+def _replenish_procurement_strategy_slides(prs: Any, source: Path) -> int:
+    slides_xml = _read_slide_xmls(source)
+    rebuilt = 0
+    for offset, slide in enumerate(prs.slides):
+        source_index = _slide_source_index(slide, offset + 1)
+        src_xml = ''
+        if 1 <= source_index <= len(slides_xml):
+            _, src_xml = slides_xml[source_index - 1]
+        from_source = PROCUREMENT_TITLE_MARK in _source_slide_title(src_xml) if src_xml else False
+        if not from_source and not _slide_has_procurement_title(slide):
+            continue
+        pictures = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        wanted = _procurement_lines_from_source_xml(src_xml) if src_xml else []
+        if not pictures and not wanted:
+            continue
+        for shape in pictures:
+            shape._element.getparent().remove(shape._element)
+        if not wanted:
+            if pictures:
+                rebuilt += 1
+            continue
+        have = _visible_body_lines(slide)
+        missing = [line for line in wanted if line not in have]
+        if missing:
+            _append_body_lines(slide, missing)
+        if pictures or missing:
+            rebuilt += 1
+    return rebuilt
+
+
+def _strip_template_demo_shapes(slide: Any) -> int:
+    removed = 0
+    for shape in list(slide.shapes):
+        if not getattr(shape, 'has_text_frame', False):
+            continue
+        if reflow_mod._is_gallery_demo_text(shape.text_frame.text or ''):
+            shape._element.getparent().remove(shape._element)
+            removed += 1
+    return removed
+
+
+def _slide_content_fingerprint(slide: Any) -> str:
+    title = ''
+    if slide.shapes.title is not None and getattr(slide.shapes.title, 'has_text_frame', False):
+        title = (slide.shapes.title.text or '').strip()
+    body = '\n'.join(_visible_body_lines(slide))
+    pic_bits: list[str] = []
+    for shape in slide.shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+            pic_bits.append(f'{int(shape.left)},{int(shape.top)},{int(shape.width)},{int(shape.height)}')
+    chart_bits: list[str] = []
+    for shape in slide.shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.CHART:
+            chart_bits.append(f'{int(shape.left)},{int(shape.top)},{int(shape.width)},{int(shape.height)}')
+    return f'{title}\n{body}\npics:{";".join(sorted(pic_bits))}:charts:{";".join(sorted(chart_bits))}'
+
+
+def _remove_slide_at(prs: Any, index: int) -> None:
+    slide_id = prs.slides._sldIdLst[index]
+    prs.part.drop_rel(slide_id.rId)
+    prs.slides._sldIdLst.remove(slide_id)
+
+
+def _prune_duplicate_tail_slides(prs: Any, source_slide_count: int) -> int:
+    if source_slide_count < 1:
+        return 0
+    removed = 0
+    index = source_slide_count
+    while index < len(prs.slides):
+        fingerprint = _slide_content_fingerprint(prs.slides[index])
+        duplicate = any(
+            fingerprint == _slide_content_fingerprint(prs.slides[earlier])
+            for earlier in range(index)
+        )
+        if not duplicate:
+            index += 1
+            continue
+        _remove_slide_at(prs, index)
+        removed += 1
+    return removed
 
 
 def _source_body_lines(slide_xml: str) -> list[str]:
@@ -735,7 +867,9 @@ def repair_company_presentation(
     skip_title_restore_slides: set[int] | None = None,
 ) -> dict[str, Any]:
     preserve_meta: dict[str, Any] = {}
+    procurement_rebuilt = 0
     if source is not None:
+        procurement_rebuilt = _replenish_procurement_strategy_slides(prs, source)
         preserve_meta = _preserve_source_text_and_split(
             prs,
             source,
@@ -744,11 +878,13 @@ def repair_company_presentation(
     titles_fixed = 0
     notes_stripped = 0
     vertical_reset = 0
+    demo_shapes_removed = 0
     slide_width = int(prs.slide_width)
     slide_height = int(prs.slide_height)
     visual_splits = _split_overlapping_visuals(prs)
     for slide_index, slide in enumerate(prs.slides, start=1):
         _clear_subtitle_title_duplicate(slide)
+        demo_shapes_removed += _strip_template_demo_shapes(slide)
         vertical_reset += _reset_top_band_vertical_titles(slide, slide_height=slide_height)
         for shape in list(slide.shapes):
             if _shape_is_title(shape):
@@ -768,12 +904,16 @@ def repair_company_presentation(
         _raise_overlapping_body(slide)
         _pull_on_canvas(slide, slide_width=slide_width, slide_height=slide_height)
         _scrub_source_page_marks(slide)
+    tail_slides_pruned = _prune_duplicate_tail_slides(prs, source_slide_count)
     _refresh_slide_number_fields(prs)
     return {
         'titles_repaired': titles_fixed,
         'notes_stripped': notes_stripped,
         'vertical_titles_reset': vertical_reset,
         'visual_splits': visual_splits,
+        'procurement_slides_rebuilt': procurement_rebuilt,
+        'template_demo_shapes_removed': demo_shapes_removed,
+        'duplicate_tail_slides_pruned': tail_slides_pruned,
         **preserve_meta,
     }
 
