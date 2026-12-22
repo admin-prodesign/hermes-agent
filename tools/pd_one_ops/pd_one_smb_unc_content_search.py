@@ -138,7 +138,7 @@ def standing_policy_allows(requester_user_id: str, root: str) -> bool:
 def ntfs_authorize(requester_user_id: str, root: str) -> dict[str, Any]:
     # Same interpreter and environment: the parent already resolved config into the env.
     command = [sys.executable, str(ACL_TOOL()), '--requester-user-id', requester_user_id, '--path', root, '--action', 'authorize']
-    proc = subprocess.run(command, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=120, check=False)
+    proc = subprocess.run(command, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=120, check=False, stdin=subprocess.DEVNULL)
     try:
         payload = json.loads(proc.stdout or '{}')
     except json.JSONDecodeError:

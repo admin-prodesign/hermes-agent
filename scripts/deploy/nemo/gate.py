@@ -27,12 +27,13 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from gateway.control_socket import exchange_gateway_control
+from persistence.core.identity import SessionId
+from persistence_assembly import open_persistence_reader
 from scripts.deploy.nemo.layout import (
     DEFAULT_POLL_S,
     DEFAULT_PROFILES,
@@ -41,13 +42,11 @@ from scripts.deploy.nemo.layout import (
     profile_home,
 )
 
-LEASE_TABLES = {"session_turn_leases": "conversation_id", "compression_locks": "session_id"}
 # session_admissions has no activity timestamp of its own. A queued, started, or
 # unknown row is in flight when its session was seen inside this window, or when
 # owner_epoch is the current runtime_epoch. Anything else is abandoned and must
 # not pin deploys forever.
 STALE_INFLIGHT_S = 6 * 3600.0
-_LIVE_DELEGATIONS = ("running", "stalling", "finalizing")
 _SOCKET_TIMEOUT_S = 2.0
 logger = logging.getLogger(__name__)
 
@@ -82,40 +81,6 @@ class MissingProfileDatabase(RuntimeError):
         self.snapshots = tuple(snapshots)
         details = ", ".join(f"{item.profile} ({item.db})" for item in snapshots)
         super().__init__(f"gate: configured profile state database does not exist: {details}")
-
-
-def _table_names(conn: sqlite3.Connection) -> set[str]:
-    rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-    return {str(row[0]) for row in rows}
-
-
-def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    return {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
-
-
-def _live_lease_keys(conn: sqlite3.Connection, tables: set[str], now: float) -> list[str | None]:
-    """One entry per live lease row: its session key, or None when the table has no key column."""
-    keys: list[str | None] = []
-    for table, key_column in LEASE_TABLES.items():
-        if table not in tables:
-            continue
-        columns = _columns(conn, table)
-        sql = f"SELECT {key_column if key_column in columns else 'NULL'} FROM {table}"
-        if "expires_at" in columns:
-            rows = conn.execute(sql + " WHERE expires_at IS NULL OR expires_at > ?", (now,))
-        else:
-            rows = conn.execute(sql)
-        keys.extend(None if row[0] is None else str(row[0]) for row in rows)
-    return keys
-
-
-def _newest_message(conn: sqlite3.Connection, tables: set[str]) -> float | None:
-    if "messages" not in tables or "timestamp" not in _columns(conn, "messages"):
-        return None
-    row = conn.execute("SELECT MAX(timestamp) FROM messages").fetchone()
-    if row is None or row[0] is None:
-        return None
-    return float(row[0])
 
 
 def _as_float(raw: object) -> float | None:
@@ -158,23 +123,17 @@ def _idle_age(data: dict, now: float, stale_s: float) -> float | None:
     return now - activity
 
 
-def _live_goals(
-    conn: sqlite3.Connection, tables: set[str], now: float, stale_s: float, *,
-    profile: str, leased: set[str],
-) -> int:
-    if "state_meta" not in tables:
-        return 0
-    rows = conn.execute("SELECT key, value FROM state_meta WHERE key LIKE 'goal:%'")
+def _live_goals(store, now: float, stale_s: float, *, profile: str, leased: set[str]) -> int:
     live = 0
-    for key, raw in rows:
+    for entry in store.state_meta.list_prefix("goal:"):
         try:
-            data = json.loads(raw)
+            data = json.loads(entry.value)
         except (TypeError, json.JSONDecodeError):
             live += 1  # unreadable goal state blocks cutover
             continue
         if not isinstance(data, dict) or data.get("status") != "active":
             continue
-        if str(key).removeprefix("goal:") in leased:
+        if str(entry.key).removeprefix("goal:") in leased:
             live += 1
             continue
         age = _idle_age(data, now, stale_s)
@@ -183,51 +142,18 @@ def _live_goals(
             continue
         logger.info(
             "gate: ignoring idle goal %s on profile %s (last activity %.0fs / %.1fd ago)",
-            key, profile, age, age / 86400,
+            entry.key, profile, age, age / 86400,
         )
     return live
 
 
-def _session_seen_at(conn: sqlite3.Connection, tables: set[str], session_id: str | None) -> float | None:
+def _session_seen_at(store, session_id: str | None) -> float | None:
     if not session_id:
         return None
-    if "messages" in tables and {"timestamp", "session_id"} <= _columns(conn, "messages"):
-        row = conn.execute(
-            "SELECT MAX(timestamp) FROM messages WHERE session_id = ?", (session_id,),
-        ).fetchone()
-        if row is not None and row[0] is not None:
-            return _as_float(row[0])
-    if "sessions" in tables and "started_at" in _columns(conn, "sessions"):
-        row = conn.execute("SELECT started_at FROM sessions WHERE id = ?", (session_id,)).fetchone()
-        if row is not None and row[0] is not None:
-            return _as_float(row[0])
-    return None
-
-
-def _current_gateway_epoch(conn: sqlite3.Connection, tables: set[str]) -> int | None:
-    if "runtime_epoch" not in tables:
-        return None
-    columns = _columns(conn, "runtime_epoch")
-    if "epoch" not in columns:
-        return None
-    if "singleton" in columns:
-        row = conn.execute("SELECT epoch FROM runtime_epoch WHERE singleton = 1").fetchone()
-    else:
-        row = conn.execute("SELECT epoch FROM runtime_epoch LIMIT 1").fetchone()
-    if row is None or row[0] is None:
-        return None
-    return _as_int(row[0])
-
-
-def _admission_rows(conn: sqlite3.Connection, columns: set[str]):
-    """Pending admissions. The selected names are literals, chosen by column presence."""
-    sid = "target_session_id" if "target_session_id" in columns else "NULL"
-    seq = "seq" if "seq" in columns else "NULL"
-    epoch = "owner_epoch" if "owner_epoch" in columns else "NULL"
-    return conn.execute(
-        f"SELECT status, {sid}, {seq}, {epoch} FROM session_admissions "
-        "WHERE status IN ('queued', 'started', 'unknown')",
-    )
+    seen = store.messages.latest_timestamp(SessionId(session_id))
+    if seen is not None:
+        return _as_float(seen)
+    return store.sessions.started_at_if_present(SessionId(session_id))
 
 
 def _inflight_admission(
@@ -249,55 +175,30 @@ def _log_stale_admission(profile: str, seq: object, status: object, age: float) 
     )
 
 
-def _count_admissions(conn: sqlite3.Connection, tables: set[str], now: float, *, profile: str) -> int:
-    if "session_admissions" not in tables or "status" not in _columns(conn, "session_admissions"):
-        return 0
-    columns = _columns(conn, "session_admissions")
-    current = _current_gateway_epoch(conn, tables)
+def _count_admissions(store, now: float, *, profile: str) -> int:
+    current = store.runtime.current_epoch()
     count = 0
-    for status, sid, seq, owner in _admission_rows(conn, columns):
-        if status not in ("queued", "started", "unknown"):
+    for row in store.admissions.list_pending_admission_probes():
+        if row.status not in ("queued", "started", "unknown"):
             continue
-        seen = _session_seen_at(conn, tables, None if sid is None else str(sid))
-        owner_epoch = None if owner is None else _as_int(owner)
-        if _inflight_admission(seen, owner_epoch, current, now):
+        seen = _session_seen_at(store, row.target_session_id)
+        if _inflight_admission(seen, row.owner_epoch, current, now):
             count += 1
             continue
         if seen is not None:
-            _log_stale_admission(profile, seq, status, now - seen)
+            _log_stale_admission(profile, row.seq, row.status, now - seen)
     return count
 
 
-def _count_delegations(conn: sqlite3.Connection, tables: set[str]) -> int:
-    if "async_delegations" not in tables or "state" not in _columns(conn, "async_delegations"):
-        return 0
-    row = conn.execute(
-        "SELECT COUNT(*) FROM async_delegations WHERE state IN (?, ?, ?)", _LIVE_DELEGATIONS,
-    ).fetchone()
-    return int(row[0] if row else 0)
-
-
-def _count_subagents(conn: sqlite3.Connection, tables: set[str], now: float) -> int:
-    if "resumable_subagents" not in tables or "state" not in _columns(conn, "resumable_subagents"):
-        return 0
-    updated = "updated_at" in _columns(conn, "resumable_subagents")
-    if updated:
-        rows = conn.execute(
-            "SELECT state, updated_at FROM resumable_subagents "
-            "WHERE state IN ('running', 'claimed', 'resumable')",
-        )
-    else:
-        rows = conn.execute(
-            "SELECT state, NULL FROM resumable_subagents WHERE state IN ('running', 'claimed', 'resumable')",
-        )
+def _count_subagents(store, now: float) -> int:
     count = 0
-    for state, stamp in rows:
-        if state in ("running", "claimed"):
+    for row in store.coordination.list_subagent_activity():
+        if row.state in ("running", "claimed"):
             count += 1
             continue
-        if state != "resumable":
+        if row.state != "resumable":
             continue
-        seen = _as_float(stamp)
+        seen = _as_float(row.updated_at)
         if seen is None or (now - seen) < STALE_INFLIGHT_S:
             count += 1
     return count
@@ -309,26 +210,17 @@ def inspect_db(
     """Read-only snapshot. A missing database is not quiet."""
     if not db_path.is_file():
         return ProfileSnapshot(profile, db_path, True, 0, None, 0)
-    uri = f"file:{db_path.resolve()}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True, timeout=5)
-    try:
-        conn.execute("PRAGMA query_only = ON")
-        tables = _table_names(conn)
-        leases = _live_lease_keys(conn, tables, now)
+    with open_persistence_reader(db_path, patience_s=5) as store:
+        leases = store.coordination.list_live_lease_keys(now=now)
         return ProfileSnapshot(
             profile, db_path, False,
             len(leases),
-            _newest_message(conn, tables),
-            _live_goals(
-                conn, tables, now, stale_goal_s, profile=profile,
-                leased={key for key in leases if key},
-            ),
-            _count_admissions(conn, tables, now, profile=profile),
-            _count_delegations(conn, tables),
-            _count_subagents(conn, tables, now),
+            store.messages.newest_timestamp(),
+            _live_goals(store, now, stale_goal_s, profile=profile, leased={key for key in leases if key}),
+            _count_admissions(store, now, profile=profile),
+            store.coordination.count_nonterminal_delegations(),
+            _count_subagents(store, now),
         )
-    finally:
-        conn.close()
 
 
 def _unsupported_busy(response: dict) -> bool:

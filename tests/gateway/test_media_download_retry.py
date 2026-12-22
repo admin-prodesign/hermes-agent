@@ -14,10 +14,14 @@ in this environment.
 import asyncio
 import socket
 import sys
+from io import BytesIO
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import httpx
+from PIL import Image
+import pillow_heif
 
 # ---------------------------------------------------------------------------
 # Helpers for building httpx exceptions
@@ -98,14 +102,17 @@ class TestCacheImageFromBytes:
         with pytest.raises(ValueError, match="non-image data"):
             cache_image_from_bytes(b"<!DOCTYPE html><html><title>Slack</title></html>", ".png")
 
-    @pytest.mark.parametrize("brand,ext", [(b"heic", ".heic"), (b"mif1", ".heif"), (b"avif", ".avif")])
-    def test_caches_isobmff_stills(self, tmp_path, monkeypatch, brand, ext):
-        """iPhone photos sent as files are HEIC; image_routing transcodes them for vision."""
+    @pytest.mark.parametrize("fmt,ext", [("HEIF", ".heic"), ("HEIF", ".heif"), ("AVIF", ".avif")])
+    def test_caches_isobmff_stills(self, tmp_path, monkeypatch, fmt, ext):
+        """iPhone photos sent as files are HEIC; cache_image_from_bytes stores a JPEG."""
         monkeypatch.setattr("gateway.platforms.base.IMAGE_CACHE_DIR", tmp_path / "img")
         from gateway.platforms.base import cache_image_from_bytes
-        data = b"\x00\x00\x00\x18ftyp" + brand + b"\x00\x00\x00\x00mif1heic" + b"\x00" * 64
-        path = cache_image_from_bytes(data, ext)
-        assert path.endswith(ext)
+        pillow_heif.register_heif_opener()
+        out = BytesIO()
+        Image.new("RGB", (8, 8), (220, 20, 30)).save(out, format=fmt)
+        path = cache_image_from_bytes(out.getvalue(), ext)
+        assert path.endswith(".jpg")
+        assert Path(path).read_bytes()[:3] == b"\xff\xd8\xff"
 
     def test_rejects_isobmff_video(self, tmp_path, monkeypatch):
         """An MP4 shares the ftyp container but is not an image."""

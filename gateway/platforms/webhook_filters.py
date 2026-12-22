@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -235,10 +234,14 @@ class WebhookRouteProcessor:
             logger.warning("[webhook] post_script skipped: %s", error)
             return
         is_shell = path.suffix.lower() in {".sh", ".bash"}
-        interpreter = (shutil.which("bash") or ("/bin/bash" if os.path.isfile("/bin/bash") else None)) if is_shell else sys.executable
-        if interpreter is None:
-            logger.warning("[webhook] post_script skipped: bash not found")
-            return
+        interpreter = sys.executable
+        if is_shell:
+            from terminal_backends.local import _find_bash
+            try:
+                interpreter = _find_bash()
+            except RuntimeError:
+                logger.warning("[webhook] post_script skipped: bash not found")
+                return
         try:
             from terminal_backends.local import build_subprocess_env
             popen_kwargs = {"creationflags": 0x08000000} if sys.platform == "win32" else {}

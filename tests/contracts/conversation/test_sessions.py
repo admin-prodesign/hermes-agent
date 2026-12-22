@@ -1020,3 +1020,13 @@ def test_gateway_entry_carries_usage_and_peer_columns(backend, scope_a):
     # CONTRACT: the recorded peer columns read back as the display name and the parsed origin object.
     assert e.session.display_name == "Ada"
     assert dict(e.session.origin) == {"platform": "telegram", "chat_id": "c9"}
+
+
+def test_started_at_if_present_reads_the_row_stamp(backend, scope_a):
+    store = backend.open(scope_a)
+    assert store.sessions.started_at_if_present(SessionId("missing-start")) is None
+    store.sessions.create(_new("start-1"))
+    stamp = store.sessions.started_at_if_present(SessionId("start-1"))
+    # CONTRACT: the stored started_at of an existing row; a missing id reads None.
+    assert stamp == store.sessions.get(SessionId("start-1")).started_at
+    assert stamp is not None and stamp > 0

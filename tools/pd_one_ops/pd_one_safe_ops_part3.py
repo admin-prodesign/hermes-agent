@@ -952,7 +952,7 @@ def cmd_item_number_historical_sample_summary(args: argparse.Namespace) -> None:
             fail(f'historical sample path is outside the fixed sample root: {path}')
         if not path.is_file():
             fail(f'historical sample is missing: {path}')
-    proc = subprocess.run([sys.executable, str(ITEM_NUMBER_HISTORICAL_SCRIPT())], check=False, cwd=str(ITEM_NUMBER_WORKFLOW_ROOT()), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=180)
+    proc = subprocess.run([sys.executable, str(ITEM_NUMBER_HISTORICAL_SCRIPT())], check=False, cwd=str(ITEM_NUMBER_WORKFLOW_ROOT()), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=180, stdin=subprocess.DEVNULL)
     result = {'status': 'ok' if proc.returncode == 0 and ITEM_NUMBER_HISTORICAL_OUTPUT().is_file() else 'error', 'capability': 'pd_one_item_number_historical_sample_summary', 'action': 'summarize', 'sample_count': 10, 'script': str(ITEM_NUMBER_HISTORICAL_SCRIPT()), 'receipt': str(ITEM_NUMBER_HISTORICAL_RECEIPT()), 'output': str(ITEM_NUMBER_HISTORICAL_OUTPUT()), 'returncode': proc.returncode, 'stdout_tail': tail_text(proc.stdout), 'stderr_tail': tail_text(proc.stderr), 'safety': {'shell_used': False, 'source_inputs_read_only': True, 'fixed_sample_root': True, 'local_artifact_write_only': True, 'source_system_writes_forbidden': True, 'external_sends_forbidden': True}}
     emit(result)
     if result['status'] != 'ok':
@@ -1008,7 +1008,7 @@ def cmd_item_number_windows_excel_qa(args: argparse.Namespace) -> None:
     if getattr(args, 'confirm', None) != confirmation:
         emit({'status': 'planned', 'capability': 'pd_one_item_number_windows_excel_qa', 'action': 'run', 'command': [str(python_bin), str(script)], 'workdir': str(ITEM_NUMBER_WORKFLOW_ROOT()), 'confirmation_required': confirmation, 'safety': {'read_only_source_inputs': True, 'remote_temp_only': True, 'local_artifact_write': True, 'production_qualification_asserted': False, 'shell_used': False}})
         return
-    proc = subprocess.run([str(python_bin), str(script)], check=False, cwd=str(ITEM_NUMBER_WORKFLOW_ROOT()), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=360)
+    proc = subprocess.run([str(python_bin), str(script)], check=False, cwd=str(ITEM_NUMBER_WORKFLOW_ROOT()), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=360, stdin=subprocess.DEVNULL)
     result = {'status': 'ok' if proc.returncode == 0 else 'error', 'capability': 'pd_one_item_number_windows_excel_qa', 'action': 'run', 'returncode': proc.returncode, 'stdout_tail': tail_text(proc.stdout, 12000), 'stderr_tail': tail_text(proc.stderr, 4000), 'safety': {'read_only_source_inputs': True, 'remote_temp_only': True, 'local_artifact_write': True, 'production_qualification_asserted': False, 'shell_used': False}}
     emit(result)
     if proc.returncode != 0:
@@ -1038,7 +1038,7 @@ def cmd_ecrn_approval_pilot_check(args: argparse.Namespace) -> None:
     if not missing:
         for name, command, timeout in commands:
             try:
-                proc = subprocess.run(command, check=False, cwd=str(root), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=timeout)
+                proc = subprocess.run(command, check=False, cwd=str(root), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=timeout, stdin=subprocess.DEVNULL)
                 checks[name] = {'command': command, 'returncode': proc.returncode, 'stdout_tail': tail_text(proc.stdout), 'stderr_tail': tail_text(proc.stderr)}
             except FileNotFoundError as exc:
                 logging.getLogger('pd_one_ops').exception('pd one command failed')
@@ -1073,9 +1073,9 @@ def cmd_item_number_workflow_check(args: argparse.Namespace) -> None:
     if not unit_test_path.is_file():
         fail(f'item-number workflow {component} test not found: {unit_test_path}')
     compile_cmd = [sys.executable, '-m', 'py_compile', str(script_path), str(unit_test_path)]
-    compile_proc = subprocess.run(compile_cmd, check=False, cwd=str(component_root), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=120)
+    compile_proc = subprocess.run(compile_cmd, check=False, cwd=str(component_root), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=120, stdin=subprocess.DEVNULL)
     unit_cmd = [sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-v']
-    unit_proc = subprocess.run(unit_cmd, check=False, cwd=str(component_root), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=240)
+    unit_proc = subprocess.run(unit_cmd, check=False, cwd=str(component_root), env=safe_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, shell=False, timeout=240, stdin=subprocess.DEVNULL)
     result = {'status': 'ok' if compile_proc.returncode == 0 and unit_proc.returncode == 0 else 'error', 'capability': 'pd_one_item_number_workflow_check', 'action': 'check', 'component': component, 'component_root': str(component_root), 'script': str(script_path), 'unit_test': str(unit_test_path), 'unit_test_dir': str(component_root / 'tests'), 'unit_command': unit_cmd, 'unit_mode': 'discover', 'compile': {'command': compile_cmd, 'returncode': compile_proc.returncode, 'stdout_tail': tail_text(compile_proc.stdout), 'stderr_tail': tail_text(compile_proc.stderr)}, 'unit': {'command': unit_cmd, 'returncode': unit_proc.returncode, 'stdout_tail': tail_text(unit_proc.stdout), 'stderr_tail': tail_text(unit_proc.stderr)}, 'safety': {'shell_used': False, 'read_only': True, 'fixed_component_root': True, 'source_system_writes_forbidden': True}}
     emit(result)
     if result['status'] != 'ok':
@@ -1324,7 +1324,7 @@ def inspect_or_stage_docx_layout(*, action: str, input_path: Path, target_text: 
             gate_script = Path(resolve_configured_path('~/.hermes/skills/pd-one/pd-one-admin/scripts/office_no_corruption_gate.py'))
             gate_result = {'status': 'unavailable'}
             if gate_script.exists():
-                proc = subprocess.run([sys.executable, str(gate_script), str(temp_path)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=180)
+                proc = subprocess.run([sys.executable, str(gate_script), str(temp_path)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=180, stdin=subprocess.DEVNULL)
                 gate_result = {'status': 'ok' if proc.returncode == 0 else 'error', 'returncode': proc.returncode}
                 if proc.returncode != 0:
                     raise RuntimeError(f'office no-corruption gate failed: {proc.stderr.strip()[:1200] or proc.stdout.strip()[:1200]}')
@@ -1422,7 +1422,7 @@ def build_company_announcement_from_spec(spec: dict[str, Any], out: Path) -> dic
         doc.save(str(temp_path))
         gate_script = Path(resolve_configured_path('~/.hermes/skills/pd-one/pd-one-admin/scripts/office_no_corruption_gate.py'))
         if gate_script.exists():
-            proc = subprocess.run([sys.executable, str(gate_script), str(temp_path)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=180)
+            proc = subprocess.run([sys.executable, str(gate_script), str(temp_path)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=180, stdin=subprocess.DEVNULL)
             if proc.returncode != 0:
                 fail(f'office no-corruption gate failed: {proc.stderr.strip()[:1200] or proc.stdout.strip()[:1200]}')
         if hashlib.sha256(template.read_bytes()).hexdigest() != source_sha256:
@@ -1555,7 +1555,7 @@ def build_docx_from_spec(spec: dict[str, Any], out: Path) -> dict[str, Any]:
         doc.save(str(out))
         gate_script = Path(resolve_configured_path('~/.hermes/skills/pd-one/pd-one-admin/scripts/office_no_corruption_gate.py'))
         if gate_script.exists():
-            proc = subprocess.run([sys.executable, str(gate_script), str(out)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=180)
+            proc = subprocess.run([sys.executable, str(gate_script), str(out)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=180, stdin=subprocess.DEVNULL)
             if proc.returncode != 0:
                 fail(f'office no-corruption gate failed: {proc.stderr.strip()[:1200] or proc.stdout.strip()[:1200]}')
         digest = hashlib.sha256(out.read_bytes()).hexdigest()
@@ -1587,7 +1587,7 @@ def run_office_visual_qa(path: Path, qa_dir: Path) -> dict[str, Any]:
     if not qa_script.exists():
         return {'status': 'skipped', 'reason': 'visual-office-qa script unavailable', 'input': str(path), 'out_dir': str(qa_dir), 'safety': {'read_only_source': True, 'source_system_writes': False, 'shell_used': False}}
     qa_dir.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run([sys.executable, str(qa_script), str(path), '--out-dir', str(qa_dir)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=300)
+    proc = subprocess.run([sys.executable, str(qa_script), str(path), '--out-dir', str(qa_dir)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, env=safe_env(), shell=False, timeout=300, stdin=subprocess.DEVNULL)
     summary = qa_dir / 'qa-summary.md'
     summary_text = summary.read_text(encoding='utf-8-sig', errors='replace') if summary.exists() else ''
     files = _office_visual_qa_file_receipts(qa_dir)

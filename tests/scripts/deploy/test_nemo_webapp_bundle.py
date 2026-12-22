@@ -7,12 +7,16 @@ and a missing ``index.html`` fail; the webapp being off does not.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -182,10 +186,50 @@ def _fake_release(home: Path, *, bundle: bool) -> Path:
     return release
 
 
+def _idle_gateway(home: Path) -> None:
+    """Answer the quiet-window busy probe so cutover is not pinned by an unreachable socket."""
+    home.mkdir(parents=True, exist_ok=True)
+    direct = home / "gateway.sock"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server.bind(str(direct))
+    except OSError:
+        server.close()
+        short = Path(tempfile.mkdtemp(prefix="hermes-gw-")) / "s"
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(short))
+        os.chmod(short, 0o600)
+        (home / "gateway.sock.path").write_text(str(short), encoding="utf-8")
+    else:
+        direct.chmod(0o600)
+    server.listen(4)
+    server.settimeout(0.5)
+    payload = (json.dumps({"ok": True, "result": {"busy": False}}) + "\n").encode()
+
+    def _loop() -> None:
+        while True:
+            try:
+                conn, _addr = server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            with conn:
+                try:
+                    conn.recv(65536)
+                    conn.sendall(payload)
+                except OSError:
+                    continue
+
+    threading.Thread(target=_loop, daemon=True).start()
+
+
 def _run_cutover(home: Path, unit_dir: Path) -> subprocess.CompletedProcess[str]:
     for db in (home / "state.db", home / "profiles" / "pdone" / "state.db"):
         db.parent.mkdir(parents=True, exist_ok=True)
         sqlite3.connect(db).close()
+    _idle_gateway(home)
+    _idle_gateway(home / "profiles" / "pdone")
     env = os.environ.copy()
     env["HERMES_HOME"] = str(home)
     env["NEMO_PYTHON"] = sys.executable

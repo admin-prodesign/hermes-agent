@@ -194,6 +194,22 @@ class MessageReadsMixin(MessageBase):
         ids = self.active_message_ids(session_id)
         return Watermark(last_active=ids[-1] if ids else None)
 
+    def newest_timestamp(self) -> Optional[float]:
+        stamps = [
+            float(row.message.timestamp)
+            for transcript in self._ns(self._backend.scope)["transcripts"].values()
+            for row in transcript.rows
+            if row.message.timestamp is not None
+        ]
+        return max(stamps) if stamps else None
+
+    def latest_timestamp(self, session_id: SessionId) -> Optional[float]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        if transcript is None:
+            return None
+        stamps = [float(row.message.timestamp) for row in transcript.rows if row.message.timestamp is not None]
+        return max(stamps) if stamps else None
+
     def count_all(self) -> int:
         # A deleted session's transcript goes with it: the sessions reference retires the id and leaves this namespace alone.
         scope = self._backend.scope

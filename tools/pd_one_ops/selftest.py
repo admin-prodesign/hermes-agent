@@ -329,7 +329,7 @@ def _rerun_from_copy(argv: list[str]) -> int:
     rest = [arg for arg in argv if arg != "--readonly-copy"]
     try:
         return subprocess.run([sys.executable, "-m", "tools.pd_one_ops.selftest", *rest],
-                              cwd=str(copy), env=env, check=False, timeout=_RERUN_TIMEOUT_SECONDS).returncode
+                              cwd=str(copy), env=env, check=False, timeout=_RERUN_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL).returncode
     finally:
         for path in [copy, *copy.rglob("*")]:
             path.chmod(0o755 if path.is_dir() else 0o644)

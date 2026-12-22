@@ -32,9 +32,12 @@ import collections
 import datetime as dt
 import json
 import re
-import sqlite3
 from pathlib import Path
 from typing import Any
+from persistence.conversation.messages import TranscriptRead, TranscriptView
+from persistence.conversation.sessions import SessionQuery, SessionWindow
+from persistence.core.identity import SessionId
+from persistence_assembly import open_persistence_reader
 
 def DEFAULT_DB():
     return Path(resolve_configured_path('~/.hermes/profiles/pdone/state.db'))
@@ -45,19 +48,30 @@ def DEFAULT_REGISTRY():
 def utc_ts(days: int) -> float:
     return (dt.datetime.now(dt.UTC) - dt.timedelta(days=days)).timestamp()
 
-def load_tool_call_map(con: sqlite3.Connection, since: float) -> dict[str, dict[str, Any]]:
-    callmap: dict[str, dict[str, Any]] = {}
-    for row in con.execute("select id, session_id, tool_calls from messages where timestamp >= ? and tool_calls is not null and tool_calls != ''", (since,)):
+def _tool_calls(raw: Any) -> list[Any]:
+    if not raw:
+        return []
+    if isinstance(raw, str):
         try:
-            calls = json.loads(row['tool_calls'])
+            raw = json.loads(raw)
         except Exception:
             logging.getLogger('pd_one_ops').exception('pd one command failed')
-            continue
-        for call in calls or []:
-            cid = call.get('id') or call.get('call_id')
-            fn = call.get('function') or {}
-            if cid:
-                callmap[cid] = {'assistant_msg_id': row['id'], 'session_id': row['session_id'], 'name': fn.get('name'), 'args': fn.get('arguments') or ''}
+            return []
+    return list(raw or [])
+
+def load_tool_call_map(db: Path, since: float) -> dict[str, dict[str, Any]]:
+    callmap: dict[str, dict[str, Any]] = {}
+    query = SessionQuery(include_children=True, include_archived=True, include_hidden=True, include_subagents=True, project_compression_tips=False)
+    with open_persistence_reader(db) as store:
+        for entry in store.sessions.list_sessions(query, SessionWindow(limit=None), include_preview=False):
+            for row in store.messages.read_transcript(entry.session.session_id, TranscriptRead(view=TranscriptView.ALL)):
+                if row.timestamp < since or not row.tool_calls:
+                    continue
+                for call in _tool_calls(row.tool_calls):
+                    cid = call.get('id') or call.get('call_id')
+                    fn = call.get('function') or {}
+                    if cid:
+                        callmap[cid] = {'assistant_msg_id': row.id, 'session_id': row.session_id, 'name': fn.get('name'), 'args': fn.get('arguments') or ''}
     return callmap
 
 def recover_command(args: str) -> str:
@@ -929,33 +943,43 @@ def outcome(approval: str | None, error: str | None) -> str:
 
 def collect(db: Path, days: int) -> dict[str, Any]:
     since = utc_ts(days)
-    con = sqlite3.connect(db)
-    con.row_factory = sqlite3.Row
-    session_rows = list(con.execute('select id, source, title from sessions where started_at >= ? order by started_at', (since - 2 * 86400,)))
-    session_meta = {r['id']: {'source': r['source'], 'title': r['title']} for r in session_rows}
-    candidate_rows = []
-    for sid in session_meta:
-        candidate_rows.extend(con.execute("\n            select id, session_id, datetime(timestamp,'unixepoch') ts, timestamp,\n                   tool_name, tool_call_id, content\n            from messages\n            where session_id = ? and timestamp >= ? and role='tool' and tool_name in ('terminal','execute_code')\n            order by timestamp\n            ", (sid, since)).fetchall())
-    needed_call_ids = {r['tool_call_id'] for r in candidate_rows if r['tool_call_id']}
-    callmap: dict[str, dict[str, Any]] = {}
-    if needed_call_ids:
-        for sid in session_meta:
-            for r in con.execute("select id, session_id, tool_calls from messages where session_id = ? and timestamp >= ? and tool_calls is not null and tool_calls != ''", (sid, since)):
-                try:
-                    calls = json.loads(r['tool_calls'])
-                except Exception:
-                    logging.getLogger('pd_one_ops').exception('pd one command failed')
+    query = SessionQuery(include_children=True, include_archived=True, include_hidden=True, include_subagents=True, project_compression_tips=False)
+    session_meta: dict[str, dict[str, Any]] = {}
+    candidate_rows: list[dict[str, Any]] = []
+    transcripts: dict[str, tuple[Any, ...]] = {}
+    with open_persistence_reader(db) as store:
+        for entry in store.sessions.list_sessions(query, SessionWindow(limit=None), include_preview=False):
+            record = entry.session
+            if record.started_at < since - 2 * 86400:
+                continue
+            sid = str(record.session_id)
+            session_meta[sid] = {'source': record.source, 'title': record.title}
+            rows = store.messages.read_transcript(SessionId(sid), TranscriptRead(view=TranscriptView.ALL))
+            transcripts[sid] = rows
+            for row in rows:
+                if row.timestamp < since or row.role != 'tool' or row.tool_name not in ('terminal', 'execute_code'):
                     continue
-                for call in calls or []:
-                    cid = call.get('id') or call.get('call_id')
-                    if cid in needed_call_ids:
-                        fn = call.get('function') or {}
-                        callmap[cid] = {'assistant_msg_id': r['id'], 'session_id': r['session_id'], 'name': fn.get('name'), 'args': fn.get('arguments') or ''}
-                if len(callmap) >= len(needed_call_ids):
-                    break
+                candidate_rows.append({'id': row.id, 'session_id': sid, 'ts': dt.datetime.fromtimestamp(row.timestamp, dt.UTC).strftime('%Y-%m-%d %H:%M:%S'), 'timestamp': row.timestamp, 'tool_name': row.tool_name, 'tool_call_id': row.tool_call_id, 'content': row.content})
+        candidate_rows.sort(key=lambda item: item['timestamp'])
+        needed_call_ids = {row['tool_call_id'] for row in candidate_rows if row['tool_call_id']}
+        callmap: dict[str, dict[str, Any]] = {}
+        if needed_call_ids:
+            for sid, rows in transcripts.items():
+                for row in rows:
+                    if row.timestamp < since or not row.tool_calls:
+                        continue
+                    for call in _tool_calls(row.tool_calls):
+                        cid = call.get('id') or call.get('call_id')
+                        if cid in needed_call_ids:
+                            fn = call.get('function') or {}
+                            callmap[cid] = {'assistant_msg_id': row.id, 'session_id': row.session_id, 'name': fn.get('name'), 'args': fn.get('arguments') or ''}
+                    if len(callmap) >= len(needed_call_ids):
+                        break
     cases = []
     for row in candidate_rows:
         content = row['content'] or ''
+        if not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False)
         try:
             data = json.loads(content)
         except Exception:

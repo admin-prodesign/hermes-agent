@@ -81,7 +81,11 @@ def test_source_bundle_staging_plants_the_prebuilt_webapp(tmp_path, monkeypatch)
         return subprocess.CompletedProcess(argv, native.main())
 
     monkeypatch.setattr(stage.shutil, "which", lambda _name: "/prepared/node")
-    monkeypatch.setattr("scripts.bundles.payload.snapshot", lambda _root, _ref, destination: destination.mkdir())
+    def snapshot(_root, _ref, destination):
+        destination.mkdir()
+        (destination / "node_modules").mkdir()
+
+    monkeypatch.setattr("scripts.bundles.payload.snapshot", snapshot)
     monkeypatch.setattr("scripts.build.icon_environment.prepare_icon_environment", lambda *_a: sys.executable)
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(native, "_stage_native", staged)
@@ -90,6 +94,7 @@ def test_source_bundle_staging_plants_the_prebuilt_webapp(tmp_path, monkeypatch)
 
     assert (payload / "apps/desktop/dist-webapp/index.html").read_text(encoding="utf-8") == "webapp.mjs"
     assert (payload / "hermes_cli/web_dist/index.html").read_text(encoding="utf-8") == "web.mjs"
+    assert (payload / "node_modules").is_dir()
 
 
 def test_reuse_built_assets_skips_shared_frontends_for_store_and_fails_closed_on_mismatch(tmp_path, monkeypatch):

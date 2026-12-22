@@ -727,6 +727,24 @@ class SQLiteSessionRepository:
             row = get_session(holder, session_id)
         return session_record(row) if row else None
 
+    def started_at_if_present(self, session_id: SessionId) -> Optional[float]:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            with holder._read_ctx() as conn:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone() is None:
+                    return None
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+                if not {"id", "started_at"} <= columns:
+                    return None
+                row = conn.execute("SELECT started_at FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if row is None or row[0] is None:
+            return None
+        try:
+            value = float(row[0])
+        except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
+
     def owns_session(self, session_id: SessionId) -> bool:
         holder = self._store.holder()
         owner = _own_profile_name(holder)

@@ -115,7 +115,7 @@ def _apps_script_syntax_check(file_name: str, source: str, file_type: str | None
     APPS_SCRIPT_RECEIPTS().mkdir(parents=True, exist_ok=True)
     check_path = APPS_SCRIPT_RECEIPTS() / f'syntax-check-{_utc_stamp()}.js'
     check_path.write_text(source, encoding='utf-8')
-    proc = subprocess.run(['node', '--check', str(check_path)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=60, shell=False)
+    proc = subprocess.run(['node', '--check', str(check_path)], check=False, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=60, shell=False, stdin=subprocess.DEVNULL)
     result = {'skipped': False, 'returncode': proc.returncode, 'stderr_tail': proc.stderr[-1000:], 'path': str(check_path), 'file_type': ftype or None}
     if proc.returncode != 0:
         raise ValueError(f'patched Apps Script file failed syntax check: {proc.stderr[-1000:]}')

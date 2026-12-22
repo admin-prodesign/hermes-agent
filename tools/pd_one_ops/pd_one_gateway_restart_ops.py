@@ -152,7 +152,7 @@ def _default_busctl_runner(argv: list[str]) -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=120,
-        )
+        stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as exc:
         fail(f"busctl RestartUnit failed: {exc}")
     if completed.returncode != 0:

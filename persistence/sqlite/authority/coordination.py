@@ -37,7 +37,7 @@ from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.compression import _session_turn_lease_key_on_conn
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
-from ..gateway._hosted_rooms_common import table_exists
+from ..gateway._hosted_rooms_common import table_columns, table_exists
 from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, recover_subagents
 
 __all__ = ["SQLiteCoordinationRepository", "reserve_report_slot"]
@@ -398,6 +398,24 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         with translated():
             rows = self._ledger_probe_read(_read)
         return None if rows is None else tuple(holder for (holder,) in rows)
+
+    def list_live_lease_keys(self, *, now: float) -> tuple[Optional[str], ...]:
+        def _read(conn):
+            keys: list[Optional[str]] = []
+            for table, key_column in (("session_turn_leases", "conversation_id"), ("compression_locks", "session_id")):
+                if not table_exists(conn, table):
+                    continue
+                columns = table_columns(conn, table)
+                key_sql = key_column if key_column in columns else "NULL"
+                sql = f"SELECT {key_sql} FROM {table}"
+                if "expires_at" in columns:
+                    rows = conn.execute(sql + " WHERE expires_at IS NULL OR expires_at > ?", (now,))
+                else:
+                    rows = conn.execute(sql)
+                keys.extend(None if row[0] is None else str(row[0]) for row in rows)
+            return tuple(keys)
+        with translated():
+            return self._ledger_probe_read(_read)
 
     # ── hygiene streak ──────────────────────────────────────────────────────
 
@@ -827,6 +845,19 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         with translated():
             rows = self._ledger_probe_read(_read)
         return None if rows is None else tuple(RecordedOwner(pid=pid, started_at=started) for pid, started in rows)
+
+    def count_nonterminal_delegations(self) -> int:
+        def _read(conn):
+            if not table_exists(conn, "async_delegations"):
+                return 0
+            if "state" not in table_columns(conn, "async_delegations"):
+                return 0
+            row = conn.execute(
+                "SELECT COUNT(*) FROM async_delegations WHERE state IN ('running', 'stalling', 'finalizing')",
+            ).fetchone()
+            return int(row[0] if row else 0)
+        with translated():
+            return self._ledger_probe_read(_read)
 
     def has_replayable_completions(self) -> bool:
         def _read(conn):

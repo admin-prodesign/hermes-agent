@@ -674,7 +674,7 @@ class SessionRuntimeRepository(Protocol):
     # Reads
 
     def current_epoch(self) -> int | None:
-        """The stored epoch, ``None`` before the first ``begin_epoch``."""
+        """The stored epoch, ``None`` before the first ``begin_epoch``, and ``None`` when the table or ``epoch`` column is missing."""
         ...
 
     def has_mutation_receipt(self, principal_id: str, session_id: str, request_id: str) -> bool:

@@ -714,8 +714,8 @@ _RATE_LIMITED = ("Error: Received error message from server: [429 Too Many Reque
 
 
 def test_rate_limited_fetch_is_retried_with_growing_backoff(monkeypatch, tmp_path):
-    """BSM answers a burst of simultaneous gateway starts with 429; the fetch backs
-    off and retries instead of starting the gateway without its secrets."""
+    """BSM answers a burst of simultaneous gateway starts with 429; the fetch waits
+    out the server's retry hint and retries instead of starting without its secrets."""
     home = tmp_path / ".hermes"
     home.mkdir()
     fake_binary = tmp_path / "bws"
@@ -739,7 +739,7 @@ def test_rate_limited_fetch_is_retried_with_growing_backoff(monkeypatch, tmp_pat
 
     assert secrets == {"K1": "v1"} and warnings == []
     assert len(calls) == 3
-    assert len(sleeps) == 2 and 0 < sleeps[0] < sleeps[1]
+    assert sleeps == [1.5, 1.5]
 
 
 def test_rate_limit_that_outlives_retries_serves_the_stale_cache(monkeypatch, tmp_path):

@@ -75,10 +75,20 @@ def begin_runtime_epoch(holder, *, instance_id: str) -> int:
 
 
 def current_epoch(holder):
-    """The stored epoch, None before the first ``begin_runtime_epoch``."""
+    """The stored epoch, None before the first ``begin_runtime_epoch``, and None when the table or ``epoch`` column is missing."""
     with holder._read_ctx() as conn:
-        row = conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()
-    return row[0] if row else None
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_epoch'").fetchone() is None:
+            return None
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(runtime_epoch)")}
+        if "epoch" not in columns:
+            return None
+        if "singleton" in columns:
+            row = conn.execute("SELECT epoch FROM runtime_epoch WHERE singleton=1").fetchone()
+        else:
+            row = conn.execute("SELECT epoch FROM runtime_epoch LIMIT 1").fetchone()
+    if row is None or row[0] is None:
+        return None
+    return int(row[0])
 
 
 # Store *record* as *session_id*'s pending viewer close, only while this authority owns the store.

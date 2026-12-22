@@ -23,6 +23,7 @@ from persistence.authority.subagents import (
     DelegationRoute,
     GaveUpCompletion,
     GiveUpOutcome,
+    SubagentActivity,
     SubagentLimits,
     SubagentRecord,
     SubagentRecovery,
@@ -104,6 +105,12 @@ class SubagentRecords:
 
     def list_inflight_subagents(self) -> tuple[SubagentRecord, ...]:
         return tuple(_record(row) for row in self._listed(lambda row: row["state"] in (S.RUNNING, S.CLAIMED)))
+
+    def list_subagent_activity(self) -> tuple[SubagentActivity, ...]:
+        return tuple(
+            SubagentActivity(state=str(row["state"]), updated_at=None if row.get("updated_at") is None else float(row["updated_at"]))
+            for row in self._listed(lambda row: row["state"] in (S.RUNNING, S.CLAIMED, S.RESUMABLE))
+        )
 
     def list_continuable_subagents(self, *, unit_id: str) -> tuple[str, ...]:
         def keep(row: Mapping[str, Any]) -> bool:

@@ -25,7 +25,7 @@ from persistence.sqlite._state.holders import read_only_db_uri
 from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED, AUTO_RESUME_MAX_ATTEMPTS, GATEWAY_SHUTDOWN, SUBAGENT_EXPIRED_RETENTION_SECONDS, AutoRefusal,
-    AutoResumeClaim, AutoStart, DelegationRoute, GaveUpCompletion, GiveUpOutcome, SubagentLimits, SubagentRecord,
+    AutoResumeClaim, AutoStart, DelegationRoute, GaveUpCompletion, GiveUpOutcome, SubagentActivity, SubagentLimits, SubagentRecord,
     SubagentRecovery, SubagentState, SubagentWrite, parent_superseded_note,
 )
 
@@ -248,6 +248,20 @@ class SubagentLedgerVerbs:
     def list_inflight_subagents(self) -> tuple[SubagentRecord, ...]:
         return self._subagent_read(lambda conn: _rows(
             conn, f"SELECT {_COLUMNS} FROM resumable_subagents WHERE state IN ('running','claimed')"), ())
+
+    def list_subagent_activity(self) -> tuple[SubagentActivity, ...]:
+        def _read(conn):
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resumable_subagents'").fetchone() is None:
+                return ()
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(resumable_subagents)")}
+            if "state" not in columns:
+                return ()
+            updated = "updated_at" if "updated_at" in columns else "NULL"
+            rows = conn.execute(
+                f"SELECT state, {updated} FROM resumable_subagents WHERE state IN ('running', 'claimed', 'resumable')",
+            )
+            return tuple(SubagentActivity(state=str(state), updated_at=None if stamp is None else float(stamp)) for state, stamp in rows)
+        return self._subagent_read(_read, ())
 
     def list_continuable_subagents(self, *, unit_id: str) -> tuple[str, ...]:
         return self._subagent_read(lambda conn: tuple(sid for (sid,) in conn.execute(

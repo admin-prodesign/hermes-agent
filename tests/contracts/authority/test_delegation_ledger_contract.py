@@ -470,3 +470,16 @@ def test_live_delegation_owners_are_the_active_rows_stamps(backend, scope_a, sco
     assert sorted(coord.list_active_delegation_owners(), key=repr) == sorted(
         [RecordedOwner(4242, 777), RecordedOwner(4242, 1), RecordedOwner(4242, 2), RecordedOwner(0, None)], key=repr)
     assert backend.open(scope_b).coordination.list_active_delegation_owners() == ()
+
+
+def test_count_nonterminal_delegations_counts_running_stalling_and_finalizing(backend, scope_a, scope_b, clock):
+    coord = backend.open(scope_a).coordination
+    assert coord.count_nonterminal_delegations() == 0
+    dispatch(coord, "live-run")
+    dispatch(coord, "live-stall")
+    coord.record_delegation_completion(delegation_id=DelegationId("live-stall"), state="stalling", completed_at=NOW, event={"type": "stalling"}, result={})
+    dispatch(coord, "done")
+    coord.record_delegation_completion(delegation_id=DelegationId("done"), state="completed", completed_at=NOW, event={"type": "completed"}, result={})
+    # CONTRACT: running, stalling and finalizing count; a finished row does not; another scope stays empty.
+    assert coord.count_nonterminal_delegations() == 2
+    assert backend.open(scope_b).coordination.count_nonterminal_delegations() == 0

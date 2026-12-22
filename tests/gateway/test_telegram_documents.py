@@ -10,10 +10,13 @@ We mock the telegram module at import time to avoid collection errors.
 
 import asyncio
 import os
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from PIL import Image
+import pillow_heif
 
 from gateway.config import PlatformConfig
 from gateway.platforms.base import (
@@ -353,7 +356,14 @@ class TestVideoDownloadBlock:
 # TestImageDocuments — photos sent "as a file" (uncompressed)
 # ---------------------------------------------------------------------------
 
-_HEIC_BYTES = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 64
+def _tiny_heic_bytes() -> bytes:
+    pillow_heif.register_heif_opener()
+    out = BytesIO()
+    Image.new("RGB", (8, 8), (220, 20, 30)).save(out, format="HEIF")
+    return out.getvalue()
+
+
+_HEIC_BYTES = _tiny_heic_bytes()
 
 
 class TestImageDocuments:
@@ -377,7 +387,7 @@ class TestImageDocuments:
         adapter.handle_message.assert_awaited_once()
         event = adapter.handle_message.await_args.args[0]
         assert event.message_type == MessageType.PHOTO
-        assert len(event.media_urls) == 1 and event.media_urls[0].endswith(ext)
+        assert len(event.media_urls) == 1 and event.media_urls[0].endswith(".jpg")
         assert event.media_types == [mime_type]
         assert "could not be read" not in (event.text or "")
 

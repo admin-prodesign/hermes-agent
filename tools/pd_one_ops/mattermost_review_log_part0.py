@@ -175,7 +175,7 @@ def run_hermes_utility(prompt: str, *, timeout: int=90) -> str:
     from tools.pd_one_ops.launch import checked_argv
     cmd = checked_argv([HERMES_BIN(), '--profile', 'pdone', '-t', 'bot_room', '--ignore-rules', '-z', prompt])
     try:
-        proc = subprocess.run(cmd, cwd=str(HERMES_PROFILE_ROOT()), env=hermes_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, check=True, timeout=timeout)
+        proc = subprocess.run(cmd, cwd=str(HERMES_PROFILE_ROOT()), env=hermes_env(), text=True, encoding="utf-8", errors="replace", capture_output=True, check=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as exc:
         raise SystemExit(f'Hermes utility-agent timed out after {timeout}s') from exc
     except subprocess.CalledProcessError as exc:
@@ -223,7 +223,7 @@ def gateway_pid() -> str | None:
     would abort scanners before they can fall back to /proc discovery.
     """
     try:
-        proc = subprocess.run(['systemctl', '--user', 'show', 'hermes-gateway-pdone.service', '-p', 'MainPID', '--value'], text=True, encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=10)
+        proc = subprocess.run(['systemctl', '--user', 'show', 'hermes-gateway-pdone.service', '-p', 'MainPID', '--value'], text=True, encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=10, stdin=subprocess.DEVNULL)
         pid = proc.stdout.strip() if proc.returncode == 0 else ''
         if pid and pid != '0' and Path(f'/proc/{pid}/environ').exists():
             return pid

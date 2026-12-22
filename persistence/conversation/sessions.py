@@ -1170,6 +1170,10 @@ class SessionRepository(Protocol):
         """The row, after queued usage is flushed; on a thread running an asyncio event loop the read does not wait for the usage writer and sees the committed totals."""
         ...
 
+    def started_at_if_present(self, session_id: SessionId) -> Optional[float]:
+        """``sessions.started_at`` of ``session_id``, or ``None`` when the table, the columns, the row or the stamp is missing."""
+        ...
+
     def owns_session(self, session_id: SessionId) -> bool:
         """Whether the row exists and its owner is unset or the scope's profile."""
         ...

@@ -4,6 +4,7 @@ import logging
 from tools.pd_one_ops.pd_one_approval_auto_allow import employee_reversible_skip_payload
 from tools.pd_one_ops.pd_one_approval_intake import draft_intake_refusal, missing_draft_fields
 from tools.pd_one_ops.pd_one_approval_scope import draft_scope_refusal
+from hermes_platform.resolver.core import LookupContext, locate_command
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import argparse
 import base64
@@ -22,7 +23,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import socket
 import subprocess
 import types
@@ -223,9 +223,10 @@ def cmd_python_package_dry_run(args: argparse.Namespace) -> None:
         fail('--python must resolve under an approved PD One runtime root')
     if not python_path.is_file() or not os.access(python_path, os.X_OK):
         fail(f'approved Python interpreter is not executable: {python_path}')
-    uv_path = shutil.which('uv', path=str(PATH_BASE()) + os.pathsep + str(site_text('PATH')))
-    if not uv_path:
+    uv_found = locate_command('uv', LookupContext(path=str(PATH_BASE()) + os.pathsep + str(site_text('PATH')))).command
+    if not uv_found:
         fail('uv executable is unavailable')
+    uv_path = uv_found[0]
     proc = run_capture([uv_path, 'pip', 'install', '--dry-run', '--python', str(python_path), f'{package}=={version}'], timeout=120)
     result = {'status': 'ok' if proc.returncode == 0 else 'error', 'capability': 'pd_one_python_package_dry_run', 'package': package, 'version': version, 'python': str(python_path), 'resolver': 'uv', 'returncode': proc.returncode, 'stdout_tail': tail_text(proc.stdout), 'stderr_tail': tail_text(proc.stderr), 'safety': {'read_only': True, 'dry_run': True, 'shell_used': False, 'bounded_inputs': True, 'installation_performed': False, 'source_system_writes_forbidden': True}}
     emit(result)
@@ -286,7 +287,7 @@ def inspect_cad_runtime() -> dict[str, Any]:
                 logging.getLogger('pd_one_ops').exception('pd one command failed')
                 mode = None
         binaries.append({'path': str(path), 'exists': exists, 'mode': mode})
-    which = {name: shutil.which(name) for name in CAD_RUNTIME_WHICH_NAMES}
+    which = {name: next(iter(locate_command(name).command), None) for name in CAD_RUNTIME_WHICH_NAMES}
     lib_dirs = []
     for path in CAD_RUNTIME_LIB_DIRS():
         is_dir = path.is_dir()
@@ -614,9 +615,10 @@ def cmd_python_docx_dependency_repair(args: argparse.Namespace) -> None:
     if action == 'install' and (not already_satisfied):
         if args.confirm_live_write != PYTHON_DOCX_REPAIR_CONFIRMATION():
             fail(f'install requires --confirm-live-write={PYTHON_DOCX_REPAIR_CONFIRMATION()!r}')
-        uv_path = shutil.which('uv', path=str(PATH_BASE()) + os.pathsep + str(site_text('PATH')))
-        if not uv_path:
+        uv_found = locate_command('uv', LookupContext(path=str(PATH_BASE()) + os.pathsep + str(site_text('PATH')))).command
+        if not uv_found:
             fail('uv executable is unavailable')
+        uv_path = uv_found[0]
         proc = run_capture([uv_path, 'pip', 'install', '--python', str(python_path), f'{PYTHON_DOCX_REPAIR_PACKAGE}=={PYTHON_DOCX_REPAIR_VERSION}'], timeout=180)
         install_returncode = proc.returncode
         if proc.returncode != 0:

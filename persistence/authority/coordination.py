@@ -672,8 +672,16 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """One read: the holder of every turn lease with ``expires_at`` after ``now``, whatever its process state (the caller judges liveness); None when the store has no turn-lease table (the read never creates one; a writable handle's own open may create the schema). A store failure raises."""
         ...
 
+    def list_live_lease_keys(self, *, now: float) -> tuple[Optional[str], ...]:
+        """One entry per live turn-lease or compression-lock row: its session key, or ``None`` when that table has no key column. A missing table contributes nothing. A row with no ``expires_at`` column, a NULL expiry, or an expiry after ``now`` is live. A store failure raises."""
+        ...
+
     def list_active_delegation_owners(self) -> Optional[tuple[RecordedOwner, ...]]:
         """One read: the owner stamp of every delegation in ``running``, ``stalling`` or ``finalizing``, NULLs kept, whatever its process state (the caller judges liveness); None when the store has no delegation ledger table (the read never creates one; a writable handle's own open may create the schema). A store failure raises."""
+        ...
+
+    def count_nonterminal_delegations(self) -> int:
+        """How many delegations are ``running``, ``stalling`` or ``finalizing``. A missing table or ``state`` column reads 0. A store failure raises."""
         ...
 
     def get_handoff(self, *, session_id: SessionId) -> Optional[HandoffState]:

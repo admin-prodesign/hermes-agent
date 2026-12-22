@@ -619,6 +619,34 @@ class SQLiteMessageRepository:
         with _refusals(holder):
             return message_count(holder)
 
+    def newest_timestamp(self) -> Optional[float]:
+        holder = self._store.holder()
+        with _refusals(holder):
+            with holder._read_ctx() as conn:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone() is None:
+                    return None
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
+                if "timestamp" not in columns:
+                    return None
+                row = conn.execute("SELECT MAX(timestamp) FROM messages").fetchone()
+        if row is None or row[0] is None:
+            return None
+        return float(row[0])
+
+    def latest_timestamp(self, session_id: SessionId) -> Optional[float]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            with holder._read_ctx() as conn:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone() is None:
+                    return None
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
+                if not {"timestamp", "session_id"} <= columns:
+                    return None
+                row = conn.execute("SELECT MAX(timestamp) FROM messages WHERE session_id = ?", (session_id,)).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return float(row[0])
+
     def display_count(self, session_id: SessionId) -> int:
         holder = self._store.holder()
         with _refusals(holder, session_id):
