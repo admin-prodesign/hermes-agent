@@ -407,9 +407,9 @@ def _fill_skeleton(skeleton: str, *, title: str, subtitle: str, dest_items: list
             xml = xml.replace(block, _set_placeholder_text(block, title), 1)
         elif slide_index == 1 and typ in {'subtitle', 'subTitle'}:
             xml = xml.replace(block, _set_placeholder_text(block, subtitle), 1)
-        elif typ in {'body', 'obj'} and slide_index != 1:
-            xml = xml.replace(block, '', 1)
-        elif _is_gallery_demo_text(_plain_text(block)):
+        elif (typ in {'body', 'obj'} and slide_index != 1) or _is_gallery_demo_text(
+            _plain_text(block)
+        ):
             xml = xml.replace(block, '', 1)
     for block in _shape_blocks(xml, 'p:pic'):
         _box = _xfrm(block)
