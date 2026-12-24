@@ -40,7 +40,7 @@ from plugins.platforms.mattermost.pd_one_data_access import (
     _pd_one_drive_writer_in_place_edits,
     _pd_one_summarize_data_access,
 )
-from plugins.platforms.mattermost.hr_private_output import (
+from plugins.platforms.mattermost.outbound_reply import (
     guard_adapter_outbound as _guard_hr_outbound,
     guard_standalone_outbound as _guard_hr_standalone,
 )

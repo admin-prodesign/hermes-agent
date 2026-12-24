@@ -1876,6 +1876,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if not final_response and not is_intentional_silence_agent_result(result, final_response):
             final_response = _normalize_empty_agent_response(result, final_response or "", history_len=len(agent_history))
             final_response = _sanitize_gateway_final_response(ctx.source.platform, final_response)
+            from gateway.pd_one_reply_guards import guard_mattermost_final_reply
+            final_response = guard_mattermost_final_reply(
+                ctx.source.platform, final_response, result.get("messages", []), history_offset,
+            )
             if not final_response:
                 final_response = t("gateway.shared.warn_passthrough", error=result["error"]) if result.get("error") else ""
             # NOTE: deliberately omits response_reused (and last_reasoning outside a local
@@ -1893,6 +1897,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             return {"final_response": final_response, **common,
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
+        from gateway.pd_one_reply_guards import guard_mattermost_final_reply
+        final_response = guard_mattermost_final_reply(
+            ctx.source.platform, final_response, result.get("messages", []), history_offset,
+        )
         # Auto-titling runs at TURN START (agent/turn_context.py) from the user's message alone, so a
         # failed/interrupted turn is still titled.
         return {
