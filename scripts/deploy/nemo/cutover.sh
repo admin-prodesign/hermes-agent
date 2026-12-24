@@ -37,6 +37,9 @@ Usage: cutover.sh --build NAME [options]
   --skip-adapter-gate     Do not dry-start the enabled gateway adapters from the new release.
   --gateway-unit P=UNIT   Repeatable. Gateway unit of profile P. Default: hermes-gateway.service
                           for the top-level profile, hermes-gateway-<P>.service otherwise.
+                          In multiplex mode a served profile maps to hermes-gateway.service.
+                          deploy.gateway_units / deploy.cutover.gateway_units in config.yaml
+                          are honored; this flag wins over those.
   --runtime-link PATH     Repeatable. Symlink into a release to retarget. Default:
                           deploy.cutover.runtime_links in <home>/config.yaml, else every
                           existing <home>/runtime/current and <releases>/runtime/current.

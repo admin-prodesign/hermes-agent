@@ -54,13 +54,16 @@ def profile_home(home: Path, name: str) -> Path:
     return home / "profiles" / name
 
 
-def gateway_unit_name(profile: str, overrides: dict[str, str] | None = None) -> str:
-    """``hermes gateway install`` naming, unless ``--gateway-unit PROFILE=UNIT`` overrides it."""
-    if overrides and profile in overrides:
-        return overrides[profile]
-    if profile in TOP_LEVEL_PROFILE_ALIASES:
-        return "hermes-gateway.service"
-    return f"hermes-gateway-{profile}.service"
+def gateway_unit_name(profile: str, overrides: dict[str, str] | None = None,
+                      home: Path | None = None) -> str:
+    """``hermes gateway install`` naming, unless ``--gateway-unit PROFILE=UNIT`` overrides it.
+
+    When ``home`` is given, multiplex mode (migration record, live ``served_profiles``,
+    or deploy config) maps a served named profile onto ``hermes-gateway.service``.
+    """
+    from scripts.deploy.nemo.multiplex import gateway_unit_name as resolve
+
+    return resolve(profile, overrides, home)
 
 
 def canary_order(profiles: tuple[str, ...]) -> tuple[str, ...]:

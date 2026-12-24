@@ -16,9 +16,9 @@ from scripts.deploy.nemo.layout import (
     DEFAULT_DASHBOARD_HEALTH,
     DEFAULT_GATEWAY_HEALTH,
     DEFAULT_PROFILES,
-    profile_home,
     resolve_hermes_home,
 )
+from scripts.deploy.nemo.multiplex import control_home
 
 _ENV_GATEWAY = "NEMO_DEPLOY_GATEWAY_HEALTH"
 _ENV_DASHBOARD = "NEMO_DEPLOY_DASHBOARD_HEALTH"
@@ -133,7 +133,7 @@ def socket_profile_homes(home: Path, profiles: tuple[str, ...]) -> list[tuple[st
         if name in {"", "default"}:
             path = resolved
         else:
-            path = profile_home(resolved, name)
+            path = control_home(resolved, name)
         if path in seen:
             continue
         seen.add(path)

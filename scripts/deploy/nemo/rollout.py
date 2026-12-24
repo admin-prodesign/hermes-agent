@@ -32,7 +32,9 @@ from typing import Callable
 from scripts.deploy.nemo.layout import canary_order, gateway_unit_name
 from scripts.deploy.nemo.manifest import read_manifest, write_manifest
 from scripts.deploy.nemo.units import RESTART, TRY_RESTART, is_template
-from scripts.deploy.nemo.verify import SERVING_GATEWAY_STATES, Expectation, read_state, state_pid, written_after
+from scripts.deploy.nemo.verify import (
+    SERVING_GATEWAY_STATES, Expectation, profile_runtime_state, state_pid, written_after,
+)
 
 Systemctl = Callable[[list[str]], int]
 Settle = Callable[["Restart", float], "str | None"]
@@ -131,18 +133,25 @@ def _split_companions(restarts: list[Restart]) -> tuple[list[Restart], list[list
 
 
 def plan_stages(restarts: list[Restart], profiles: tuple[str, ...], *, canary: bool,
-                overrides: dict[str, str] | None = None) -> list[Stage]:
+                overrides: dict[str, str] | None = None, home: Path | None = None) -> list[Stage]:
     if not canary:
         gateways, companions = _split_companions(list(restarts))
         stages = [Stage(profiles, gateways)]
     else:
         remaining = list(restarts)
         stages = []
+        unit_order: list[str] = []
+        grouped: dict[str, list[str]] = {}
         for profile in canary_order(profiles):
-            unit = gateway_unit_name(profile, overrides)
+            unit = gateway_unit_name(profile, overrides, home=home)
+            if unit not in grouped:
+                unit_order.append(unit)
+                grouped[unit] = []
+            grouped[unit].append(profile)
+        for unit in unit_order:
             mine = [item for item in remaining if item.unit == unit]
             remaining = [item for item in remaining if item.unit != unit]
-            stages.append(Stage((profile,), mine))
+            stages.append(Stage(tuple(grouped[unit]), mine))
         kept, companions = _split_companions(remaining)
         if not stages:
             stages = [Stage((), kept)]
@@ -284,7 +293,7 @@ def gateway_settle(
             # can publish the new process's first status once systemd names a main process.
             main = main_pid_fn(item)
             ok, detail = settle_verdict(
-                read_state(exp.home),
+                profile_runtime_state(exp),
                 since,
                 main,
                 unit_active=unit_active_fn(item),

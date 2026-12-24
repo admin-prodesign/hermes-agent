@@ -33,6 +33,7 @@ from scripts.deploy.nemo.layout import (
     releases_dir,
     resolve_hermes_home,
 )
+from scripts.deploy.nemo.multiplex import merged_gateway_units
 from scripts.deploy.nemo.source import Run, fetch_sha, run_cmd
 
 EXIT_OK = 0
@@ -325,8 +326,14 @@ def writes_after_build(root: Path) -> dict:
     }
 
 
-def gateway_units(profiles: Sequence[str], overrides: dict[str, str] | None = None) -> list[str]:
-    return [gateway_unit_name(profile, overrides) for profile in profiles]
+def gateway_units(profiles: Sequence[str], overrides: dict[str, str] | None = None,
+                  home: Path | None = None) -> list[str]:
+    found: list[str] = []
+    for profile in profiles:
+        unit = gateway_unit_name(profile, overrides, home=home)
+        if unit not in found:
+            found.append(unit)
+    return found
 
 
 def run_check(
@@ -467,13 +474,14 @@ def main(argv: list[str] | None = None) -> int:
     releases = releases_dir(home, Path(args.releases) if args.releases else None)
     mirror = Path(args.mirror).expanduser().resolve()
     profiles = tuple(args.profiles or ()) or DEFAULT_PROFILES
-    overrides = {}
+    cli_units = {}
     for item in args.gateway_units:
         profile, sep, unit = item.partition("=")
         if not sep or not profile or not unit:
             raise SystemExit(f"expected PROFILE=UNIT, got {item!r}")
-        overrides[profile] = unit
-    units = gateway_units(profiles, overrides if overrides else None)
+        cli_units[profile] = unit
+    overrides = merged_gateway_units(home, cli_units)
+    units = gateway_units(profiles, overrides if overrides else None, home=home)
     return run_check(
         home=home,
         releases=releases,

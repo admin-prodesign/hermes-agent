@@ -38,6 +38,7 @@ from scripts.deploy.nemo.layout import (
     DEFAULT_EXTRA, DEFAULT_POLL_S, DEFAULT_PROFILES, DEFAULT_QUIET_S, audit_dir, releases_dir,
     resolve_hermes_home,
 )
+from scripts.deploy.nemo.multiplex import gateway_unit_cli_args
 from scripts.deploy.nemo.manifest import live_sha, read_manifest, release_dir_name, resolve_sha_in_mirror
 from scripts.deploy.nemo.runtime_drift import unit_runtime
 from scripts.deploy.nemo.autodeploy_units import service_path_env
@@ -347,6 +348,8 @@ def cutover_argv(cfg: Config, sha: str, build: str, old_sha: str | None, mode: s
         argv += ["--old-sha", old_sha]
     for name in cfg.profiles:
         argv += ["--profile", name]
+    for item in gateway_unit_cli_args(cfg.home, cfg.profiles):
+        argv += ["--gateway-unit", item]
     if mode == RESTART:
         argv += ["--canary"] if cfg.canary else []
         return argv + ["--skip-pytest", "--quiet", str(cfg.quiet_s), "--poll", str(cfg.poll_s),
