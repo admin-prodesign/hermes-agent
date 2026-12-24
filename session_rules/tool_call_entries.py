@@ -52,7 +52,9 @@ def normalize_tool_call_entries(args: dict) -> tuple[list[dict], str | None]:
         name = str(raw.get("name") or "").strip()
         if not name:
             return [], f"tool_call calls[{position}] requires a 'name'"
-        if name in BRIDGE_TOOL_NAMES:
+        # Nested tool_call is refused. A wrapped tool_search or tool_describe is a
+        # catalog read: the dispatcher still runs it when the session lists that bridge.
+        if name == TOOL_CALL_NAME:
             return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
         raw_args = raw.get("arguments")
         if raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):

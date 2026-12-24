@@ -1,6 +1,7 @@
 """Tests for Mattermost platform adapter."""
 import json
 import os
+import time
 from types import SimpleNamespace
 import pytest
 from unittest.mock import MagicMock, patch, AsyncMock

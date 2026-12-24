@@ -8,12 +8,37 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v1.0.8` (NousResearch/hermes-agent), annotated `23d9d59566e36e5ac6c611ec73328ed4af73762c`, peeled `a6a705983d77be85fa50121eb5f7768f4f6c321d`. Tag time 2026-12-20 08:07 UTC (2026-12-20 in Asia/Taipei). |
-| Before (fork main) | `f657bddc4cacb0a8938a112e138c42afb69d5bd4` (v1.0.7 overlay, PR #167). |
-| After (rebase merge) | first parent the peeled tag `a6a705983d77`, second parent `f657bddc4cac`. The merge commit is `6f91afe08fa`. |
-| Previous overlay | `v1.0.7` peeled `364f6582025d4c9c85690e1030924699f175b02d` (PR #167). Annotated tag `af27ee1fbc1509659c91463628c3d25b3684e2c2`. |
-| Method | checkout the peeled tag, branch `overlay/v1.0.8`, then `git merge --no-ff` fork main `f657bddc4cac`. `v1.0.7` is an ancestor of `v1.0.8`, so no `-s ours` step. Canary tag `canary.20261220T080916Z-v1.0.8` is ignored. Newer untagged upstream main is ignored. Do not squash: the tag must stay an ancestor. Destination is the tag, not upstream main. |
-| Recorded before state | HEAD `f657bddc4cac`; dirty list empty on this run. No house commits landed on main after PR #167. |
+| Destination tag | official `v1.1.0` (NousResearch/hermes-agent), annotated `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`, peeled `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`. Tag time 2026-12-23 20:36 UTC. |
+| Before (fork main) | `23687375a4485fb1baf1c81668cdc63daf404d45` (v1.0.8 overlay plus later house PRs, including Mattermost DM thread isolation #171). |
+| After (cutover merge) | first parent fork main `23687375a448`, second parent peeled `v1.1.0` `064c0c9df2d1`. The merge commit is `0b807d553e63`. |
+| Previous overlay | `v1.0.8` peeled `a6a705983d77be85fa50121eb5f7768f4f6c321d` (PR #168). Annotated tag `23d9d59566e36e5ac6c611ec73328ed4af73762c`. |
+| Method | branch `cursor/cutover-v1.1.0-e8ac` off `origin/main`, then `git merge --no-ff` peeled tag `v1.1.0`. `v1.0.8` is an ancestor of `v1.1.0`, so no `-s ours` step. Destination is the tag, not upstream main. Do not squash: the tag must stay an ancestor. The PR lands on `main` with a normal merge commit. |
+| Recorded before state | HEAD `23687375a448`; dirty list empty on this run. |
+
+## KEEP scorecard (v1.1.0 cutover)
+
+Conflicted, kept. None were skipped. DROP none. UPSTREAM-NOW none.
+
+| Surface | Result |
+|---|---|
+| `cron/job_definition.py` | v1.1.0 `TOOLSETS_DEFAULTED` stays. House `max_tokens` normalizers stay. |
+| `cron/jobs.py` | v1.1.0 `merge_job_update`, `owner_plugin`, and `approve` stay. House `max_tokens` persistence and prune stay, including prune inside `merge_job_update`. |
+| `tools/cronjob_tools.py` | Both CLI-only `max_tokens` and v1.1.0 `approve` / `raw_args` / `_owner_plugin` stay. |
+| `plugins/platforms/mattermost/adapter.py` | House PD One permission bridge, mention repair, PD One channel context, thread `build_session_key`, and DM thread isolation (no `and not is_dm`) stay. Auto-merged clean. |
+| `tests/gateway/test_mattermost.py` | House offline-backfill tests stay. The merge had dropped `import time`; it is restored. |
+| `session_rules/tool_call_entries.py` | v1.1.0 moved the parser here and refused every bridge name. House unwrap still lets a wrapped `tool_search` / `tool_describe` run; only nested `tool_call` is refused. |
+| `tui_gateway/contracts/canonical_sessions.py` | v1.1.0 `ApprovalJob` stays. House `SessionCreateSource` from `SURFACES` (includes `pdapp-executor`) stays. |
+| `pyproject.toml` / `uv.lock` | v1.1.0 pin bumps stay, including `quickjs-ng`. House `[nemo]` extra stays. |
+| `.github/workflows/e2e-desktop-core.yml` | v1.1.0 `run_core` dispatch guard stays. House runner fallback stays. |
+| `scripts/deploy/nemo/` | Unchanged. v1.1.0 still builds `hermes_cli/web_dist` via `scripts/build/web.mjs` and `apps/desktop/dist-webapp` via `apps/desktop/scripts/build-webapp.mjs`. Local builds of both succeeded. |
+
+`_config_version` becomes **61**. Migration 60 → 61 drops a saved `voice.gpt_live.model` of `gpt-live-1.1` so the call follows the credential default (`gpt-live-1.2` on Nous credits, `gpt-live-1.1` on an OpenAI key). New or changed defaults a running install picks up only when the key is absent from its `config.yaml`:
+
+- `webapp.isolate_listener`: new, default `false`.
+- `privacy.private_account_usage`: new, default `false`.
+- `cron.proactive`: new, default `true`.
+
+Removed-name scan (`v1.0.8` → `v1.1.0`): 221 deleted files (mostly tests and desktop e2e), 2 catalog renames, 0 extras removed, 0 console scripts removed. KEEP files do not import the deleted production modules `acp_adapter/server.py` or `acp_adapter/commands.py`.
 
 ## KEEP scorecard (v1.0.8 rebase)
 
