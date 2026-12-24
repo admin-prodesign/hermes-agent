@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 from gateway.platforms.base import describe_proxy_error, proxy_kwargs_for_aiohttp, resolve_proxy_url
 from gateway.platforms._shared import send_error
-from plugins.platforms.mattermost.hr_private_output import guard_standalone_outbound as _guard_hr_standalone
+from plugins.platforms.mattermost.outbound_reply import guard_standalone_outbound as _guard_hr_standalone
 
 
 def _standalone_media_path(media: Any) -> str:
