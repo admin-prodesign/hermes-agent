@@ -13,6 +13,7 @@ from cron.jobs import (
     _apply_schedule_update, _current_cron_store, _fire_job_lock, _jobs_lock, create_job, is_job_runnable,
     load_jobs, parse_schedule, save_jobs,
 )
+from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron.jobs_time import (
     normalize_max_tokens, normalize_timezone, prune_inherited_knobs, prune_max_tokens,
 )
@@ -23,7 +24,7 @@ from utils import atomic_write_text
 JOB_DEFINITION_FIELDS = frozenset({
     "name", "prompt", "skills", "skill", "model", "provider", "base_url",
     "script", "no_agent", "monitor_script", "monitor_url", "context_from",
-    "schedule", "schedule_display", "deliver", "origin", "enabled_toolsets",
+    "schedule", "schedule_display", "deliver", "origin", "enabled_toolsets", TOOLSETS_DEFAULTED,
     "workdir", "attach_to_session", "reasoning_effort", "failure_deliver",
     "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response", "max_tokens",
 })
