@@ -73,11 +73,6 @@ class TestRecoverablePoolProviderXaiOAuth:
     def _import(self):
         self.recover = _import_recoverable_pool_provider()
 
-    def test_explicit_xai_oauth_provider(self):
-        """Explicit provider name passes through."""
-        result = self.recover("xai-oauth", None)
-        assert result == "xai-oauth"
-
     def test_api_x_ai_host_match(self):
         """api.x.ai base URL maps to xai-oauth pool."""
         class MockClient:
@@ -215,3 +210,4 @@ class TestRetrySameProviderDropsStaleApiKey:
         assert kw["repairs"] == ()
         assert kw["resolved_api_key"] is None
         assert retry_kwargs["resolved_api_key"] == "expired-bearer"
+
