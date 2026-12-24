@@ -35,6 +35,10 @@ from typing import Any, Callable
 
 from scripts.deploy.nemo.health import HealthCheck
 from scripts.deploy.nemo.layout import TOP_LEVEL_PROFILE_ALIASES, profile_home
+from scripts.deploy.nemo.multiplex import (
+    PDONE_INGRESS_PORT, SHARED_GATEWAY_PORT, canonical_profile, profile_is_multiplexed,
+    profile_platforms, runtime_home, served_profile_ok,
+)
 
 STATE_FILE = "gateway_state.json"
 DEFAULT_PORT_HOST = "127.0.0.1"
@@ -51,6 +55,8 @@ class Expectation:
     platforms: tuple[str, ...]
     ports: tuple[int, ...]
     host: str | None = None
+    state_home: Path | None = None
+    multiplex: bool = False
 
 
 def tcp_open(host: str, port: int, timeout: float) -> bool:
@@ -104,7 +110,10 @@ def expectations(
         port_values = _strings(ports.get(name)) or _strings(block.get("ports")) or ()
         where = Path(gated["home"]) if gated.get("home") else profile_home(home, name)
         host = str(block.get("host") or "").strip() or None
-        found.append(Expectation(name, where, chosen, tuple(int(item) for item in port_values), host))
+        multiplex = profile_is_multiplexed(home, name) and canonical_profile(name) != "default"
+        state_home = runtime_home(home, name) if multiplex else None
+        found.append(Expectation(name, where, chosen, tuple(int(item) for item in port_values), host,
+                                 state_home, multiplex))
     return found
 
 
@@ -123,6 +132,14 @@ def read_state(home: Path) -> dict[str, Any]:
     return state if isinstance(state, dict) else {}
 
 
+def state_home(exp: Expectation) -> Path:
+    return exp.state_home if exp.state_home is not None else exp.home
+
+
+def profile_runtime_state(exp: Expectation) -> dict[str, Any]:
+    return read_state(state_home(exp))
+
+
 def state_pid(state: dict[str, Any]) -> int | None:
     try:
         return int(state.get("pid"))
@@ -135,6 +152,10 @@ def _gateway_check(exp: Expectation, state: dict[str, Any], since: float) -> Hea
     name = f"{exp.profile}:gateway"
     if not written_after(state.get("updated_at"), since):
         return HealthCheck(name, False, f"{gateway} (not written since the restart)")
+    if exp.multiplex:
+        served = served_profile_ok(state, exp.profile)
+        if served is False:
+            return HealthCheck(name, False, f"{gateway} ({exp.profile} is not in served_profiles)")
     if gateway == "running":
         return HealthCheck(name, True, gateway)
     if gateway != "degraded":
@@ -146,20 +167,33 @@ def _gateway_check(exp: Expectation, state: dict[str, Any], since: float) -> Hea
     return HealthCheck(name, True, "degraded (accepted only with every expected adapter and port up)")
 
 
+def _port_listening(exp: Expectation, host: str, port: int, timeout: float, connect: Connect) -> bool:
+    if connect(host, port, timeout):
+        return True
+    # Ingress preserve still publishes PD One on 8646; the multiplex listener is 8644.
+    return (exp.multiplex and exp.profile == "pdone" and port == PDONE_INGRESS_PORT
+            and connect(host, SHARED_GATEWAY_PORT, timeout))
+
+
 def check(exp: Expectation, since: float, *, connect: Connect, host: str = DEFAULT_PORT_HOST,
           timeout: float = 2.0) -> list[HealthCheck]:
     label = f"{exp.profile}:"
-    state = read_state(exp.home)
+    state = profile_runtime_state(exp)
     checks = [_gateway_check(exp, state, since)]
-    platforms = state.get("platforms") if isinstance(state.get("platforms"), dict) else {}
+    raw_platforms = state.get("platforms")
+    platforms: dict[str, Any] = (
+        profile_platforms(state, exp.profile) if exp.multiplex
+        else (raw_platforms if isinstance(raw_platforms, dict) else {})
+    )
     for name in exp.platforms:
-        entry = platforms.get(name) if isinstance(platforms.get(name), dict) else {}
+        raw_entry = platforms.get(name)
+        entry = raw_entry if isinstance(raw_entry, dict) else {}
         status = str(entry.get("state") or "absent")
         ok = status == "connected" and written_after(entry.get("updated_at"), since)
         detail = status if not entry.get("error_message") else f"{status}: {entry['error_message']}"[:300]
         checks.append(HealthCheck(f"{label}{name}", ok, detail))
     for port in exp.ports:
-        bound = connect(exp.host or host, port, timeout)
+        bound = _port_listening(exp, exp.host or host, port, timeout, connect)
         checks.append(HealthCheck(f"{label}port {port}", bound, "listening" if bound else "nothing listening"))
     return checks
 

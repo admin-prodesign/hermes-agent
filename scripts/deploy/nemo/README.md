@@ -148,7 +148,19 @@ That should print one `<sha>\trefs/heads/main` line.
     cutover:
       runtime_links: [runtime/current]   # relative to the home; ~ and $HERMES_HOME work
       restart_delay_s: 3
+      # After `hermes gateway migrate --multiplex`, pdone is served by the shared unit.
+      # Auto-detected from gateway_migration.json or gateway_state.json served_profiles;
+      # set multiplex / gateway_units only to override that.
+      multiplex: true
+      gateway_units:
+        pdone: hermes-gateway.service
   ```
+
+  Multiplex mode reads PD One's live adapters from the top-level `gateway_state.json`
+  (`pdone:mattermost`, `pdone:line`) and checks `~/.hermes/gateway.sock`. A leftover
+  `profiles/pdone/gateway_state.json` is ignored. The shared unit is restarted once;
+  both profiles are verified after that restart. PD One's port check accepts `8646`
+  (ingress preserve) or, when that is closed, the multiplex listener on `8644`.
 
   With `--canary` (worker: `install_autodeploy.sh install --canary`), the top-level profile's
   gateway (PD Neo) restarts and is verified alone first; pdone and the other units restart

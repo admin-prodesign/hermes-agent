@@ -32,6 +32,7 @@ from scripts.deploy.nemo.layout import (
     DEFAULT_STALE_GOAL_S,
     audit_dir, pairs, pin_uv_cache, releases_dir, resolve_hermes_home, valid_sha,
 )
+from scripts.deploy.nemo.multiplex import merged_gateway_units
 from scripts.deploy.nemo.manifest import (
     AUTO_RELEASE_SUFFIX, read_manifest, record_build_manifest, release_dir_name, write_manifest,
 )
@@ -289,10 +290,11 @@ def cmd_adapter_gate(args: argparse.Namespace) -> int:
     extras = list(args.extras) or [str(read_manifest(audit / "manifest.json").get("extra") or DEFAULT_EXTRA)]
     target = target_for(releases, args.build, _build_sha(home, args.build, args.sha) or None)
     try:
-        overrides = {key: values[-1] for key, values in pairs(args.gateway_units).items()}
+        cli_units = {key: values[-1] for key, values in pairs(args.gateway_units).items()}
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    overrides = merged_gateway_units(home, cli_units)
     probes = plan_probes(home, _profiles(args), unit_files(_unit_dirs(args)), target, overrides)
     ok, results = run_gate(release, probes, audit, extras=extras, timeout=args.timeout)
     for line in summary(results):

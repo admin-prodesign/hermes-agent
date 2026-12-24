@@ -28,6 +28,7 @@ from scripts.deploy.nemo.layout import (
     DEFAULT_HEALTH_INTERVAL_S, DEFAULT_HEALTH_TIMEOUT_S, DEFAULT_PROFILES, DEFAULT_RESTART_DELAY_S,
     gateway_unit_name, pairs, resolve_hermes_home,
 )
+from scripts.deploy.nemo.multiplex import merged_gateway_units
 from scripts.deploy.nemo.manifest import read_manifest, write_manifest
 from scripts.deploy.nemo.rollout import (
     Restart, Stage, daemon_reload, gateway_settle, mark_restarted, plan_stages, restart,
@@ -43,6 +44,7 @@ ROLLOUT_KEY = "rollout"
 
 @dataclass(frozen=True)
 class Plan:
+    home: Path
     profiles: tuple[str, ...]
     overrides: dict[str, str]
     exps: dict[str, Expectation]
@@ -53,14 +55,26 @@ class Plan:
     skip_verify: bool
     settle_timeouts: dict[str, float]
 
+    def unit_for(self, profile: str) -> str:
+        return gateway_unit_name(profile, self.overrides, home=self.home)
+
     def gateways(self) -> dict[str, Expectation]:
-        return {gateway_unit_name(name, self.overrides): exp for name, exp in self.exps.items()}
+        """One settle expectation per unit. Shared units keep the first profile's record
+        but wait on the live state file (top-level under multiplex)."""
+        mapped: dict[str, Expectation] = {}
+        for name, exp in self.exps.items():
+            unit = self.unit_for(name)
+            if unit not in mapped:
+                mapped[unit] = exp
+        return mapped
 
     def _settle_timeout(self, item: Restart) -> float:
-        exp = self.gateways().get(item.unit)
-        if exp is None:
-            return self.timeout
-        return self.settle_timeouts.get(exp.profile, self.timeout)
+        timeouts = [
+            self.settle_timeouts.get(name, self.timeout)
+            for name in self.exps
+            if self.unit_for(name) == item.unit
+        ]
+        return max(timeouts) if timeouts else self.timeout
 
     def settle(self):
         return gateway_settle(
@@ -84,7 +98,8 @@ def _restart_delay(explicit: float | None, home: Path) -> float:
 def _plan(settings: dict, manifest: Path, delay: float | None) -> Plan:
     home = resolve_hermes_home(Path(settings["hermes_home"]) if settings.get("hermes_home") else None)
     profiles = tuple(settings.get("profiles") or ()) or DEFAULT_PROFILES
-    overrides = {key: values[-1] for key, values in pairs(settings.get("gateway_units")).items()}
+    cli_units = {key: values[-1] for key, values in pairs(settings.get("gateway_units")).items()}
+    overrides = merged_gateway_units(home, cli_units)
     gate_file = manifest.parent / ADAPTERS_FILE
     gate = json.loads(gate_file.read_text(encoding="utf-8-sig")) if gate_file.is_file() else {}
     verify_config = load_deploy_section(home, "verify")
@@ -96,7 +111,7 @@ def _plan(settings: dict, manifest: Path, delay: float | None) -> Plan:
         exp.profile: settle_timeout_s(verify_config, exp.profile, fallback=health_timeout)
         for exp in exps
     }
-    return Plan(profiles, overrides, {exp.profile: exp for exp in exps},
+    return Plan(home, profiles, overrides, {exp.profile: exp for exp in exps},
                 health_timeout,
                 float(settings.get("interval", DEFAULT_HEALTH_INTERVAL_S)),
                 str(settings.get("port_host") or DEFAULT_PORT_HOST),
@@ -114,7 +129,7 @@ def _verify(plan: Plan, profiles: tuple[str, ...], restarted: list[Restart], sin
     units = {item.unit for item in restarted}
     chosen = []
     for profile in profiles:
-        if gateway_unit_name(profile, plan.overrides) in units:
+        if plan.unit_for(profile) in units:
             chosen.append(plan.exps[profile])
         else:
             print(f"{profile}: gateway unit was not restarted; not verified")
@@ -133,7 +148,8 @@ def _describe(exp: Expectation, port_host: str) -> str:
 
 
 def _rehearse(plan: Plan, units: list[dict], canary: bool) -> int:
-    stages = plan_stages(restarts_from(units), plan.profiles, canary=canary, overrides=plan.overrides)
+    stages = plan_stages(restarts_from(units), plan.profiles, canary=canary, overrides=plan.overrides,
+                         home=plan.home)
     print("dry run: systemctl is not called and the manifest is not written; inactive units, "
           "templates and oneshots would still be skipped")
     for index, stage in enumerate(stages, 1):
@@ -196,7 +212,8 @@ def cmd_rollout(args: argparse.Namespace) -> int:
     restarts, skipped = concrete_restarts(restarts_from(units), systemctl_output)
     for line in skipped:
         print(f"skip {line}")
-    stages = plan_stages(restarts, plan.profiles, canary=args.canary, overrides=plan.overrides)
+    stages = plan_stages(restarts, plan.profiles, canary=args.canary, overrides=plan.overrides,
+                         home=plan.home)
     home = Path(settings["hermes_home"])
 
     def _ready(stage: Stage) -> bool:

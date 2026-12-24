@@ -41,6 +41,7 @@ from scripts.deploy.nemo.layout import (
     DEFAULT_STALE_GOAL_S,
     profile_home,
 )
+from scripts.deploy.nemo.multiplex import control_home
 
 # session_admissions has no activity timestamp of its own. A queued, started, or
 # unknown row is in flight when its session was seen inside this window, or when
@@ -248,7 +249,7 @@ def gateway_busy(home: Path, profile: str, *, timeout: float = _SOCKET_TIMEOUT_S
     ``unknown verb: 'busy'`` is the carve-out for a gateway that predates the verb.
     Unreachable, timed out, malformed, and every other error are busy.
     """
-    response, reached = exchange_gateway_control(profile_home(home, profile), "busy", timeout=timeout)
+    response, reached = exchange_gateway_control(control_home(home, profile), "busy", timeout=timeout)
     if not reached or not isinstance(response, dict):
         return True
     if response.get("ok") is not True:

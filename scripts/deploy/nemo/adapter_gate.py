@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable
 
 from scripts.deploy.nemo.layout import gateway_unit_name, profile_home
+from scripts.deploy.nemo.multiplex import canonical_profile, profile_is_multiplexed
 from scripts.deploy.nemo.units import Target, UnitFile, environment, environment_files, render
 
 PROBE_TIMEOUT_S = 180.0
@@ -51,9 +52,15 @@ def _read_env_file(path: Path) -> dict[str, str]:
     return env
 
 
-def unit_environment(files: list[UnitFile], unit: str, target: Target) -> tuple[dict[str, str], list[str]]:
+def unit_environment(files: list[UnitFile], unit: str, target: Target, *,
+                     skip_env_files: bool = False) -> tuple[dict[str, str], list[str]]:
     """Environment the rendered unit gives its process; ``EnvironmentFile=`` overrides
-    ``Environment=`` as in systemd. Returns ``(env, errors)``."""
+    ``Environment=`` as in systemd. Returns ``(env, errors)``.
+
+    ``skip_env_files`` keeps ``Environment=`` (PATH, release roots) and leaves
+    ``EnvironmentFile=`` unread, so a multiplexed secondary is not probed with the
+    default profile's secrets.
+    """
     env: dict[str, str] = {}
     from_files: dict[str, str] = {}
     errors: list[str] = []
@@ -62,6 +69,8 @@ def unit_environment(files: list[UnitFile], unit: str, target: Target) -> tuple[
             continue
         text = render(item.path.read_text(encoding="utf-8-sig"), target)
         env.update(environment(text))
+        if skip_env_files:
+            continue
         for path, optional in environment_files(text):
             if path.is_file():
                 from_files.update(_read_env_file(path))
@@ -71,15 +80,30 @@ def unit_environment(files: list[UnitFile], unit: str, target: Target) -> tuple[
     return env, errors
 
 
+def _profile_dotenv(home: Path) -> dict[str, str]:
+    path = home / ".env"
+    return _read_env_file(path) if path.is_file() else {}
+
+
 def plan_probes(
     home: Path, profiles: tuple[str, ...], files: list[UnitFile], target: Target,
     overrides: dict[str, str] | None = None,
 ) -> list[ProfileProbe]:
     probes: list[ProfileProbe] = []
     for name in profiles:
-        unit = gateway_unit_name(name, overrides)
-        env, errors = unit_environment(files, unit, target)
-        probes.append(ProfileProbe(name, Path(env.get("HERMES_HOME") or profile_home(home, name)),
+        unit = gateway_unit_name(name, overrides, home=home)
+        multiplexed = (profile_is_multiplexed(home, name)
+                       and canonical_profile(name) != "default")
+        env, errors = unit_environment(files, unit, target, skip_env_files=multiplexed)
+        profile_dir = profile_home(home, name)
+        if multiplexed:
+            env = dict(env)
+            env.pop("HERMES_HOME", None)
+            env.update(_profile_dotenv(profile_dir))
+            env["HERMES_HOME"] = str(profile_dir)
+            probes.append(ProfileProbe(name, profile_dir, unit, env, errors))
+            continue
+        probes.append(ProfileProbe(name, Path(env.get("HERMES_HOME") or profile_dir),
                                    unit, env, errors))
     return probes
 
