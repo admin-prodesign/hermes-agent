@@ -26,7 +26,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from scripts.deploy.nemo import neo_watch_webhook as neo
-from scripts.deploy.nemo.layout import resolve_hermes_home
+from scripts.deploy.nemo.layout import gateway_unit_name, resolve_hermes_home
+from scripts.deploy.nemo.multiplex import (
+    profile_is_multiplexed,
+    runtime_home,
+    served_profile_ok,
+)
 from scripts.deploy.nemo.pdone_alert_watchdog import _finding_alertable, redact_value
 from scripts.hermes_release_paths import log_fallback, resolve_release_root
 
@@ -37,10 +42,7 @@ PDONE_REGISTRY = PDONE / 'supervisor/automations.json'
 REMEDIATION_DIR = HERMES / 'supervisor/remediation-plans'
 SUPERVISOR_STATE = HERMES / 'state/hermes_autonomous_supervisor/state.json'
 CRON_FAILURE_HOLDS = HERMES / 'state/hermes_autonomous_supervisor/cron_failure_holds.json'
-GATEWAY_UNITS = {
-    'pdone': 'hermes-gateway-pdone.service',
-    'default': 'hermes-gateway.service',
-}
+GATEWAY_SCOPES = ('default', 'pdone')
 # Supervisor tick is 30m. Hold first stale-receipt cluster until the next tick
 # (or a recent owning-gateway restart) so drain/kill recoveries do not page Andy.
 STALE_RECEIPT_CONFIRM_MIN = 30
@@ -293,9 +295,35 @@ def parse_systemd_timestamp(value: str | None) -> datetime | None:
     return parse_dt(text)
 
 
-def read_gateway_info(scope: str, now: datetime | None = None) -> dict[str, Any]:
+def gateway_unit_for_scope(scope: str, home: Path | None = None) -> str | None:
+    """Systemd unit that owns ``scope``. Multiplex maps pdone onto the shared unit."""
+    if scope not in GATEWAY_SCOPES:
+        return None
+    return gateway_unit_name(scope, home=home or HERMES)
+
+
+def unique_gateway_units(scopes: tuple[str, ...] = GATEWAY_SCOPES, home: Path | None = None) -> list[str]:
+    """Units for ``scopes``, with the shared multiplex unit listed once."""
+    units: list[str] = []
+    for scope in scopes:
+        unit = gateway_unit_for_scope(scope, home)
+        if unit and unit not in units:
+            units.append(unit)
+    return units
+
+
+def read_gateway_runtime_state(scope: str, home: Path | None = None) -> dict[str, Any]:
+    """Live ``gateway_state.json`` for ``scope``. Multiplex reads the top-level file."""
+    root = home or HERMES
+    path = runtime_home(root, scope) / 'gateway_state.json'
+    raw = load_json(path, {})
+    return raw if isinstance(raw, dict) and not raw.get('__error__') else {}
+
+
+def read_gateway_info(scope: str, now: datetime | None = None, home: Path | None = None) -> dict[str, Any]:
     """Read owning gateway ActiveState / age. Empty dict if unknown (do not fake a restart hold)."""
-    unit = GATEWAY_UNITS.get(scope)
+    root = home or HERMES
+    unit = gateway_unit_for_scope(scope, root)
     if not unit:
         return {}
     try:
@@ -317,7 +345,18 @@ def read_gateway_info(scope: str, now: datetime | None = None) -> dict[str, Any]
             entered = parse_systemd_timestamp(raw.split('=', 1)[1])
     now = now or utcnow()
     age_min = (now - entered).total_seconds() / 60 if entered else None
-    return {'state': state, 'age_min': age_min, 'unit': unit}
+    info: dict[str, Any] = {'state': state, 'age_min': age_min, 'unit': unit}
+    runtime = read_gateway_runtime_state(scope, root)
+    if runtime:
+        info['gateway_state'] = runtime.get('gateway_state')
+        if 'served_profiles' in runtime:
+            info['served_profiles'] = runtime.get('served_profiles')
+    if profile_is_multiplexed(root, scope):
+        served_ok = served_profile_ok(runtime, scope) if runtime else None
+        running = str(runtime.get('gateway_state') or '') == 'running'
+        if served_ok is False or (runtime and not running):
+            info['state'] = 'inactive'
+    return info
 
 
 def should_hold_stale_receipts(first_seen_age_min: float | None, gateway_info: dict[str, Any] | None) -> tuple[bool, str]:

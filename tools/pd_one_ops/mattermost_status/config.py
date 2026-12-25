@@ -5,6 +5,16 @@ import os
 from pathlib import Path
 
 from hermes_constants import get_hermes_home
+from tools.pd_one_ops.pdone_multiplex import (
+    LEGACY_PDONE_GATEWAY_UNIT,
+    PDONE_PROFILE,
+    SHARED_GATEWAY_UNIT,
+    hermes_root,
+    load_top_level_gateway_state,
+    pdone_is_multiplexed,
+    pdone_mattermost_state,
+    pdone_served,
+)
 
 
 def _hermes_home() -> Path:
@@ -25,7 +35,6 @@ ENV_FILE = _env_path("PD_ONE_GATEWAY_ENV", _HOME / "gateway.systemd.env")
 PDONE_CONFIG = _env_path("PD_ONE_STATUS_CONFIG", _HOME / "config.yaml")
 
 CHANNEL_ID = os.getenv("PD_ONE_STATUS_MATTERMOST_CHANNEL", "").strip()
-GATEWAY_UNIT = os.getenv("PD_ONE_STATUS_GATEWAY_UNIT", "hermes-gateway-pdone.service")
 HEALTH_URL = os.getenv("PD_ONE_STATUS_HEALTH_URL", "").strip()
 
 PROVIDER_CHECK_ENABLED = os.getenv("PD_ONE_STATUS_PROVIDER_CHECK", "1").lower() not in {"0", "false", "no"}
@@ -71,3 +80,26 @@ AVATAR_PATHS = {
     "degraded": AVATAR_DIR / "pd-one-avatar-degraded.png",
     "offline": AVATAR_DIR / "pd-one-avatar-offline.png",
 }
+
+
+def gateway_unit() -> str:
+    """PD One gateway unit. ``PD_ONE_STATUS_GATEWAY_UNIT`` always wins."""
+    override = os.getenv("PD_ONE_STATUS_GATEWAY_UNIT", "").strip()
+    if override:
+        return override
+    if pdone_is_multiplexed():
+        return SHARED_GATEWAY_UNIT
+    return LEGACY_PDONE_GATEWAY_UNIT
+
+
+def pdone_online_from_state(root: Path | None = None) -> tuple[bool, str]:
+    """True when top-level multiplex state says PD One Mattermost is live."""
+    state = load_top_level_gateway_state(root or hermes_root())
+    if str(state.get("gateway_state") or "") != "running":
+        return False, f"gateway_state={state.get('gateway_state') or 'missing'}"
+    if not pdone_served(state):
+        return False, "pdone not in served_profiles"
+    plat_state = pdone_mattermost_state(state)
+    if plat_state != "connected":
+        return False, f"pdone:mattermost {plat_state or 'missing'}"
+    return True, "pdone multiplex runtime running"
