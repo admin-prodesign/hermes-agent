@@ -9,10 +9,11 @@ Do not replay DROP or UPSTREAM-NOW.
 | | |
 |---|---|
 | Destination tag | official `v1.1.1` (NousResearch/hermes-agent), annotated `434000ac3d9fd14eb6ee118aba841528da4fc382`, peeled `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`. Tag time 2026-12-24 20:49 UTC. |
-| Before (fork main) | `c44230573c770be6b4738253a30c343607460056` (v1.1.0 overlay plus Pattern 1 reply guards #173 and nemo multiplex cutover #174). PR #175 was still open and is not in this overlay. |
+| Before (fork main) | started at `c44230573c770be6b4738253a30c343607460056` (v1.1.0 overlay plus Pattern 1 reply guards #173 and nemo multiplex cutover #174). PR #175 was still open then. |
 | After (cutover merge) | first parent fork main `c44230573c77`, second parent peeled `v1.1.1` `4f19896848cf`. The merge commit is `6c7903ad9bcc`. |
+| Later main | PR #175 merged as `bd17451b5a1c0e1107c22ad1200dd0e514d01ca2`. That main is merged into this overlay so the multiplex runtime checks stay. |
 | Previous overlay | `v1.1.0` peeled `064c0c9df2d1df27a813b5978bcd11fd757dcb2d` (PR #172). Annotated tag `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`. |
-| Method | branch `cursor/cutover-v1.1.1-6b06` off `origin/main`, then `git merge --no-ff` peeled tag `v1.1.1`. `v1.1.0` is an ancestor of `v1.1.1`, so no `-s ours` step. Destination is the tag, not upstream main. Do not squash: the tag must stay an ancestor. The PR lands on `main` with a normal merge commit. |
+| Method | branch `cursor/cutover-v1.1.1-6b06` off fork `main`, then `git merge --no-ff` peeled tag `v1.1.1`. `v1.1.0` is an ancestor of `v1.1.1`, so no `-s ours` step. After #175 landed, `origin/main` was merged in. Destination is the tag, not upstream main. Do not squash: the tag must stay an ancestor. The PR lands on `main` with a normal merge commit. |
 | Recorded before state | HEAD `c44230573c77`; dirty list empty on this run. |
 
 ## KEEP scorecard (v1.1.1 cutover)
@@ -25,7 +26,8 @@ Conflicted, kept. None were skipped. DROP none. UPSTREAM-NOW none.
 | `gateway/control_socket.py` | v1.1.1 `query_gateway_control_response` stays. House `exchange_gateway_control` stays and still returns the full JSON object; `scripts/deploy/nemo/gate.py` still calls it. House `query_gateway_control_checked` still unwraps that exchange. |
 | `.github/workflows/skills-index.yml` | v1.1.1 path `scripts/ci/skills-index-policy.json` and the shorter token-refresh comment stay. House runner fallback stays. |
 | `plugins/platforms/mattermost/adapter.py` | House PD One permission bridge, mention repair, PD One channel context, thread `build_session_key`, DM thread isolation, and Pattern 1 reply guards stay. Auto-merged clean. v1.1.1 did not change the Mattermost, LINE, or Telegram adapters. |
-| `scripts/deploy/nemo/` | House multiplex support from #174 stays, including `multiplex.py`. PR #175 runtime checks are not in this overlay. |
+| `scripts/deploy/nemo/` | House multiplex support from #174 stays, including `multiplex.py`. |
+| PR #175 runtime checks | Merged onto `main` after this branch started. Kept by merging `origin/main`: supervisor, PD One Mattermost status, review-log PID, restart ops, and `tools/pd_one_ops/pdone_multiplex.py`. No overlap with v1.1.1 files. |
 | `pyproject.toml` / `uv.lock` | Unchanged versus fork main. House `[nemo]` extra stays. |
 | `pm/lock.json` | v1.1.1 `cua-driver` `0.76.3` → `0.82.1` stays. No other lock change. |
 | prompt snapshot | Re-rendered after the merge; the committed snapshot already matched. |
