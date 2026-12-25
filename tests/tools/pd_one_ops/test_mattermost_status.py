@@ -151,3 +151,99 @@ def test_main_requires_channel_id(status_home, monkeypatch):
     monkeypatch.setattr(cfg, "CHANNEL_ID", "")
     monkeypatch.setenv("PD_ONE_STATUS_DRY_RUN", "1")
     assert monitor.main() == 2
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _disable_optional_checks(monkeypatch) -> None:
+    monkeypatch.setattr(cfg, "PROVIDER_CHECK_ENABLED", False)
+    monkeypatch.setattr(cfg, "CANARY_ENABLED", False)
+    monkeypatch.setattr(cfg, "HERMES_CANARY_ENABLED", False)
+    monkeypatch.setattr(
+        monitor,
+        "http_json",
+        lambda url, **kw: (True, 200, {"id": "u1", "username": "bot"}),
+    )
+
+
+def test_legacy_status_defaults_to_pdone_unit(status_home, monkeypatch):
+    monkeypatch.delenv("PD_ONE_STATUS_GATEWAY_UNIT", raising=False)
+    seen: list[str] = []
+
+    def fake_run(args, timeout=0):
+        seen.append(args[-1])
+        return True, "active"
+
+    monkeypatch.setattr(monitor, "run_cmd", fake_run)
+    _disable_optional_checks(monkeypatch)
+    ok, _bad, detail = monitor.check_health("https://mm.example", "tok", {})
+    assert cfg.gateway_unit() == "hermes-gateway-pdone.service"
+    assert seen == ["hermes-gateway-pdone.service"]
+    assert "gateway service active" in ok
+    assert detail["gateway_unit"] == "hermes-gateway-pdone.service"
+    assert "multiplex_runtime" not in detail
+
+
+def test_multiplex_status_reads_top_level_state(status_home, monkeypatch):
+    monkeypatch.delenv("PD_ONE_STATUS_GATEWAY_UNIT", raising=False)
+    _write_json(status_home / "gateway_migration.json", {
+        "version": 1,
+        "default": {"profile": "default"},
+        "secondaries": [{"profile": "pdone"}],
+    })
+    _write_json(status_home / "gateway_state.json", {
+        "gateway_state": "running",
+        "served_profiles": ["default", "pdone"],
+        "platforms": {"pdone:mattermost": {"state": "connected"}},
+    })
+    _write_json(status_home / "profiles" / "pdone" / "gateway_state.json", {
+        "gateway_state": "stopped",
+        "platforms": {"mattermost": {"state": "fatal"}},
+    })
+    seen: list[str] = []
+
+    def fake_run(args, timeout=0):
+        seen.append(args[-1])
+        return True, "active"
+
+    monkeypatch.setattr(monitor, "run_cmd", fake_run)
+    _disable_optional_checks(monkeypatch)
+    ok, _bad, detail = monitor.check_health("https://mm.example", "tok", {})
+    assert cfg.gateway_unit() == "hermes-gateway.service"
+    assert seen == ["hermes-gateway.service"]
+    assert "gateway service active" in ok
+    assert detail["multiplex_runtime"]["ok"] is True
+
+
+def test_multiplex_status_offline_when_mattermost_disconnected(status_home, monkeypatch):
+    monkeypatch.delenv("PD_ONE_STATUS_GATEWAY_UNIT", raising=False)
+    _write_json(status_home / "gateway_state.json", {
+        "gateway_state": "running",
+        "served_profiles": ["default", "pdone"],
+        "platforms": {"pdone:mattermost": {"state": "fatal"}},
+    })
+    monkeypatch.setattr(monitor, "run_cmd", lambda *a, **k: (True, "active"))
+    _disable_optional_checks(monkeypatch)
+    ok, bad, detail = monitor.check_health("https://mm.example", "tok", {})
+    assert "gateway service active" not in ok
+    assert any("pdone:mattermost" in item for item in bad)
+    assert detail["multiplex_runtime"]["ok"] is False
+
+
+def test_status_gateway_unit_env_override_wins(status_home, monkeypatch):
+    _write_json(status_home / "gateway_migration.json", {"version": 1, "secondaries": [{"profile": "pdone"}]})
+    monkeypatch.setenv("PD_ONE_STATUS_GATEWAY_UNIT", "custom-pdone.service")
+    seen: list[str] = []
+
+    def fake_run(args, timeout=0):
+        seen.append(args[-1])
+        return True, "active"
+
+    monkeypatch.setattr(monitor, "run_cmd", fake_run)
+    _disable_optional_checks(monkeypatch)
+    monitor.check_health("https://mm.example", "tok", {})
+    assert cfg.gateway_unit() == "custom-pdone.service"
+    assert seen == ["custom-pdone.service"]
