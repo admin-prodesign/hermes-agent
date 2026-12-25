@@ -8,6 +8,8 @@ import subprocess
 import sys
 from typing import Any, Callable
 
+from tools.pd_one_ops.pdone_multiplex import SHARED_GATEWAY_UNIT, pdone_is_multiplexed
+
 ALLOWED_UNITS = frozenset({"hermes-gateway-pdone.service", "hermes-gateway.service"})
 LIVE_CONFIRMATION = "RESTART PD ONE GATEWAY"
 MATTERMOST_POST_ID_RE = re.compile(r"^[a-z0-9]{26}$")
@@ -81,6 +83,16 @@ def authorize_andy_gateway_restart(
     }
 
 
+def resolve_restart_unit(unit_name: str) -> str:
+    """Map the legacy pdone unit onto the shared gateway when multiplex is on."""
+    unit = str(unit_name or "").strip()
+    if unit != "hermes-gateway-pdone.service":
+        return unit
+    if pdone_is_multiplexed():
+        return SHARED_GATEWAY_UNIT
+    return unit
+
+
 def restart_gateway(
     *,
     unit_name: str,
@@ -91,9 +103,10 @@ def restart_gateway(
     post_fetcher: Callable[[str], dict[str, Any]] | None = None,
     busctl_runner: Callable[[list[str]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    unit = str(unit_name or "").strip()
-    if unit not in ALLOWED_UNITS:
+    requested = str(unit_name or "").strip()
+    if requested not in ALLOWED_UNITS:
         fail(f"unit_name must be one of: {', '.join(sorted(ALLOWED_UNITS))}")
+    unit = resolve_restart_unit(requested)
     receipt: dict[str, Any] = {
         "status": "ok",
         "capability": "pd_one_gateway_restart",

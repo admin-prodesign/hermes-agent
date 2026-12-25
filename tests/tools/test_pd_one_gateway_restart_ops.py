@@ -53,6 +53,35 @@ def test_gateway_restart_live_calls_fake_busctl(tmp_path, monkeypatch):
     assert "hermes-gateway-pdone.service" in calls[0]
 
 
+def test_gateway_restart_legacy_keeps_pdone_unit(tmp_path, monkeypatch):
+    home = tmp_path / "hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    payload = restart_ops.restart_gateway(
+        unit_name="hermes-gateway-pdone.service",
+        dry_run=True,
+    )
+    assert payload["unit_name"] == "hermes-gateway-pdone.service"
+    assert "hermes-gateway-pdone.service" in payload["plan"]["busctl_argv"]
+
+
+def test_gateway_restart_multiplex_maps_pdone_unit_to_shared(tmp_path, monkeypatch):
+    home = tmp_path / "hermes"
+    home.mkdir()
+    (home / "gateway_migration.json").write_text(
+        '{"version": 1, "secondaries": [{"profile": "pdone"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    payload = restart_ops.restart_gateway(
+        unit_name="hermes-gateway-pdone.service",
+        dry_run=True,
+    )
+    assert payload["unit_name"] == "hermes-gateway.service"
+    assert "hermes-gateway.service" in payload["plan"]["busctl_argv"]
+    assert "hermes-gateway-pdone.service" not in payload["plan"]["busctl_argv"]
+
+
 def test_gateway_restart_rejects_employee_sender(monkeypatch):
     monkeypatch.setattr(restart_ops, "_andy_user_id", lambda: ANDY_USER_ID)
     with pytest.raises(SystemExit):

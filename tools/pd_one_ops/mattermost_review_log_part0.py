@@ -63,6 +63,7 @@ class _PdLazyAttr:
 
     def __getattr__(self, name: str):
         return getattr(self._load(), name)
+from tools.pd_one_ops.pdone_multiplex import hermes_root, pdone_gateway_unit, pdone_is_multiplexed
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import argparse
 try:
@@ -215,6 +216,12 @@ def mattermost_file_env() -> dict[str, str]:
             continue
     return env
 
+def _pdone_gateway_unit_and_root() -> tuple[str, Path, bool]:
+    """Return ``(unit, top-level home, multiplexed)`` for the PD One gateway."""
+    root = hermes_root()
+    return pdone_gateway_unit(root), root, pdone_is_multiplexed(root)
+
+
 def gateway_pid() -> str | None:
     """Return the real Hermes PD One gateway PID, not a matching SSH/grep command.
 
@@ -222,13 +229,22 @@ def gateway_pid() -> str | None:
     Do not use ``run()`` here: it raises SystemExit on command failure, which
     would abort scanners before they can fall back to /proc discovery.
     """
+    unit, root, multiplexed = _pdone_gateway_unit_and_root()
     try:
-        proc = subprocess.run(['systemctl', '--user', 'show', 'hermes-gateway-pdone.service', '-p', 'MainPID', '--value'], text=True, encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=10, stdin=subprocess.DEVNULL)
+        proc = subprocess.run(['systemctl', '--user', 'show', unit, '-p', 'MainPID', '--value'], text=True, encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=10, stdin=subprocess.DEVNULL)
         pid = proc.stdout.strip() if proc.returncode == 0 else ''
         if pid and pid != '0' and Path(f'/proc/{pid}/environ').exists():
             return pid
     except Exception:
         logging.getLogger('pd_one_ops').exception('pd one command failed')
+    if multiplexed:
+        try:
+            state = json.loads((root / 'gateway_state.json').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            state = {}
+        pid = str(state.get('pid') or '') if isinstance(state, dict) else ''
+        if pid.isdigit() and pid != '0' and Path(f'/proc/{pid}/environ').exists():
+            return pid
     for proc in Path('/proc').iterdir():
         if not proc.name.isdigit():
             continue

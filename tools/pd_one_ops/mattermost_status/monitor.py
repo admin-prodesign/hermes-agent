@@ -79,7 +79,7 @@ def build_availability(
     return {
         "process": {
             "ok": bool(process_ok),
-            "unit": cfg.GATEWAY_UNIT,
+            "unit": cfg.gateway_unit(),
             "state": str(detail.get("systemd") or ("active" if process_ok else "unknown")),
         },
         "mm_from_nemo": {
@@ -305,11 +305,23 @@ def check_health(mm_url: str, token: str, state: dict[str, Any]) -> tuple[list[s
     bad: list[str] = []
     detail: dict[str, Any] = {}
 
-    active, out = run_cmd(["systemctl", "--user", "is-active", cfg.GATEWAY_UNIT])
+    unit = cfg.gateway_unit()
+    active, out = run_cmd(["systemctl", "--user", "is-active", unit])
     detail["systemd"] = out
-    (ok if active and out == "active" else bad).append(
-        "gateway service active" if active and out == "active" else f"gateway service not active ({out or 'unknown'})"
-    )
+    detail["gateway_unit"] = unit
+    unit_ok = bool(active and out == "active")
+    runtime_ok = True
+    runtime_reason = ""
+    if cfg.pdone_is_multiplexed():
+        runtime_ok, runtime_reason = cfg.pdone_online_from_state()
+        detail["multiplex_runtime"] = {"ok": runtime_ok, "reason": runtime_reason}
+    healthy = unit_ok and runtime_ok
+    if healthy:
+        ok.append("gateway service active")
+    elif not unit_ok:
+        bad.append(f"gateway service not active ({out or 'unknown'})")
+    else:
+        bad.append(f"gateway service not active ({runtime_reason})")
 
     h_ok = True
     code = 0
@@ -426,7 +438,7 @@ def render_message(status: str, checks_ok: list[str], checks_bad: list[str], sta
     runtime = avail.get("runtime") if isinstance(avail.get("runtime"), dict) else prov.load_runtime_model()
     process_ok = bool(process.get("ok", _gateway_healthy(checks_ok)))
     process_state = str(process.get("state") or ("active" if process_ok else "unknown"))
-    unit = str(process.get("unit") or cfg.GATEWAY_UNIT)
+    unit = str(process.get("unit") or cfg.gateway_unit())
     mm_ok = bool(mm_nemo.get("ok"))
     mm_code = mm_nemo.get("http_code")
     if not isinstance(mm_code, int):
