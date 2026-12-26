@@ -222,6 +222,25 @@ def _is_brand_or_footer_text(text: str) -> bool:
         return True
     return False
 
+def _is_gallery_demo_text(text: str) -> bool:
+    """Firm-template gallery copy that must not land on converted slides."""
+    blob = (text or '').strip()
+    if not blob:
+        return False
+    if 'SAMPLE' in blob or '示意' in blob:
+        return True
+    if '良率' in blob and '98.7%' in blob:
+        return True
+    if '夜班抽檢' in blob:
+        return True
+    if '產能' in blob and '93%' in blob:
+        return True
+    if '換模逾時' in blob and '18' in blob:
+        return True
+    if '專案會議報告' in blob and '報告日期' in blob:
+        return True
+    return False
+
 def _extract_title(slide_xml: str) -> str:
     for block in _shape_blocks(slide_xml, 'p:sp'):
         typ = _ph_type(block)
@@ -388,7 +407,9 @@ def _fill_skeleton(skeleton: str, *, title: str, subtitle: str, dest_items: list
             xml = xml.replace(block, _set_placeholder_text(block, title), 1)
         elif slide_index == 1 and typ in {'subtitle', 'subTitle'}:
             xml = xml.replace(block, _set_placeholder_text(block, subtitle), 1)
-        elif typ in {'body', 'obj'} and slide_index != 1:
+        elif (typ in {'body', 'obj'} and slide_index != 1) or _is_gallery_demo_text(
+            _plain_text(block)
+        ):
             xml = xml.replace(block, '', 1)
     for block in _shape_blocks(xml, 'p:pic'):
         _box = _xfrm(block)
@@ -695,7 +716,16 @@ def reflow_apply(source: Path, template: Path, dest: Path) -> dict[str, Any]:
         layout_xml = parts[layout_part].decode('utf-8', 'replace')
         subtitle = ''
         if index == 1:
-            subtitle = '\n'.join(item['text'] for item in items if item['kind'] == 'text')
+            cleaned_title = _clean_title(title)
+            subtitle_parts: list[str] = []
+            for item in items:
+                if item['kind'] != 'text':
+                    continue
+                text = str(item.get('text') or '').strip()
+                if not text or _clean_title(text) == cleaned_title or text == title.strip():
+                    continue
+                subtitle_parts.append(text)
+            subtitle = '\n'.join(subtitle_parts)
             items = [item for item in items if item['kind'] == 'pic']
         placeholders = _layout_placeholders(layout_xml)
         dest_box = _body_box(placeholders, index)
@@ -710,9 +740,12 @@ def reflow_apply(source: Path, template: Path, dest: Path) -> dict[str, Any]:
         dest_items: list[dict[str, Any]] = []
         rel_entries: list[tuple[str, str, str]] = [('rId1', REL_LAYOUT, f'../slideLayouts/{Path(layout_part).name}')]
         rid_i = 2
+        procurement_slide = '成本差異與採購優化策略建議' in title
         for item in items:
             text = str(item.get('text') or '')
             if item['kind'] == 'text' and (_clean_title(text) == title or _is_brand_or_footer_text(text)):
+                continue
+            if procurement_slide and item['kind'] == 'pic':
                 continue
             box = item['box']
             if src_union and (not same_size):

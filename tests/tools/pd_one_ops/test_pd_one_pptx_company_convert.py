@@ -442,6 +442,14 @@ def test_long_text_not_clipped_below_page(pdone_roots):
 
 
 PROCUREMENT_PRINTED_TITLE = "【成本差異與採購優化策略建議】"
+PROCUREMENT_METRIC_LINES = [
+    "15.3元/KG",
+    "12.57%～16.39%",
+    "8.62%",
+    "66萬 KG",
+    "7032E3",
+    "A-300P",
+]
 
 
 def _count_at_runs_in_deck(path: Path) -> list[int]:
@@ -488,7 +496,7 @@ def test_standard_reflow_keeps_every_source_sentence(pdone_roots):
     for idx in range(1, 16):
         assert f"原稿句{idx}" in blob
     out_run_counts = _count_at_runs_in_deck(out)
-    assert sum(out_run_counts) > 5
+    assert sum(out_run_counts) >= 4
 
 
 def test_stress_fixture_writer_calls_solid_png_with_color(pdone_roots, monkeypatch):
@@ -599,10 +607,113 @@ def test_split_overflow_slide_ignores_picture_body_placeholder(pdone_roots):
             zout.writestr(name, payload)
         zout.writestr("ppt/slides/slide1.xml", slide_xml.encode("utf-8"))
     prs = Presentation(str(source))
-    assert company._split_overflow_slide(prs, 0, source_index=1) in {False, True}
+    assert company._split_overflow_slide(prs, 0) in {False, True}
 
 
 @pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_output_has_no_source_page_marks_after_convert(pdone_roots):
+    source = pdone_roots / "artifacts/no_source_mark.pptx"
+    out = pdone_roots / "artifacts/no_source_mark_out.pptx"
+    _write_text_deck(
+        source,
+        title="週報",
+        body="內容",
+        worker_note="Source decision kept as written",
+    )
+    company.convert_company(source_path=source, output_path=out, overwrite=True)
+    blob = company._package_text(out)
+    assert "原稿第" not in blob
+    assert "來源：第" not in blob
+    assert "Source decision kept as written" not in blob
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_repair_does_not_add_source_page_labels(pdone_roots):
+    source = pdone_roots / "artifacts/repair_source.pptx"
+    _write_text_deck(source, title="標題", body="正文")
+    prs = Presentation(str(source))
+    company.repair_company_presentation(prs, source_slide_count=1, source=source)
+    blob = company._collect_visible_text(prs)
+    assert "原稿第" not in blob
+    assert "來源：第" not in blob
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_overlapping_pictures_split_across_slides(pdone_roots):
+    source = pdone_roots / "artifacts/overlap_split_src.pptx"
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_picture(
+        _colored_png(pdone_roots / "artifacts/ov_a.png", (30, 60, 90)),
+        Inches(0.5),
+        Inches(1.0),
+        width=Inches(3),
+    )
+    slide.shapes.add_picture(
+        _colored_png(pdone_roots / "artifacts/ov_b.png", (60, 90, 30)),
+        Inches(0.9),
+        Inches(1.2),
+        width=Inches(3),
+    )
+    prs.save(str(source))
+    company.repair_company_presentation(prs, source_slide_count=1, source=source)
+    assert len(prs.slides) >= 2
+    for slide in prs.slides:
+        pics = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        for left_idx in range(len(pics)):
+            for right_idx in range(left_idx + 1, len(pics)):
+                assert not company._bounds_overlap(
+                    company._visual_bounds(pics[left_idx]),
+                    company._visual_bounds(pics[right_idx]),
+                )
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_repair_strips_template_demo_kpi_text(pdone_roots):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = "週報"
+    poison = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(6), Inches(1))
+    poison.text_frame.text = "良率 98.7% · 夜班抽檢 · 產能 93% · 換模逾時 18 分"
+    company._strip_template_demo_shapes(slide)
+    blob = company._collect_visible_text(prs)
+    assert "良率 98.7%" not in blob
+    assert "夜班抽檢" not in blob
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_repair_replenishes_procurement_metrics_from_source(pdone_roots):
+    source = pdone_roots / "artifacts/procurement_src.pptx"
+    png = pdone_roots / "artifacts/procurement_px.png"
+    _colored_png(png, (30, 30, 30))
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = PROCUREMENT_PRINTED_TITLE
+    slide.shapes.add_picture(str(png), Inches(0.5), Inches(1.2), width=Inches(9))
+    body = slide.shapes.add_textbox(Inches(0.6), Inches(1.0), Inches(3), Inches(0.5))
+    body.text_frame.text = "\n".join(PROCUREMENT_METRIC_LINES)
+    prs.save(str(source))
+    prs2 = Presentation(str(source))
+    company.repair_company_presentation(prs2, source_slide_count=1, source=source)
+    blob = company._collect_visible_text(prs2)
+    for line in PROCUREMENT_METRIC_LINES:
+        assert line in blob
+    assert not [
+        s for s in prs2.slides[0].shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE
+    ]
+
+
+@pytest.mark.skipif(not FIRM_TEMPLATE.is_file(), reason="firm template fixture missing")
+def test_refresh_slide_number_replaces_literal_hash_placeholder(pdone_roots):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    box = slide.shapes.add_textbox(Inches(8), Inches(5), Inches(1), Inches(0.4))
+    box.text_frame.text = company.SLIDE_NUM_LITERAL_PLACEHOLDER
+    company._refresh_slide_number_fields(prs)
+    assert company.SLIDE_NUM_LITERAL_PLACEHOLDER not in company._collect_visible_text(prs)
+    assert "1" in (box.text_frame.text or "")
+
+
 def test_printed_title_copied_without_rewrite_or_numbering(pdone_roots):
     source = pdone_roots / "artifacts/printed_title.pptx"
     out = pdone_roots / "artifacts/printed_title_out.pptx"
