@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from persistence.core.identity import SessionId
+
 logger = logging.getLogger(__name__)
 
 HEADER_EMPLOYEE_ID = "X-PD-Employee-Id"
@@ -223,7 +225,8 @@ def _load_policy_file(path: Path) -> Optional[dict[str, Any]]:
 
 
 def _policy_matches(policy: Mapping[str, Any], identity: CallerIdentity) -> bool:
-    ident = policy.get("identity") if isinstance(policy.get("identity"), dict) else {}
+    raw_ident = policy.get("identity")
+    ident = raw_ident if isinstance(raw_ident, dict) else {}
     person_id = str(ident.get("appsheetPersonId") or policy.get("appsheetPersonId") or "")
     email = str(policy.get("mattermostEmail") or "")
     username = str(policy.get("mattermostUsername") or "")
@@ -463,7 +466,7 @@ async def create_owned_session(adapter: Any, *, session_id: str, source: str, mo
         return _error_response(f"Session already exists: {session_id}", 409, code="session_exists")
     try:
         await sessions.create(NewSession(
-            session_id=session_id, source=source, model=model_name, model_config=model_config,
+            session_id=SessionId(session_id), source=source, model=model_name, model_config=model_config,
             system_prompt=system_prompt, user_id=owner["user_id"]))
         if title is not None:
             await sessions.set_title(session_id, str(title))

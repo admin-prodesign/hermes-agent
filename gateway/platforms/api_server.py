@@ -2585,12 +2585,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return web.json_response({"object": "hermes.session.deleted", "id": session_id, "deleted": bool(deleted)})
 
     @_require_auth
-    async def _handle_list_session_artifacts(self, request: web.Request) -> web.Response:
+    async def _handle_list_session_artifacts(self, request: Any) -> Any:
         from gateway.platforms.api_server_artifacts import handle_list_session_artifacts
         return await handle_list_session_artifacts(self, request)
 
     @_require_auth
-    async def _handle_get_session_artifact(self, request: web.Request) -> web.StreamResponse:
+    async def _handle_get_session_artifact(self, request: Any) -> Any:
         from gateway.platforms.api_server_artifacts import handle_get_session_artifact
         return await handle_get_session_artifact(self, request)
 
@@ -2613,8 +2613,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         """POST /api/sessions/{session_id}/fork: branch through the storage interface."""
         source_id = request.match_info["session_id"]
         source, err = await self._get_existing_session_or_404(source_id)
-        if err:
-            return err
+        if err or source is None:
+            return err or _error_response(f"Session not found: {source_id}", 404, code="session_not_found")
         body, err = await self._read_json_body(request)
         if err:
             return err
