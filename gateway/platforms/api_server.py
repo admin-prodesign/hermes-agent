@@ -1373,14 +1373,16 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         expected_key = self._expected_api_key()
         if not expected_key:
             if not (profile and profile != "default"):
-                return None
+                from gateway.platforms.api_server_portal_identity import enforce_caller_identity
+                return enforce_caller_identity(self, request)
             logger.warning(
                 "API server rejected request for profile %r: no profile-scoped "
                 "API_SERVER_KEY is configured; %s",
                 profile, self._request_audit_log_suffix(request))
             return self._auth_failed_response()
         if secrets_match(bearer_token(request.headers.get("Authorization", "")), expected_key):
-            return None
+            from gateway.platforms.api_server_portal_identity import enforce_caller_identity
+            return enforce_caller_identity(self, request)
         logger.warning("API server rejected invalid API key: %s", self._request_audit_log_suffix(request))
         return self._auth_failed_response()
 
@@ -1501,47 +1503,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     def _http_route_table(self) -> list[tuple]:
         """(method, path, handler) rows registered by ``connect()`` (a method so multiplex tests
         can assert the /p/<profile>/ mirrors without a listener)."""
-        routes: list[tuple] = [
-            ("GET", "/health", self._handle_health),
-            ("GET", "/health/detailed", self._handle_health_detailed),
-            ("GET", "/v1/health", self._handle_health),
-            ("GET", "/v1/models", self._handle_models),
-            ("GET", "/api/model/options", self._handle_model_options),
-            ("GET", "/v1/capabilities", self._handle_capabilities),
-            ("GET", "/v1/skills", self._handle_skills),
-            ("GET", "/v1/toolsets", self._handle_toolsets),
-            ("GET", "/api/sessions", self._handle_list_sessions),
-            ("POST", "/api/sessions", self._handle_create_session),
-            ("GET", "/api/sessions/{session_id}", self._handle_get_session),
-            ("PATCH", "/api/sessions/{session_id}", self._handle_patch_session),
-            ("DELETE", "/api/sessions/{session_id}", self._handle_delete_session),
-            ("GET", "/api/sessions/{session_id}/messages", self._handle_session_messages),
-            ("GET", "/api/sessions/{session_id}/messages/{message_id}", self._handle_session_message),
-            ("POST", "/api/sessions/{session_id}/fork", self._handle_fork_session),
-            ("POST", "/api/sessions/{session_id}/chat", self._handle_session_chat),
-            ("POST", "/api/sessions/{session_id}/chat/stream", self._handle_session_chat_stream),
-            ("POST", "/api/sessions/{session_id}/model", self._handle_session_model_lock),
-            ("POST", "/v1/chat/completions", self._handle_chat_completions),
-            ("POST", "/v1/responses", self._handle_responses),
-            ("GET", "/v1/responses/{response_id}", self._handle_get_response),
-            ("DELETE", "/v1/responses/{response_id}", self._handle_delete_response),
-            # Platform event ingress: authenticated by the target adapter's own verifier,
-            # NOT API_SERVER_KEY (external platforms hold no API server key).
-            ("POST", "/api/platforms/{platform}/events", self._handle_platform_event_callback),
-            ("GET", "/api/jobs", self._handle_list_jobs),
-            ("POST", "/api/jobs", self._handle_create_job),
-            ("GET", "/api/jobs/{job_id}", self._handle_get_job),
-            ("PATCH", "/api/jobs/{job_id}", self._handle_update_job),
-            ("DELETE", "/api/jobs/{job_id}", self._handle_delete_job),
-            ("POST", "/api/jobs/{job_id}/pause", self._handle_pause_job),
-            ("POST", "/api/jobs/{job_id}/resume", self._handle_resume_job),
-            ("POST", "/api/jobs/{job_id}/run", self._handle_run_job)]
-        routes.extend(_room_grants._http_routes(self))
-        routes.extend(_api_runs._http_routes(self))
-        if _CRON_AVAILABLE:
-            # Chronos fire webhook (NAS -> agent): authenticated by a NAS-minted JWT.
-            routes.append(("POST", "/api/cron/fire", self._handle_cron_fire))
-        return routes
+        from gateway.platforms.api_server_http_routes import http_route_table
+        return http_route_table(self)
 
     # -- Session header helpers -------------------------------------------------------
 
@@ -2366,37 +2329,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @staticmethod
     def _session_response(session: dict[str, Any]) -> dict[str, Any]:
         """Return a stable, client-safe session representation."""
-        safe_keys = (
-            "id", "source", "user_id", "model", "title", "started_at", "ended_at", "end_reason",
-            "message_count", "tool_call_count", "input_tokens", "output_tokens",
-            "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd",
-            "actual_cost_usd", "api_call_count", "parent_session_id", "last_active", "preview",
-            "_lineage_root_id", "pinned", "archived", "hidden")
-        payload = {key: session.get(key) for key in safe_keys if key in session}
-        # SQLite stores the flags as 0/1.
-        payload.update(
-            {f: bool(payload[f]) for f in ("pinned", "archived", "hidden") if f in payload})
-        # Full system prompts / model_config never cross the client API; only their presence.
-        payload["has_system_prompt"] = bool(session.get("system_prompt"))
-        payload["has_model_config"] = bool(session.get("model_config"))
-        raw_model_config = session.get("model_config")
-        try:
-            model_config = (
-                json.loads(raw_model_config)
-                if isinstance(raw_model_config, str)
-                else raw_model_config
-            )
-        except (TypeError, json.JSONDecodeError):
-            model_config = None
-        # Exact-id consumers may inspect/resume delegate children even though
-        # list endpoints intentionally omit them. Project only the provenance
-        # bit the client needs so it cannot accidentally promote such a row
-        # into an ordinary session list; never expose the model snapshot.
-        payload["is_internal_child"] = bool(
-            isinstance(model_config, dict)
-            and model_config.get("_delegate_from") is not None
-        )
-        return payload
+        from gateway.platforms.api_server_store import session_response
+        return session_response(session)
 
     @staticmethod
     def _message_response(message: dict[str, Any]) -> dict[str, Any]:
@@ -2423,7 +2357,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         session = await store.aio.sessions.get(session_id)
         if session is None:
             return None, _error_response(f"Session not found: {session_id}", 404, code="session_not_found")
-        return _session_row(session), None
+        row = _session_row(session)
+        from gateway.platforms.api_server_portal_identity import deny_foreign_session, session_visible_to_caller
+        if not session_visible_to_caller(self, row):
+            return None, deny_foreign_session(self, session_id)
+        return row, None
 
     async def _conversation_history_for_session(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
         store = self._store_beside(await self._ensure_store_async())
@@ -2451,6 +2389,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return self._session_db_unavailable()
         limit = self._parse_nonnegative_int(request.query.get("limit"), default=50, maximum=200)
         offset = self._parse_nonnegative_int(request.query.get("offset"), default=0, maximum=1_000_000)
+        from gateway.platforms.api_server_portal_identity import listing_fetch_window, paginate_owned_sessions
+        fetch_limit, fetch_offset = listing_fetch_window(self, limit, offset)
         source = request.query.get("source") or None
         include_children = _coerce_request_bool(request.query.get("include_children"), default=False)
         # Exact-title lookup (`hermes peer dm` -> canonical "Bot Chat"). include_hidden is honored
@@ -2465,7 +2405,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             entries = await store.aio.sessions.list_sessions(SessionQuery(
                 sources=(source,) if source else None, include_children=include_children,
                 order=SessionOrder.LAST_ACTIVE, include_pinned=True, search_text=title_filter,
-                include_hidden=include_hidden), SessionWindow(limit=limit, offset=offset))
+                include_hidden=include_hidden), SessionWindow(limit=fetch_limit, offset=fetch_offset))
             if title_filter:
                 entries = [e for e in entries if (e.session.title or "").strip() == title_filter]
             return [_session_row(e.session, e) for e in entries]
@@ -2491,6 +2431,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     sessions = await _list()
             except Exception:
                 pass  # resolution degrades to today's no-row behavior
+        sessions = paginate_owned_sessions(self, sessions, limit, offset)
         # Back-filled pins arrive PAST the limit: counting them would report a page that doesn't exist.
         windowed = sum(1 for s in sessions if not s.get("pinned"))
         return web.json_response({
@@ -2537,6 +2478,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 "route_source": runtime_request.get("route_source") or "",
                 "confirmed": bool(runtime_request.get("require_model_lock")),
                 "updated_at": time.time()}}
+        from gateway.platforms.api_server_portal_identity import create_owned_session
+        owned = await create_owned_session(
+            self, session_id=session_id, source=source, model_name=model_name,
+            model_config=model_config, system_prompt=system_prompt, title=body.get("title"))
+        if owned is not None:
+            return owned
         try:  # one write: a racing create sees the row, and a held title keeps nothing
             session = _session_row(await store.aio.sessions.create_exclusive(
                 session_id, source=source, model=model_name, model_config=model_config, system_prompt=system_prompt,
@@ -2638,6 +2585,16 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return web.json_response({"object": "hermes.session.deleted", "id": session_id, "deleted": bool(deleted)})
 
     @_require_auth
+    async def _handle_list_session_artifacts(self, request: web.Request) -> web.Response:
+        from gateway.platforms.api_server_artifacts import handle_list_session_artifacts
+        return await handle_list_session_artifacts(self, request)
+
+    @_require_auth
+    async def _handle_get_session_artifact(self, request: web.Request) -> web.StreamResponse:
+        from gateway.platforms.api_server_artifacts import handle_get_session_artifact
+        return await handle_get_session_artifact(self, request)
+
+    @_require_auth
     async def _handle_session_messages(self, request: web.Request) -> web.Response:
         """GET /api/sessions/{session_id}/messages."""
         from gateway.platforms.api_server_store import read_session_messages_response
@@ -2673,10 +2630,16 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # ``_branched_from`` is the durable branch marker (same as CLI /branch): with the child created
         # first, the timestamp fallback in _BRANCH_CHILD_SQL (child.started_at >= parent.ended_at) no
         # longer holds, and an unmarked child would vanish from default session listings.
+        from gateway.platforms.api_server_portal_identity import bind_session_owner_kwargs, current_caller
+        owner = bind_session_owner_kwargs(self)
         await sessions.create(NewSession(
             session_id=fork_id, source="api_server", model=source.get("model"),
             system_prompt=source.get("system_prompt"), parent_session_id=source_id,
-            lineage_kind=SessionLineageKind.BRANCH))
+            lineage_kind=SessionLineageKind.BRANCH, user_id=owner.get("user_id") or source.get("user_id")))
+        caller = current_caller()
+        if caller is not None:
+            from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
+            ensure_session_artifact_root(caller.employee_id, fork_id)
         await sessions.end(source_id, "branched")
         rows = await store.aio.messages.read_transcript(source_id)
         await store.aio.messages.replace_transcript(
@@ -2750,6 +2713,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 requested_provider=agent_overrides.get("requested_provider"), route=route)
             if selection_error:
                 return None, _error_response(selection_error, 400)
+        from gateway.platforms.api_server_portal_identity import apply_turn_context
+        system_prompt = apply_turn_context(self, system_prompt, session_id)
         run_kwargs = dict(
             user_message=user_message, ephemeral_system_prompt=system_prompt, session_id=session_id,
             gateway_session_key=gateway_session_key, route=route, session_model=session_model,
@@ -3001,6 +2966,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         self._run_owners[run_id] = self._run_idempotency_scope(request)
         self._set_run_status(
             run_id, "queued", session_id=session_id, model=ctx["body"].get("model", self._model_name))
+        from gateway.platforms.api_server_artifacts import stream_artifact_changes, stream_artifact_snapshot
+        artifact_before = stream_artifact_snapshot(self, session_id)
+        emitted_artifacts: list[dict[str, Any]] = []
 
         def _delta(delta: str) -> None:
             if delta:
@@ -3059,6 +3027,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     # GET /v1/runs/{run_id}; POST /v1/runs already records output in `_finish`.
                     output=final_response, usage=usage,
                     last_event=f"run.{status}", **fields)
+                emitted_artifacts.extend(stream_artifact_changes(self, session_id, artifact_before))
+                for item in emitted_artifacts:
+                    await queue.put(_event_payload("artifact", item))
             except asyncio.CancelledError:
                 self._set_run_status(run_id, "cancelled", last_event="run.cancelled")
                 raise
@@ -3072,7 +3043,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 self._run_approval_sessions.pop(run_id, None)
                 self._release_run_owner_if_forgotten(run_id)
                 await events.flush()
-                await queue.put(_event_payload("done", {}))
+                done_payload = {"artifacts": emitted_artifacts} if artifact_before is not None else {}
+                await queue.put(_event_payload("done", done_payload))
                 await queue.put(None)
 
         # NOT in _active_run_tasks: _run_agent already counts this turn for the shutdown drain.
@@ -3542,6 +3514,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         already persisted: the transcript's unanswered tail row is adopted from ``conversation_history``
         as THIS turn's user message instead of being appended a second time
         (``agent.session_persistence.adopt_unanswered_turn``; #115325)."""
+        from gateway.platforms.api_server_portal_identity import apply_turn_context
+        ephemeral_system_prompt = apply_turn_context(self, ephemeral_system_prompt, session_id)
         if getattr(self.gateway_runner, "session_authority", None) is not None:
             from gateway.session_api_turn import run_api_turn
             return await run_api_turn(self, user_message=user_message, conversation_history=conversation_history,
