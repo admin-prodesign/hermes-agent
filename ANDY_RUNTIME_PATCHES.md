@@ -8,13 +8,42 @@ Do not replay DROP or UPSTREAM-NOW.
 
 | | |
 |---|---|
-| Destination tag | official `v1.1.1` (NousResearch/hermes-agent), annotated `434000ac3d9fd14eb6ee118aba841528da4fc382`, peeled `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`. Tag time 2026-12-24 20:49 UTC. |
-| Before (fork main) | started at `c44230573c770be6b4738253a30c343607460056` (v1.1.0 overlay plus Pattern 1 reply guards #173 and nemo multiplex cutover #174). PR #175 was still open then. |
-| After (cutover merge) | first parent fork main `c44230573c77`, second parent peeled `v1.1.1` `4f19896848cf`. The merge commit is `6c7903ad9bcc`. |
-| Later main | PR #175 merged as `bd17451b5a1c0e1107c22ad1200dd0e514d01ca2`. That main is merged into this overlay so the multiplex runtime checks stay. |
-| Previous overlay | `v1.1.0` peeled `064c0c9df2d1df27a813b5978bcd11fd757dcb2d` (PR #172). Annotated tag `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`. |
-| Method | branch `cursor/cutover-v1.1.1-6b06` off fork `main`, then `git merge --no-ff` peeled tag `v1.1.1`. `v1.1.0` is an ancestor of `v1.1.1`, so no `-s ours` step. After #175 landed, `origin/main` was merged in. Destination is the tag, not upstream main. Do not squash: the tag must stay an ancestor. The PR lands on `main` with a normal merge commit. |
-| Recorded before state | HEAD `c44230573c77`; dirty list empty on this run. |
+| Destination tag | official `v1.1.2` (NousResearch/hermes-agent), annotated `e143806669d1f8ae13c5d965afc4959afe017f7a`, peeled `d8778557d325ba4ad5c7da02ec9717c7e7b72e66`. Peeled commit time 2026-12-27 17:27:24 -0800. Annotated tag time 2026-12-28 02:40:02 UTC. |
+| Before (fork main) | `584e42a281d8d7a22771a661a7c4d7ae0ce9de5c` (v1.1.1 overlay merge of PR #176). No house commits landed on `main` after that merge. |
+| After (cutover merge) | first parent fork main `584e42a281d8`, second parent peeled `v1.1.2` `d8778557d325`. The merge commit is `6f9e6bd214fd`. |
+| Previous overlay | `v1.1.1` peeled `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` (PR #176). Annotated tag `434000ac3d9fd14eb6ee118aba841528da4fc382`. |
+| Method | branch `cursor/cutover-v1.1.2-15f1` off fork `main`, then `git merge --no-ff` peeled tag `v1.1.2`. `v1.1.1` is an ancestor of `v1.1.2`, so no `-s ours` step. Destination is the tag, not upstream main. Do not squash: the tag must stay an ancestor. The PR lands on `main` with a normal merge commit. |
+| Recorded before state | HEAD `584e42a281d8`; dirty list empty on this run. |
+
+## KEEP scorecard (v1.1.2 cutover)
+
+Conflicted, kept. None were skipped. DROP none. UPSTREAM-NOW none.
+
+| Surface | Result |
+|---|---|
+| `cron/AGENTS.md` | v1.1.2 `catch_up` docs stay. House `max_tokens` job-field note stays. |
+| `gateway/run_turn_runner.py` | House `_maybe_continue_pd_one_false_room_refusal` stays, then v1.1.2 `leave_rejected_persistent`, then `_finish_stream_consumer`. |
+| `persistence/sqlite/authority/coordination.py` | House `table_columns` / `table_exists` imports stay. v1.1.2 `ensure_subagent_indexes` stays. |
+| `scripts/boundary_lint_baseline.json` | House `agent/turn_iteration_prep.py getattr: 11` stays. `agent/turn_liveness.py getattr` is the merged count `7`. |
+| `tui_gateway/contracts/canonical_sessions.py` | House `SURFACES` / `WireEnum` / `pdapp-executor` stay. v1.1.2 `ApprovalFileDiff` stays. |
+| `plugins/platforms/mattermost/adapter.py` | House PD One permission bridge, mention repair, PD One channel context, thread `build_session_key`, DM thread isolation, and Pattern 1 reply guards stay. Auto-merged clean. v1.1.2 did not change the Mattermost or LINE adapters. File stays 2385 lines. |
+| `agent/conversation_loop.py` / `agent/turn_context.py` | House `memory_recall` stays. v1.1.1 `persist_user_message_uid` stays. |
+| `gateway/control_socket.py` | House `exchange_gateway_control` stays and still returns the full JSON object; `scripts/deploy/nemo/gate.py` still calls it. |
+| `cron/jobs.py` and cron tools | House `max_tokens` persistence, prune, and rare-job warn mode stay. v1.1.2 `catch_up` stays. |
+| `scripts/deploy/nemo/` | House multiplex support stays. Build commands stay `node scripts/build/web.mjs` → `hermes_cli/web_dist` and `node apps/desktop/scripts/build-webapp.mjs` → `apps/desktop/dist-webapp`. v1.1.2 `web.mjs` now also writes precompressed copies after `index.html`. |
+| `pyproject.toml` / `uv.lock` / `pm/lock.json` | Unchanged versus peeled `v1.1.1` and versus fork main. House `[nemo]` extra stays. |
+| prompt snapshot | Re-rendered after the merge. Stable token counts follow v1.1.2. Volatile counts stay the house values (for example `cli-code.claude` volatile `1267`). |
+| `agent/compaction/summary.py` | v1.1.2 moved `_fallback_anchors` here from `agent/context_compressor.py`. The JSON parse catch is `TypeError` / `ValueError`, which is what `json.loads` raises, so the moved file meets the new-unit health target. |
+
+`_config_version` stays **61**. No new migration. Keys removed from `DEFAULT_CONFIG` between the tags: `compression.micro_compact`, `compression.micro_compact_every_n_turns`, `compression.micro_compact_defrag_threshold_tokens`, `compression.in_place`, `delegation.max_tasks_per_call`, `delegation.max_cost_usd_per_call`. New key a running install picks up only when the key is absent from its `config.yaml`:
+
+- `dashboard.replay_coalesce_deltas`: new, default `true`.
+
+`delegation.max_iterations` default stays unset (`None`). This overlay does not migrate host config. Live nemo stays at `_config_version: 54` and `delegation.max_iterations: 250`.
+
+Removed-name scan (`v1.1.1` → `v1.1.2`): 33 deleted files, 6 git renames (compaction package moves), 19 classes gone from the tree, 145 public defs gone from the tree, 0 enum members, 0 extras, 0 console scripts. Compat remap `"agent.anchors": "agent.compaction.anchors"` stays. KEEP files: 0 hits.
+
+Frontend delta `v1.1.1` → `v1.1.2`: `web/` changed (9 files, +343/−87). `hermes_cli/web_dist` is not in git. `apps/desktop/` changed (842 files, +47684/−5664). nemo should rebuild both the dashboard and the desktop webapp on deploy.
 
 ## KEEP scorecard (v1.1.1 cutover)
 
