@@ -188,13 +188,11 @@ _TITLE_UNIQUE_INDEX_SQL = (
     + _sql_json_extract("model_config", "$._pd_portal_owner")
     + " IS NULL"
 )
-_PORTAL_TITLE_UNIQUE_INDEX_SQL = (
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_portal_title_unique ON sessions("
-    + _sql_json_extract("model_config", "$._pd_portal_owner.employee_id")
-    + ", title) WHERE title IS NOT NULL AND "
-    + _sql_json_extract("model_config", "$._pd_portal_owner")
-    + " IS NOT NULL"
-)
+
+
+def _normalized_index_sql(sql: str) -> str:
+    """Compare index definitions without SQLite's stored IF NOT EXISTS spelling."""
+    return " ".join(str(sql or "").replace(" IF NOT EXISTS", "").split()).lower()
 _STALE_KEY_UPSERT_SQL = (
     "INSERT INTO state_meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value"
 )
@@ -1403,10 +1401,14 @@ def _ensure_unique_title_index(holder: StoreHolder, cursor: sqlite3.Cursor) -> N
     only, the newest highest-ranked keeps it; lower-ranked auto titles are cleared. Each change
     is logged. Must never abort opening the DB, so the repair is guarded."""
     try:
-        cursor.execute("DROP INDEX IF EXISTS idx_sessions_title_unique")
-        cursor.execute(_TITLE_UNIQUE_INDEX_SQL)
         cursor.execute("DROP INDEX IF EXISTS idx_sessions_portal_title_unique")
-        cursor.execute(_PORTAL_TITLE_UNIQUE_INDEX_SQL)
+        existing = cursor.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_sessions_title_unique'"
+        ).fetchone()
+        current_sql = "" if existing is None else str(existing[0] or "")
+        if _normalized_index_sql(current_sql) != _normalized_index_sql(_TITLE_UNIQUE_INDEX_SQL):
+            cursor.execute("DROP INDEX IF EXISTS idx_sessions_title_unique")
+            cursor.execute(_TITLE_UNIQUE_INDEX_SQL)
     except sqlite3.IntegrityError:
         # Savepoint: a failure part-way must not leave a half-repaired store for
         # _init_schema to commit without the index.
@@ -1441,7 +1443,6 @@ def _ensure_unique_title_index(holder: StoreHolder, cursor: sqlite3.Cursor) -> N
             cursor.execute("DROP INDEX IF EXISTS idx_sessions_title_unique")
             cursor.execute(_TITLE_UNIQUE_INDEX_SQL)
             cursor.execute("DROP INDEX IF EXISTS idx_sessions_portal_title_unique")
-            cursor.execute(_PORTAL_TITLE_UNIQUE_INDEX_SQL)
             cursor.execute("RELEASE title_repair")
         except sqlite3.Error:
             cursor.execute("ROLLBACK TO title_repair")

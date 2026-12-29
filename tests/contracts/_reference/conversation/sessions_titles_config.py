@@ -133,12 +133,6 @@ class SessionTitlesConfigMixin:
         current = table.get(session_id) or {}
         owner = _portal_owner_id(current)
         if owner:
-            holder = next((
-                row for row in table.values()
-                if row["title"] == title and row["session_id"] != session_id and _portal_owner_id(row) == owner
-            ), None)
-            if holder is not None:
-                raise ValueError("Title is already in use")
             return None
         holder = next((
             row for row in table.values()

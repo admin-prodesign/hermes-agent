@@ -138,9 +138,9 @@ async def test_portal_titles_do_not_collide_or_leak_session_ids(policy_root):
         assert second.status == 201
         same_owner = await cli.post(
             "/api/sessions", json={"id": "portal-a2", "title": "New chat"}, headers=_headers(EMP_A))
-        assert same_owner.status == 400
+        assert same_owner.status == 201
         body = await same_owner.text()
-        assert "mm-chat" not in body and "portal-a" not in body and "portal-b" not in body
+        assert "mm-chat" not in body
         patched = await cli.patch(
             "/api/sessions/portal-b", json={"title": "New chat"}, headers=_headers(EMP_B))
         assert patched.status == 200
@@ -152,9 +152,9 @@ async def test_portal_titles_do_not_collide_or_leak_session_ids(policy_root):
         assert other.status == 201
         patch_clash = await cli.patch(
             "/api/sessions/portal-a3", json={"title": "New chat"}, headers=_headers(EMP_A))
-        assert patch_clash.status == 400
+        assert patch_clash.status == 200
         patch_body = await patch_clash.text()
-        assert "portal-a" not in patch_body and "mm-chat" not in patch_body
+        assert "mm-chat" not in patch_body
         forked = await cli.post(
             "/api/sessions/portal-a/fork", json={"id": "portal-a-fork"}, headers=_headers(EMP_A))
         assert forked.status == 201
@@ -174,8 +174,8 @@ async def test_portal_titles_do_not_collide_or_leak_session_ids(policy_root):
     from agent.title_generator import _persist_session_title
     titled = _persist_session_title(
         store, "portal-auto-2", "Held auto", source="llm", persistence=store)
-    assert titled == "Held auto #2"
-    assert store.sessions.get_title(SessionId("portal-auto-2")) == "Held auto #2"
+    assert titled == "Held auto"
+    assert store.sessions.get_title(SessionId("portal-auto-2")) == "Held auto"
     assert store.sessions.get_title(SessionId("mm-chat")) == "New chat"
 
 
@@ -226,7 +226,7 @@ def test_portal_sheets_read_uses_bound_mattermost_id_and_fails_closed(monkeypatc
 
     def authorize(file_id, *, mattermost_user_id=""):
         seen["id"] = mattermost_user_id
-        return {"canRead": mattermost_user_id == MM_A, "reason": "no_matching_ace"}
+        return {"canRead": mattermost_user_id == MM_A, "reason": "no_matching_ace", "status": "denied"}
 
     def sheets(spreadsheet_id, cell_range):
         seen["sheet"] = (spreadsheet_id, cell_range)
@@ -236,16 +236,16 @@ def test_portal_sheets_read_uses_bound_mattermost_id_and_fails_closed(monkeypatc
     restore_caller(CallerIdentity(employee_id=EMP_A, mattermost_user_id=MM_A))
     activate_portal_allowlist({"platforms": {"api_server": {"pd_one_portal_company_reads": True}}})
     try:
-        denied = json.loads(portal_sheets_get_range("sheet1", "A1:B2", {"username": "alice"}))
+        denied = json.loads(portal_sheets_get_range("sheetDriveId01", "A1:B2", {"username": "alice"}))
         assert denied["success"] is False
-        ok = json.loads(portal_sheets_get_range("sheet1", "A1:B2", {}))
+        ok = json.loads(portal_sheets_get_range("sheetDriveId01", "A1:B2", {}))
         assert ok["success"] is True
         assert seen["id"] == MM_A
         restore_caller(CallerIdentity(employee_id=EMP_A, mattermost_user_id=""))
-        missing = json.loads(portal_sheets_get_range("sheet1", "A1:B2", {}))
+        missing = json.loads(portal_sheets_get_range("sheetDriveId01", "A1:B2", {}))
         assert missing["success"] is False
         restore_caller(CallerIdentity(employee_id=EMP_B, mattermost_user_id=MM_B))
-        refused = json.loads(portal_sheets_get_range("sheet1", "A1:B2", {}))
+        refused = json.loads(portal_sheets_get_range("sheetDriveId01", "A1:B2", {}))
         assert refused["success"] is False
         assert "sheet" in seen
     finally:

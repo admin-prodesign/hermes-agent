@@ -145,17 +145,10 @@ def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: s
     ValueError when another session legitimately holds it. The one place the uniqueness
     rule lives, shared by renames and the API server's create-with-title. Returns the id
     whose title was cleared (an affected row for mutation receipts), else None.
-    Portal-owned sessions are unique per owner and do not collide with unmarked
-    titles, so a portal title cannot rename a Mattermost title."""
+    Portal-owned sessions are addressed by id and do not take part in title
+    uniqueness, so a portal title cannot rename a Mattermost title."""
     owner = _portal_owner_id(conn, session_id)
     if owner:
-        owner_sql = _sql_json_extract("model_config", "$._pd_portal_owner.employee_id")
-        conflict = conn.execute(
-            f"SELECT id FROM sessions WHERE title = ? AND id != ? AND {owner_sql} = ?",
-            (title, session_id, owner),
-        ).fetchone()
-        if conflict:
-            raise ValueError("Title is already in use")
         return None
     unmarked = _sql_json_extract("model_config", "$._pd_portal_owner") + " IS NULL"
     conflict = conn.execute(

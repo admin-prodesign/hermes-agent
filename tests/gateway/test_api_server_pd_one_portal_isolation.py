@@ -416,7 +416,7 @@ async def test_portal_marker_hides_mattermost_sessions_and_survives_fork(policy_
 
 
 @pytest.mark.asyncio
-async def test_unsafe_session_id_and_title_conflict_leave_no_row(policy_root):
+async def test_unsafe_session_id_leaves_no_row_and_portal_titles_may_repeat(policy_root):
     adapter = _scoped_adapter(policy_root)
     store = adapter._ensure_store()
     async with await _client(adapter) as cli:
@@ -428,11 +428,11 @@ async def test_unsafe_session_id_and_title_conflict_leave_no_row(policy_root):
             "/api/sessions", json={"id": "bad id"}, headers=_identity_headers(EMP_A))
         assert unsafe.status == 400
         assert store.sessions.get("bad id") is None
-        conflict = await cli.post(
+        same_title = await cli.post(
             "/api/sessions", json={"id": "sess-conflict", "title": "Held Title"},
             headers=_identity_headers(EMP_A))
-        assert conflict.status == 400
-        assert store.sessions.get("sess-conflict") is None
+        assert same_title.status == 201
+        assert store.sessions.get("sess-conflict") is not None
 
 
 @pytest.mark.asyncio
@@ -809,7 +809,7 @@ async def test_scoped_create_does_not_mint_peer_bot_chat(policy_root, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_scoped_fork_title_conflict_leaves_no_row(policy_root):
+async def test_scoped_fork_may_reuse_a_portal_title(policy_root):
     adapter = _scoped_adapter(policy_root)
     store = adapter._ensure_store()
     async with await _client(adapter) as cli:
@@ -820,15 +820,16 @@ async def test_scoped_fork_title_conflict_leaves_no_row(policy_root):
             "/api/sessions", json={"id": "sess-fork-title"},
             headers=_identity_headers(EMP_A))
         assert held.status == 201 and created.status == 201
-        conflict = await cli.post(
+        forked = await cli.post(
             "/api/sessions/sess-fork-title/fork",
             json={"id": "sess-fork-conflict", "title": "Held Fork Title"},
             headers=_identity_headers(EMP_A))
-        assert conflict.status == 400
-    assert store.sessions.get("sess-fork-conflict") is None
+        assert forked.status == 201
+    fork = store.sessions.get("sess-fork-conflict")
+    assert fork is not None
+    assert fork.title == "Held Fork Title"
     source = store.sessions.get("sess-fork-title")
     assert source is not None
-    assert source.ended_at is None
 
 
 @pytest.mark.asyncio

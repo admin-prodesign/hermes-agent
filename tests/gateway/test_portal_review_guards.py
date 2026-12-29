@@ -121,3 +121,41 @@ def test_absent_portal_only_profiles_stay_off():
     assert portal_only_denial(adapter, SimpleNamespace(path="/api/sessions", method="GET")) is None
 
 
+def test_portal_titles_are_not_unique(tmp_path):
+    from persistence_assembly import open_persistence, profile_scope
+
+    store = open_persistence(profile_scope(), eager=True)
+    try:
+        for session_id in ("portal-one", "portal-two"):
+            store.sessions.create(NewSession(
+                session_id=SessionId(session_id), source="api_server",
+                model_config={"_pd_portal_owner": {"employee_id": EMP_A, "artifact_session_id": session_id}}))
+            store.sessions.set_title(SessionId(session_id), "New chat")
+        assert store.sessions.get_title(SessionId("portal-one")) == "New chat"
+        assert store.sessions.get_title(SessionId("portal-two")) == "New chat"
+    finally:
+        store.close()
+    db = Path(tmp_path)  # store lives under the test HERMES_HOME
+    del db
+    from hermes_constants import get_hermes_home
+    conn = sqlite3.connect(Path(get_hermes_home()) / "state.db")
+    try:
+        sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'idx_sessions_title_unique'").fetchone()
+        assert sql and "_pd_portal_owner" in sql[0]
+        portal = conn.execute(
+            "SELECT name FROM sqlite_master WHERE name = 'idx_sessions_portal_title_unique'").fetchone()
+        assert portal is None
+    finally:
+        conn.close()
+    store = open_persistence(profile_scope(), eager=True)
+    store.close()
+    conn = sqlite3.connect(Path(get_hermes_home()) / "state.db")
+    try:
+        again = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'idx_sessions_title_unique'").fetchone()
+        assert again == sql
+    finally:
+        conn.close()
+
+
