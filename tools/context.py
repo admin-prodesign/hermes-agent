@@ -273,6 +273,9 @@ def tool_dispatch_refusal(tool_name: str, agent: Any = None) -> tuple[Optional[s
     """Hosted refusal first, then the scoped portal allowlist. ``(message, error_type)``."""
     if message := hosted_tool_refusal(tool_name):
         return message, "hosted_tool_refused"
+    if agent is not None:
+        from gateway.portal_turn_scope import note_portal_dispatch_agent  # health: allow PLC0415 -- turn scope imports tool modules
+        note_portal_dispatch_agent(agent)
     from tools.portal_allowlist import portal_tool_refusal  # health: allow PLC0415 -- allowlist imports gateway identity
     if message := portal_tool_refusal(tool_name, agent):
         return message, "portal_tool_refused"

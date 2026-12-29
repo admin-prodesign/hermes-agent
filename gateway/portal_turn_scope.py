@@ -8,26 +8,29 @@ and cleared with the session environment so it cannot leak into a later turn.
 from __future__ import annotations
 
 import logging
-from contextvars import ContextVar, Token
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
 from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
 from gateway.platforms.api_server_portal_identity import (
-    CallerIdentity, PortalTurnRefused, artifact_session_id_for, restore_caller)
+    CallerIdentity, PortalTurnRefused, artifact_session_id_for, load_user_policy,
+    load_portal_settings_from_config, portal_owner_marker, resolve_and_authorize,
+    restore_caller, scoped_portal_toolsets)
 from gateway.session_context import get_session_env
 from tools.portal_allowlist import (
-    activate_portal_allowlist, clear_portal_allowlist, portal_tool_allowlist)
+    _active, activate_portal_allowlist, clear_portal_allowlist, portal_tool_allowlist)
 from tools.session_search_portal import (
     config_scoping_on, employee_for_session, session_row_missing)
+from tools.toolsets import resolve_toolset
 
 logger = logging.getLogger(__name__)
 
 _SCOPE: ContextVar[Optional[PortalTurnScope]] = ContextVar(
     "portal_turn_scope", default=None)
-_RESET: ContextVar[Optional[tuple[Token, Token, Token]]] = ContextVar(
-    "portal_turn_scope_reset", default=None)
+_DISPATCH_REBOUND: ContextVar[bool] = ContextVar(
+    "portal_turn_scope_dispatch_rebound", default=False)
 
 
 @dataclass(frozen=True)
@@ -44,14 +47,38 @@ def current_portal_turn_scope() -> Optional[PortalTurnScope]:
 
 
 def stamp_portal_agent(agent: Any) -> Any:
-    """Record the bound allowlist on *agent* so dispatch can refuse without context."""
+    """Record the bound scope on *agent*. An ordinary agent is left untouched."""
     scope = current_portal_turn_scope()
-    if scope is None:
-        if hasattr(agent, "_portal_allowlist"):
-            delattr(agent, "_portal_allowlist")
+    if scope is None or agent is None:
         return agent
     agent._portal_allowlist = scope.allowlist
+    agent._portal_turn_scope = scope
     return agent
+
+
+def note_portal_dispatch_agent(agent: Any) -> None:
+    """Rebind a stamped agent's scope when this thread has no turn context.
+
+    An unstamped agent clears a dispatch rebind left on a reused worker thread.
+    """
+    if agent is None:
+        return
+    stamped = getattr(agent, "_portal_turn_scope", None)
+    if isinstance(stamped, PortalTurnScope):
+        if current_portal_turn_scope() is None:
+            _bind_scope(stamped)
+            _DISPATCH_REBOUND.set(True)
+        return
+    if stamped is None and _DISPATCH_REBOUND.get():
+        release_portal_dispatch_rebind()
+
+
+def release_portal_dispatch_rebind() -> None:
+    """Drop a scope that dispatch rebound for one tool call."""
+    if not _DISPATCH_REBOUND.get():
+        return
+    _DISPATCH_REBOUND.set(False)
+    reset_portal_turn_scope()
 
 
 def bind_portal_turn_scope(
@@ -69,22 +96,27 @@ def bind_portal_turn_scope(
     scoped_api = platform_name == "api_server" and config_scoping_on(user_config)
     employee = ""
     row = None
+    unresolved = False
     if persistence is not None and sid:
         try:
             row = persistence.sessions.get(sid)
             employee = employee_for_session(persistence, sid)
+            if scoped_api:
+                unresolved = session_row_missing(persistence, sid)
         except Exception as exc:
             if scoped_api or _marked_hint(row):
                 raise PortalTurnRefused("portal session owner could not be resolved") from exc
-            logger.exception("portal turn scope session lookup failed")
+            logger.debug("portal turn scope session lookup failed", exc_info=True)
             return None
-    unresolved = persistence is None or not sid or session_row_missing(persistence, sid)
+    elif scoped_api:
+        unresolved = True
     if not employee:
         if scoped_api and unresolved:
             raise PortalTurnRefused("portal session owner could not be resolved")
         return None
-    mattermost_id = _resolve_mattermost_id(employee, user_config)
-    if not mattermost_id:
+    settings = load_portal_settings_from_config(user_config if isinstance(user_config, dict) else {})
+    mattermost_id = _resolve_mattermost_id(employee, row, settings)
+    if settings.policy_bridge and not mattermost_id:
         raise PortalTurnRefused("portal session owner is not authorized")
     artifact_id = _artifact_id(row, sid)
     try:
@@ -94,31 +126,20 @@ def bind_portal_turn_scope(
     allowlist = narrowed_portal_allowlist(user_config if isinstance(user_config, dict) else {})
     if not allowlist:
         raise PortalTurnRefused("portal tool allowlist is empty")
-    caller = CallerIdentity(employee_id=employee, mattermost_user_id=mattermost_id)
     scope = PortalTurnScope(
         employee_id=employee, mattermost_user_id=mattermost_id,
         artifact_session_id=artifact_id, artifact_root=root, allowlist=allowlist)
-    caller_token = _caller_token(caller)
-    allow_token = _allow_token(allowlist)
-    scope_token = _SCOPE.set(scope)
-    _RESET.set((scope_token, caller_token, allow_token))
+    _bind_scope(scope)
     return scope
 
 
 def reset_portal_turn_scope() -> None:
     """Clear the turn scope, caller, and allowlist. Safe to call more than once."""
-    tokens = _RESET.get()
-    _RESET.set(None)
+    _DISPATCH_REBOUND.set(False)
     try:
-        if tokens is not None:
-            scope_token, caller_token, allow_token = tokens
-            _SCOPE.reset(scope_token)
-            _restore_caller_token(caller_token)
-            _restore_allow_token(allow_token)
-        else:
-            _SCOPE.set(None)
-            restore_caller(None)
-            clear_portal_allowlist()
+        _SCOPE.set(None)
+        restore_caller(None)
+        clear_portal_allowlist()
     except Exception:
         logger.exception("portal turn scope reset failed")
         _SCOPE.set(None)
@@ -128,9 +149,6 @@ def reset_portal_turn_scope() -> None:
 
 def narrowed_portal_allowlist(user_config: dict[str, Any]) -> frozenset[str]:
     """Default allowlist, narrowed by an explicit api_server toolset list."""
-    from gateway.platforms.api_server_portal_identity import scoped_portal_toolsets
-    from tools.toolsets import resolve_toolset
-
     names = set(portal_tool_allowlist(user_config))
     toolsets = scoped_portal_toolsets(user_config, activate=False)
     allowed: set[str] = set()
@@ -140,6 +158,14 @@ def narrowed_portal_allowlist(user_config: dict[str, Any]) -> frozenset[str]:
     if toolsets:
         kept.update({"tool_search", "tool_describe", "tool_call"} & names)
     return frozenset(kept)
+
+
+def _bind_scope(scope: PortalTurnScope) -> None:
+    restore_caller(CallerIdentity(
+        employee_id=scope.employee_id, mattermost_user_id=scope.mattermost_user_id))
+    activate_portal_allowlist()
+    _active.set(scope.allowlist)
+    _SCOPE.set(scope)
 
 
 def _marked_hint(row: Any) -> bool:
@@ -154,33 +180,31 @@ def _artifact_id(row: Any, session_id: str) -> str:
     return artifact_session_id_for(payload, session_id)
 
 
-def _resolve_mattermost_id(employee_id: str, user_config: Any) -> str:
-    from gateway.platforms.api_server_portal_identity import (
-        CallerIdentity, load_portal_settings_from_config, resolve_and_authorize)
-    settings = load_portal_settings_from_config(user_config if isinstance(user_config, dict) else {})
+def _resolve_mattermost_id(employee_id: str, row: Any, settings: Any) -> str:
+    """Return a genuine policy-cache Mattermost id, or ``""``.
+
+    The stored marker id is re-authorized. A lookup by employee id is only a
+    fallback for markers written before the id was stored. The employee id is
+    never substituted when the cache has no match.
+    """
+    marker = portal_owner_marker({"model_config": dict(getattr(row, "model_config", None) or {})})
+    stored = str(marker.get("mattermost_user_id") or "").strip()
+    if stored:
+        return stored if _authorized_mattermost_id(stored, settings) else ""
     resolved, err = resolve_and_authorize(
         CallerIdentity(employee_id=employee_id), settings, authorize=settings.policy_bridge)
     if err is not None or not resolved:
         return ""
+    if not load_user_policy(settings, resolved).get("found"):
+        return ""
     return str(resolved)
 
 
-def _caller_token(caller: CallerIdentity) -> Token:
-    from gateway.platforms.api_server_portal_identity import _caller_identity
-    return _caller_identity.set(caller)
-
-
-def _allow_token(allowlist: frozenset[str]) -> Token:
-    from tools.portal_allowlist import _active
-    activate_portal_allowlist()
-    return _active.set(allowlist)
-
-
-def _restore_caller_token(token: Token) -> None:
-    from gateway.platforms.api_server_portal_identity import _caller_identity
-    _caller_identity.reset(token)
-
-
-def _restore_allow_token(token: Token) -> None:
-    from tools.portal_allowlist import _active
-    _active.reset(token)
+def _authorized_mattermost_id(user_id: str, settings: Any) -> bool:
+    policy = load_user_policy(settings, user_id)
+    if not policy.get("found"):
+        return False
+    if settings.policy_bridge and (
+            policy.get("active") is False or str(policy.get("decision") or "").startswith("deny")):
+        return False
+    return True

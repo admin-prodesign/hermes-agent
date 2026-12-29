@@ -622,9 +622,20 @@ def artifact_session_id_for(session: Mapping[str, Any] | None, session_id: str) 
     return marked or session_id
 
 
-def portal_owner_config(employee_id: str, session_id: str, existing: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+def portal_owner_config(
+    employee_id: str, session_id: str, existing: Optional[Mapping[str, Any]] = None,
+    mattermost_user_id: str = "",
+) -> dict[str, Any]:
     config = dict(existing or {})
-    config[PORTAL_OWNER_KEY] = {"employee_id": employee_id, "artifact_session_id": session_id}
+    prior = config.get(PORTAL_OWNER_KEY)
+    prior_id = ""
+    if isinstance(prior, dict):
+        prior_id = str(prior.get("mattermost_user_id") or "").strip()
+    marker = {"employee_id": employee_id, "artifact_session_id": session_id}
+    stored = str(mattermost_user_id or prior_id).strip()
+    if stored:
+        marker["mattermost_user_id"] = stored
+    config[PORTAL_OWNER_KEY] = marker
     return config
 
 
@@ -673,8 +684,12 @@ def portal_fork_fields(adapter: Any, source: Mapping[str, Any], fork_id: str) ->
         return {}
     marker = portal_owner_marker(source)
     employee_id = str(marker.get("employee_id") or owner["user_id"])
-    config = portal_owner_config(employee_id, fork_id, source.get("model_config") if isinstance(source.get("model_config"), dict) else None)
     caller = current_caller()
+    stored_id = str(marker.get("mattermost_user_id") or (caller.mattermost_user_id if caller is not None else "") or "")
+    config = portal_owner_config(
+        employee_id, fork_id,
+        source.get("model_config") if isinstance(source.get("model_config"), dict) else None,
+        mattermost_user_id=stored_id)
     if caller is not None:
         from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
         ensure_session_artifact_root(caller.employee_id, fork_id)
@@ -689,10 +704,20 @@ def bind_caller_from_session(adapter: Any, session: Mapping[str, Any] | None) ->
     employee_id = str(marker.get("employee_id") or "").strip()
     if not employee_id:
         raise PortalTurnRefused("portal session has no owner marker")
-    identity = CallerIdentity(employee_id=employee_id)
+    stored = str(marker.get("mattermost_user_id") or "").strip()
+    identity = CallerIdentity(employee_id=employee_id, mattermost_user_id=stored)
     settings = load_portal_settings(adapter)
-    resolved, err = resolve_and_authorize(identity, settings)
-    if err is not None or not resolved:
+    resolved = stored or resolve_policy_user_id(identity, settings)
+    if stored:
+        policy = load_user_policy(settings, stored)
+        if settings.policy_bridge and (
+                not policy.get("found") or policy.get("active") is False
+                or str(policy.get("decision") or "").startswith("deny")):
+            raise PortalTurnRefused("portal session owner is not authorized")
+        resolved = stored if policy.get("found") else ""
+    elif resolved == employee_id and not load_user_policy(settings, resolved).get("found"):
+        resolved = ""
+    if settings.policy_bridge and not resolved:
         raise PortalTurnRefused("portal session owner is not authorized")
     bound = CallerIdentity(employee_id=employee_id, mattermost_user_id=resolved)
     _caller_identity.set(bound)
@@ -831,7 +856,10 @@ async def create_owned_session(adapter: Any, *, session_id: str, source: str, mo
     if store is None:
         return adapter._session_db_unavailable()
     sessions = store.aio.sessions
-    config = portal_owner_config(owner["user_id"], session_id, model_config)
+    caller = current_caller()
+    config = portal_owner_config(
+        owner["user_id"], session_id, model_config,
+        mattermost_user_id=caller.mattermost_user_id if caller is not None else "")
     try:
         created = await sessions.create_exclusive(
             SessionId(session_id), source=source, model=model_name, model_config=config,

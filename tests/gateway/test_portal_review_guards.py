@@ -209,6 +209,8 @@ def test_stamped_agent_refuses_without_context_and_lookup_errors_refuse(monkeypa
         raise RuntimeError("caller lookup failed")
 
     monkeypatch.setattr("gateway.platforms.api_server_portal_identity.current_caller", boom)
+    assert portal_tool_refusal("terminal") is None
+    activate_portal_allowlist({})
     assert portal_tool_refusal("terminal")
 
 
@@ -266,3 +268,128 @@ def test_gateway_run_imports_when_aiohttp_is_missing(tmp_path):
         [sys.executable, "-c", "import gateway.run"],
         cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+def test_portal_turn_scope_reset_clears_allowlist_after_one_reset():
+    from gateway.platforms.api_server_portal_identity import current_caller
+    from gateway.portal_turn_scope import (
+        bind_portal_turn_scope, current_portal_turn_scope, reset_portal_turn_scope)
+    from persistence_assembly import open_persistence, profile_scope
+    from tools.portal_allowlist import current_portal_allowlist
+
+    home = Path(os.environ["HERMES_HOME"])
+    _write_policy(home)
+    store = open_persistence(profile_scope(), eager=True)
+    try:
+        store.sessions.create(NewSession(
+            session_id=SessionId("portal-reset-once"), source="api_server",
+            model_config={"_pd_portal_owner": {
+                "employee_id": EMP_A, "artifact_session_id": "portal-reset-once",
+                "mattermost_user_id": MM_A}}))
+        bind_portal_turn_scope(store, "portal-reset-once", _scoped_config(home), platform="api_server")
+    finally:
+        store.close()
+    assert current_portal_turn_scope() is not None
+    assert current_caller() is not None
+    assert current_portal_allowlist() is not None
+    reset_portal_turn_scope()
+    assert current_portal_turn_scope() is None
+    assert current_caller() is None
+    assert current_portal_allowlist() is None
+    assert portal_tool_refusal("terminal") is None
+
+
+def test_stamped_agent_rebinds_dispatch_and_is_never_unstamped():
+    from gateway.portal_turn_scope import (
+        bind_portal_turn_scope, current_portal_turn_scope, note_portal_dispatch_agent,
+        release_portal_dispatch_rebind, reset_portal_turn_scope, stamp_portal_agent)
+    from persistence_assembly import open_persistence, profile_scope
+    from tools.context import tool_dispatch_refusal
+    from tools.portal_artifact_tools import portal_artifact_write
+
+    home = Path(os.environ["HERMES_HOME"])
+    _write_policy(home)
+    store = open_persistence(profile_scope(), eager=True)
+    try:
+        store.sessions.create(NewSession(
+            session_id=SessionId("portal-stamp"), source="api_server",
+            model_config={"_pd_portal_owner": {
+                "employee_id": EMP_A, "artifact_session_id": "portal-stamp",
+                "mattermost_user_id": MM_A}}))
+        bind_portal_turn_scope(store, "portal-stamp", _scoped_config(home), platform="api_server")
+    finally:
+        store.close()
+    agent = SimpleNamespace()
+    stamp_portal_agent(agent)
+    ordinary = SimpleNamespace()
+    reset_portal_turn_scope()
+    stamp_portal_agent(agent)
+    stamp_portal_agent(ordinary)
+    assert isinstance(agent._portal_allowlist, frozenset)
+    assert not hasattr(ordinary, "_portal_allowlist")
+    assert current_portal_turn_scope() is None
+    assert tool_dispatch_refusal("terminal", agent)[0]
+    note_portal_dispatch_agent(agent)
+    written = json.loads(portal_artifact_write("stamp.md", "kept"))
+    release_portal_dispatch_rebind()
+    assert written["success"] is True
+    assert (home / "artifacts" / "portal-sessions" / EMP_A / "portal-stamp" / "stamp.md").read_text() == "kept"
+    assert current_portal_turn_scope() is None
+
+
+def test_stored_mattermost_id_is_reauthorized_and_missing_match_stays_empty():
+    from gateway.portal_turn_scope import bind_portal_turn_scope, current_portal_turn_scope, reset_portal_turn_scope
+    from persistence_assembly import open_persistence, profile_scope
+    from tools.portal_company_reads import _bound_mattermost_id
+
+    home = Path(os.environ["HERMES_HOME"])
+    _write_policy(home)
+    store = open_persistence(profile_scope(), eager=True)
+    try:
+        store.sessions.create(NewSession(
+            session_id=SessionId("portal-mm"), source="api_server",
+            model_config={"_pd_portal_owner": {
+                "employee_id": "portal-alice", "artifact_session_id": "portal-mm",
+                "mattermost_user_id": MM_A}}))
+        scope = bind_portal_turn_scope(store, "portal-mm", _scoped_config(home), platform="api_server")
+        assert scope is not None and scope.mattermost_user_id == MM_A
+        assert _bound_mattermost_id() == MM_A
+        reset_portal_turn_scope()
+        store.sessions.create(NewSession(
+            session_id=SessionId("portal-miss"), source="api_server",
+            model_config={"_pd_portal_owner": {
+                "employee_id": "nobody", "artifact_session_id": "portal-miss"}}))
+        missed = bind_portal_turn_scope(
+            store, "portal-miss", _scoped_config(home, bridge=False), platform="api_server")
+        assert missed is not None and missed.mattermost_user_id == ""
+        assert _bound_mattermost_id() == ""
+        reset_portal_turn_scope()
+        try:
+            bind_portal_turn_scope(store, "portal-miss", _scoped_config(home), platform="api_server")
+        except Exception as exc:
+            assert "not authorized" in str(exc)
+        else:
+            raise AssertionError("bridge-on turn accepted a missing policy match")
+    finally:
+        reset_portal_turn_scope()
+        store.close()
+    assert current_portal_turn_scope() is None
+
+
+def _scoped_config(home: Path, *, bridge: bool = True) -> dict:
+    return {"platforms": {"api_server": {
+        "require_caller_identity": True,
+        "pd_one_policy_bridge": bridge,
+        "pd_one_hermes_policy_root": str(home),
+        "pd_one_policy_cache_users": str(home / "policy-cache" / "mattermost" / "users"),
+        "pd_one_portal_company_reads": True,
+    }}}
+
+
+def _write_policy(home: Path) -> None:
+    cache = home / "policy-cache" / "mattermost" / "users"
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / f"{MM_A}.json").write_text(json.dumps({
+        "found": True, "active": True, "decision": "allow_dm",
+        "mattermostUserId": MM_A, "mattermostEmail": "alice@example.test",
+    }), encoding="utf-8")

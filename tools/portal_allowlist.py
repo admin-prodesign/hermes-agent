@@ -110,7 +110,7 @@ def portal_tool_refusal(tool_name: str, agent: Any = None) -> Optional[str]:
     if isinstance(stamped, (set, frozenset)):
         allowed = frozenset(stamped) if allowed is None else allowed & frozenset(stamped)
     if allowed is None:
-        if _portal_caller_lookup_failed():
+        if _portal_turn_active() and _portal_caller_lookup_failed():
             return f"{str(tool_name or '').strip() or 'tool'} is not available on a scoped portal turn"
         return None
     raw = str(tool_name or "").strip()
@@ -158,7 +158,7 @@ def _portal_caller_bound() -> bool:
         from gateway.platforms.api_server_portal_identity import current_caller  # health: allow PLC0415 -- portal identity imports tool modules
         return current_caller() is not None
     except Exception:
-        logger.exception("portal caller lookup failed")
+        logger.debug("portal caller lookup failed", exc_info=True)
         return False
 
 
@@ -167,9 +167,21 @@ def _portal_caller_lookup_failed() -> bool:
         from gateway.platforms.api_server_portal_identity import current_caller  # health: allow PLC0415 -- portal identity imports tool modules
         current_caller()
     except Exception:
-        logger.exception("portal caller lookup failed")
+        logger.debug("portal caller lookup failed", exc_info=True)
         return True
     return False
+
+
+def _portal_turn_active() -> bool:
+    """True when this context already carries a portal allowlist or turn scope."""
+    if _active.get() is not None:
+        return True
+    try:
+        from gateway.portal_turn_scope import current_portal_turn_scope  # health: allow PLC0415 -- turn scope imports the allowlist
+        return current_portal_turn_scope() is not None
+    except Exception:
+        logger.debug("portal turn scope lookup failed", exc_info=True)
+        return False
 
 
 def _api_server_extra(raw: dict[str, Any]) -> dict[str, Any]:

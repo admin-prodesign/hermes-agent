@@ -8,7 +8,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-EMP_A = "emp-alice"
+EMP_A = "portal-alice"
 MM_A = "mmAliceUserId000000000001"
 API_KEY = "portal-authority-key"
 SHEET = "sheetDriveId01"
@@ -81,9 +81,9 @@ def _write_policy(cache: Path) -> None:
     (cache / f"{MM_A}.json").write_text(json.dumps({
         "schema": "pd-one.mattermost-policy-resolution.v1",
         "found": True, "active": True, "decision": "allow_dm", "dmEnabled": True,
-        "mattermostUserId": MM_A, "roles": ["employee"],
+        "mattermostUserId": MM_A, "mattermostEmail": "alice@example.test", "roles": ["employee"],
         "tools": {"reads": "allow", "writes": "never"},
-        "identity": {"appsheetPersonId": EMP_A, "nameEn": EMP_A},
+        "identity": {"nameEn": "Alice"},
     }), encoding="utf-8")
 
 
@@ -148,7 +148,11 @@ async def probe(peer):
     runner.adapters[Platform.API_SERVER] = adapter
     assert await adapter.connect()
     port = adapter._site._server.sockets[0].getsockname()[1]
-    headers = {"Authorization": f"Bearer {API_KEY}", "X-PD-Employee-Id": EMP_A}
+    headers = {
+        "Authorization": f"Bearer {API_KEY}",
+        "X-PD-Employee-Id": EMP_A,
+        "X-PD-Employee-Email": "alice@example.test",
+    }
 
     class Capture(BasePlatformAdapter):
         def __init__(self):
