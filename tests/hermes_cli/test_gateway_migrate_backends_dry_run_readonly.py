@@ -46,10 +46,14 @@ WantedBy=default.target
 # Not compared: main's passive update-check cache (written asynchronously on serve startup) and
 # SQLite WAL sidecars for ``shared-state.db`` (created and unlinked by the live serve process while
 # reading the shared store; ``shared-state.db`` itself remains strictly compared).
+# The same startup probe runs ``gh auth token`` when the child has no GitHub token. gh may then
+# record ``~/.local/state/gh/device-id`` after the snapshot, which is the probe's doing, not the
+# dry run's.
 _NOT_COMPARED = (
     Path("hermes-home", "source-checks"),
     Path("hermes-home", "shared-state.db-wal"),
     Path("hermes-home", "shared-state.db-shm"),
+    Path(".local"),
 )
 
 
