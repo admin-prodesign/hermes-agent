@@ -17,6 +17,7 @@ from typing import Optional
 
 from agent.hook_output_spill import spill_injected
 from cron import prompt_scan
+from cron.dependency_outage import outage_catch_up_enabled
 from cron.scheduler_failure_copy import script_failure_summary
 from terminal_backends.terminal_scope import terminal_env
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
@@ -350,7 +351,7 @@ def _run_time_line(job: Optional[dict] = None) -> str:
 
         keys = slot_env_for_job(job)
         instant = keys.get("HERMES_CRON_SCHEDULED_INSTANT")
-        if instant:
+        if instant and outage_catch_up_enabled():
             date_key, week_key = slot_date_and_week(instant, job)
             slot_line = (
                 f"[SCHEDULED SLOT: {instant}"

@@ -1439,7 +1439,7 @@ cron:
   catch_up_outage: true   # default: false
 ```
 
-Or run `hermes config set cron.catch_up_outage true`. While it is off, a dependency failure is not marked and recovery does not re-run anything, so enabling it later does not replay a backlog from the off period.
+Or run `hermes config set cron.catch_up_outage true`. While it is off, a dependency failure is not marked and recovery does not re-run anything, so enabling it later does not replay a backlog from the off period. Agent prompts also stay unchanged: the `[SCHEDULED SLOT: ...]` line is added only while the switch is on.
 
 With it on, a run that fails because DNS, the network, Google (`gog`), Bitwarden (`bws`) or Mattermost cannot be reached is marked pending instead of being dropped after the alert. A recovery check every few minutes re-runs pending jobs one at a time once those dependencies answer. Ordinary script errors are not marked. Jobs that fire fewer than twice a day are never paused for this, and a paused job stays paused. Recovery gives up after five attempts or 24 hours, logs a warning, and leaves the job scheduled.
 

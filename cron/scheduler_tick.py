@@ -10,9 +10,9 @@ from cron.constants import is_recurring
 from cron.recovery_check import (
     _record_recovery_attempt,
     maybe_select_recovery_job,
+    maybe_sweep_stale_catch_up_marks,
     process_catch_up_job,
     set_recovery_in_flight,
-    sweep_stale_catch_up_marks,
 )
 
 logger = logging.getLogger("cron.scheduler")
@@ -102,7 +102,7 @@ def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
     except Exception as _legacy_exc:
         _sched.logger.warning("Legacy Bot Chat pending drain failed: %s", _legacy_exc, exc_info=True)
     _sched._maybe_reap_dead_owners()
-    sweep_stale_catch_up_marks()
+    maybe_sweep_stale_catch_up_marks()
 
 
 def _tick_admitted(
@@ -268,9 +268,10 @@ def _submit_recovery_job(_sched, job, pool, adapters, loop, verbose):
         finally:
             set_recovery_in_flight(False)
 
-    _record_recovery_attempt(job)
     set_recovery_in_flight(True)
     fut = _sched._submit_with_guard(job, pool, _process)
     if fut is None:
         set_recovery_in_flight(False)
+        return None
+    _record_recovery_attempt(job)
     return fut

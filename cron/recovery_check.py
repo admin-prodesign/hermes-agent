@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import logging
 import socket
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
+from agent.memory_provider import spawn_context_thread
 from agent.secret_sources.bitwarden import find_bws, validate_server_url
 from cron.dependency_outage import (
     catch_up_mark_ready,
@@ -59,6 +60,10 @@ Dispatch = Callable[[dict[str, Any], str], bool]
 # At most one recovery run in flight per process. The tick sets this when it
 # submits and clears it when the future finishes.
 _recovery_inflight = False
+# Hung probe threads, keyed by probe name. A later check must not start another
+# thread for a probe that is still blocked (getaddrinfo during an outage).
+_hung_probes: dict[str, threading.Thread] = {}
+_hung_lock = threading.Lock()
 
 
 def recovery_in_flight() -> bool:
@@ -97,17 +102,50 @@ def _stamp_recovery(now: Optional[datetime] = None) -> None:
     _write_marker(_MARKER_NAME, _now(now).isoformat(), ".recovery_")
 
 
-def _call_with_timeout(fn: Callable[[], Any], timeout: float) -> Any:
-    """Run *fn* with a hard timeout. A hang counts as failure."""
+def _probe_still_hung(name: str) -> bool:
+    with _hung_lock:
+        thread = _hung_probes.get(name)
+        if thread is None:
+            return False
+        if thread.is_alive():
+            return True
+        _hung_probes.pop(name, None)
+        return False
+
+
+def _call_with_timeout(fn: Callable[[], Any], timeout: float, *, name: str = "probe") -> Any:
+    """Run *fn* with a hard timeout. A hang counts as failure and is abandoned.
+
+    The waiter does not join the worker: a stuck ``getaddrinfo`` must not hold
+    the tick lock. A probe that is still hung is not started again.
+    """
     if timeout <= 0:
         return None
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        fut = pool.submit(fn)
+    if _probe_still_hung(name):
+        logger.info("Cron recovery probe %s is still hung; not starting another", name)
+        return None
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def _run() -> None:
         try:
-            return fut.result(timeout=timeout)
+            box["value"] = fn()
         except Exception:
-            logger.info("Cron recovery probe timed out or failed", exc_info=True)
+            logger.info("Cron recovery probe %s failed", name, exc_info=True)
+            box["failed"] = True
+        finally:
+            done.set()
+
+    thread = spawn_context_thread(_run, name=f"cron-recovery-{name}", daemon=True)
+    thread.start()
+    if done.wait(timeout):
+        if box.get("failed"):
             return None
+        return box.get("value")
+    with _hung_lock:
+        _hung_probes[name] = thread
+    logger.info("Cron recovery probe %s timed out after %.1fs", name, timeout)
+    return None
 
 
 def _scoped_secret(name: str) -> str:
@@ -116,7 +154,8 @@ def _scoped_secret(name: str) -> str:
 
 
 def _probe_dns() -> bool:
-    resolved = _call_with_timeout(lambda: socket.getaddrinfo("dns.google", 443), _PROBE_CONNECT_SECONDS)
+    resolved = _call_with_timeout(
+        lambda: socket.getaddrinfo("dns.google", 443), _PROBE_CONNECT_SECONDS, name="dns-resolve")
     return bool(resolved)
 
 
@@ -235,7 +274,7 @@ def probes_pass(
             logger.info("Cron recovery probes exceeded the %ss budget", budget)
             return False
         try:
-            ok = bool(_call_with_timeout(probe, remaining))
+            ok = bool(_call_with_timeout(probe, remaining, name=name))
         except Exception:
             logger.info("Cron recovery probe %s failed", name, exc_info=True)
             return False
@@ -253,10 +292,23 @@ def sweep_stale_catch_up_marks(now: Optional[datetime] = None) -> None:
     """Expire or give up marks, and drop marks whose job is now ``skip``."""
     current = _now(now)
     for job in list_jobs(include_disabled=True):
-        stored = dict(job)
-        changed = drop_catch_up_if_skipped(stored) or expire_or_give_up_catch_up(stored, current)
-        if changed:
-            _persist_job_fields(job["id"], pending_catch_up=stored.get("pending_catch_up"))
+        try:
+            stored = dict(job)
+            changed = drop_catch_up_if_skipped(stored) or expire_or_give_up_catch_up(stored, current)
+            if changed:
+                _persist_job_fields(job["id"], pending_catch_up=stored.get("pending_catch_up"))
+        except Exception:
+            logger.warning(
+                "Cron catch-up housekeeping skipped job '%s'",
+                job.get("name", job.get("id")), exc_info=True)
+
+
+def maybe_sweep_stale_catch_up_marks(now: Optional[datetime] = None) -> None:
+    """Housekeeping hook: never raises into the tick."""
+    try:
+        sweep_stale_catch_up_marks(now)
+    except Exception:
+        logger.warning("Cron catch-up housekeeping failed", exc_info=True)
 
 
 def _pending_jobs(now: Optional[datetime] = None) -> list[dict[str, Any]]:
@@ -432,9 +484,18 @@ def run_recovery_check(
 
 
 def _record_recovery_attempt(job: dict[str, Any], now: Optional[datetime] = None) -> None:
-    stored = dict(get_job(job["id"]) or job)
-    note_recovery_attempt(stored, now)
-    _persist_job_fields(job["id"], pending_catch_up=stored.get("pending_catch_up"))
+    """Count a submitted recovery try. A mark already settled by the run is left alone."""
+    with _jobs_lock():
+        jobs = load_jobs()
+        for stored in jobs:
+            if stored.get("id") != job.get("id"):
+                continue
+            pending = stored.get("pending_catch_up")
+            if not isinstance(pending, dict):
+                return
+            note_recovery_attempt(stored, now)
+            save_jobs(jobs)
+            return
 
 
 def maybe_run_recovery_check(**kwargs) -> int:
@@ -450,7 +511,7 @@ def maybe_select_recovery_job(**kwargs) -> Optional[tuple[dict[str, Any], str]]:
     """Tick hook: never raises into the scheduler loop."""
     try:
         if not outage_catch_up_enabled():
-            sweep_stale_catch_up_marks(kwargs.get("now"))
+            maybe_sweep_stale_catch_up_marks(kwargs.get("now"))
             return None
         return select_recovery_job(**kwargs)
     except Exception:

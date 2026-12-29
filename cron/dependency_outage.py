@@ -37,6 +37,8 @@ _DNS_NEEDLES = (
     "getaddrinfo failed",
     "no address associated with hostname",
     "no such host",
+    "eai_again",
+    "enotfound",
 )
 
 # Network-path failures that are not a resolver miss.
@@ -47,10 +49,14 @@ _NETWORK_NEEDLES = (
     "connection reset by peer",
     "connection reset",
     "dial tcp",
+    "failed to establish a new connection",
+    "client.timeout exceeded while awaiting headers",
+    "etimedout",
 )
 
 _REFUSED_NEEDLES = (
     "connection refused",
+    "econnrefused",
 )
 
 # Connection / read timeouts that already name the network operation.
@@ -85,7 +91,6 @@ _DEPENDENCY_UNREACHABLE = (
     "can't connect",
     "connection refused",
     "timed out",
-    "timeout",
     "name or service not known",
     "temporary failure in name resolution",
     "could not resolve",
@@ -117,6 +122,10 @@ _BACKOFF_BASE_SECONDS = 180
 _BACKOFF_CAP_SECONDS = 3600
 
 _SCRIPT_EXIT = re.compile(r"^script exited with code\s+-?\d+\s*", re.IGNORECASE)
+# Go HTTP client errors name the verb and URL: Get "https://..." / Post "https://...".
+_HTTP_VERB_URL = re.compile(r'\b(?:get|post|put|patch|delete|head)\s+"https?://')
+# Standalone "timeout" is a failure word. "--timeout" and "timeout_seconds" are not.
+_STANDALONE_TIMEOUT = re.compile(r"(?<![\w-])timeout(?![\w-])")
 
 
 def outage_catch_up_enabled() -> bool:
@@ -171,12 +180,23 @@ def _timeout_is_network(text: str) -> bool:
     return _contains_any(text, _NETWORK_CONTEXT)
 
 
+def _context_deadline_is_network(text: str) -> bool:
+    """``context deadline exceeded`` counts only with an HTTP or network operation."""
+    if "context deadline exceeded" not in text:
+        return False
+    if _HTTP_VERB_URL.search(text):
+        return True
+    return "dial " in text or "lookup " in text
+
+
 def _dependency_outage_on_same_line(text: str) -> bool:
     for raw in text.splitlines() or [text]:
         line = raw.lower()
         if not any(pattern.search(line) for pattern in _DEPENDENCY_NAMES):
             continue
         if _contains_any(line, _DEPENDENCY_UNREACHABLE):
+            return True
+        if _STANDALONE_TIMEOUT.search(line):
             return True
     return False
 
@@ -185,6 +205,8 @@ def _network_outage(text: str) -> bool:
     if _contains_any(text, _DNS_NEEDLES + _NETWORK_NEEDLES + _REFUSED_NEEDLES):
         return True
     if _timeout_is_network(text):
+        return True
+    if _context_deadline_is_network(text):
         return True
     if "connecterror" in text or "connecttimeout" in text or "networkerror" in text:
         return True
@@ -337,7 +359,14 @@ def expire_or_give_up_catch_up(job: dict[str, Any], now: Optional[datetime] = No
     if not isinstance(pending, dict):
         return False
     current = now if now is not None else hermes_now()
-    attempts = int(pending.get("attempts") or 0)
+    try:
+        attempts = int(pending.get("attempts") or 0)
+    except (TypeError, ValueError):
+        logger.warning(
+            "Job '%s': pending catch-up has a malformed attempt count; dropping the mark",
+            job.get("name", job.get("id")))
+        job.pop("pending_catch_up", None)
+        return True
     marked = _parse_iso(pending.get("marked_at"))
     expired = marked is not None and (current - marked).total_seconds() >= CATCH_UP_EXPIRE_SECONDS
     exhausted = attempts >= MAX_CATCH_UP_ATTEMPTS
@@ -357,7 +386,14 @@ def note_recovery_attempt(job: dict[str, Any], now: Optional[datetime] = None) -
     if not pending:
         return
     current = now if now is not None else hermes_now()
-    attempts = int(pending.get("attempts") or 0) + 1
+    try:
+        attempts = int(pending.get("attempts") or 0) + 1
+    except (TypeError, ValueError):
+        logger.warning(
+            "Job '%s': pending catch-up has a malformed attempt count; dropping the mark",
+            job.get("name", job.get("id")))
+        job.pop("pending_catch_up", None)
+        return
     pending["attempts"] = attempts
     pending["last_attempt_at"] = current.isoformat()
     pending["next_attempt_at"] = (current + timedelta(seconds=backoff_seconds(attempts))).isoformat()

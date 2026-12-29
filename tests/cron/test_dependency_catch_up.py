@@ -7,6 +7,8 @@ dispatch, ledger dedupe, slot-key passing, and the rare-job never-pause rule.
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import timedelta
 
 import pytest
@@ -14,6 +16,7 @@ import pytest
 from cron import jobs
 from cron import recovery_check
 from cron import scheduler
+from cron.scheduler_prompt import _build_job_prompt
 from cron.dependency_outage import (
     MAX_CATCH_UP_ATTEMPTS,
     MAX_CATCH_UP_SLOTS,
@@ -63,6 +66,16 @@ def home(tmp_path, monkeypatch):
     "Script exited with code 1\nstderr:\nCould not resolve host: mattermost.local",
     "Script exited with code 1\nstderr:\nTraceback (most recent call last):\n"
     "  File \"job.py\", line 1, in <module>\nConnection timed out",
+    'Get "https://sheets.googleapis.com/v1/x": round trip base token source: '
+    'Post "https://oauth2.googleapis.com/token": context deadline exceeded '
+    "(Client.Timeout exceeded while awaiting headers)",
+    "Failed to establish a new connection",
+    "ECONNREFUSED",
+    "dial tcp 1.2.3.4:443: connect: ECONNREFUSED",
+    "read tcp: ETIMEDOUT",
+    "lookup api.bitwarden.com: EAI_AGAIN",
+    "getaddrinfo ENOTFOUND oauth2.googleapis.com",
+    'Post "https://oauth2.googleapis.com/token": context deadline exceeded',
 ])
 def test_classifier_counts_dependency_outages(error):
     assert is_transient_dependency_failure(error) is True
@@ -81,6 +94,10 @@ def test_classifier_counts_dependency_outages(error):
     "the request timed out waiting for the lock",
     "logging finished",
     "gog finished the export\nlater the printer timed out",
+    "gog usage: [--timeout]",
+    "bws --timeout: unknown flag",
+    "mattermost config: timeout_seconds must be int",
+    "context deadline exceeded",
     "",
     None,
 ])
@@ -611,3 +628,92 @@ def test_tick_reruns_a_failed_no_agent_script_once_with_the_slot_key(home, monke
 
     assert scheduler.tick(verbose=False, headless=True) == 0
     assert (home / "runs.txt").read_text(encoding="utf-8").splitlines() == lines
+
+
+def test_hung_probe_returns_within_the_budget_and_does_not_start_another():
+    release = threading.Event()
+    starts = {"n": 0}
+
+    def _hang():
+        starts["n"] += 1
+        release.wait(30)
+        return True
+
+    try:
+        started = time.monotonic()
+        assert recovery_check.probes_pass({"hang": _hang}, budget=0.4) is False
+        assert time.monotonic() - started < 2
+        assert starts["n"] == 1
+
+        started = time.monotonic()
+        assert recovery_check.probes_pass({"hang": _hang}, budget=0.4) is False
+        assert time.monotonic() - started < 2
+        assert starts["n"] == 1
+    finally:
+        release.set()
+
+
+def test_tick_housekeeping_survives_a_malformed_mark_with_the_switch_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "config.yaml").write_text("cron:\n  catch_up_outage: false\n", encoding="utf-8")
+    (tmp_path / "scripts" / "ok.py").write_text("print('ok')\n", encoding="utf-8")
+    monkeypatch.setattr(scheduler, "_hermes_home", tmp_path)
+    monkeypatch.setattr(scheduler, "_sweep_mcp_orphans", lambda: None)
+    scheduler._running_job_ids.clear()
+
+    with jobs.use_cron_store(tmp_path / "cron"):
+        job = jobs.create_job(
+            prompt=None, schedule="every 1h", name="ok", script="ok.py",
+            no_agent=True, deliver="local")
+        parked = (jobs._hermes_now() - timedelta(seconds=5)).replace(microsecond=0).isoformat()
+        stored = jobs.load_jobs()
+        stored[0]["next_run_at"] = parked
+        stored[0]["pending_catch_up"] = {
+            "slots": ["2026-12-27T09:00:00+00:00"],
+            "attempts": "nope",
+            "marked_at": "not-a-date",
+        }
+        jobs.save_jobs(stored)
+
+        assert scheduler.tick(verbose=False, headless=True) == 1
+        assert jobs.get_job(job["id"])["last_status"] == "ok"
+
+
+def test_scheduled_slot_prompt_line_stays_off_until_the_outage_switch(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("cron:\n  catch_up_outage: false\n", encoding="utf-8")
+    job = {
+        "prompt": "brief",
+        "timezone": "UTC",
+        "_scheduled_instant": "2026-12-28T09:00:00+00:00",
+    }
+    prompt = _build_job_prompt(job)
+    assert prompt is not None
+    assert "[CURRENT RUN TIME:" in prompt
+    assert "[SCHEDULED SLOT:" not in prompt
+
+    (tmp_path / "config.yaml").write_text("cron:\n  catch_up_outage: true\n", encoding="utf-8")
+    prompt = _build_job_prompt(job)
+    assert prompt is not None
+    assert "[SCHEDULED SLOT: 2026-12-28T09:00:00+00:00 DATE 2026-12-28 WEEK 2026-W53]" in prompt
+
+
+def test_a_refused_recovery_submit_does_not_count_an_attempt(home, monkeypatch):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    stored = jobs.get_job(job["id"])
+    mark_pending_catch_up(stored, "2026-12-27T09:00:00+00:00", error="dns")
+    jobs.update_job(job["id"], {
+        "pending_catch_up": stored["pending_catch_up"],
+        "next_run_at": (jobs._hermes_now() + timedelta(hours=1)).isoformat(),
+    })
+    monkeypatch.setattr(scheduler, "_hermes_home", home)
+    monkeypatch.setattr(scheduler, "_sweep_mcp_orphans", lambda: None)
+    monkeypatch.setattr(recovery_check, "probes_pass", lambda *_a, **_k: True)
+    monkeypatch.setattr(scheduler, "_submit_with_guard", lambda *_a, **_k: None)
+    scheduler._running_job_ids.clear()
+
+    assert scheduler.tick(verbose=False, headless=False) == 0
+    pending = jobs.get_job(job["id"]).get("pending_catch_up")
+    assert isinstance(pending, dict)
+    assert int(pending.get("attempts") or 0) == 0

@@ -42,6 +42,8 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   `pending_catch_up` (`cron/dependency_outage.py`); `cron/recovery_check.py` probes those
   dependencies every few minutes and dispatches owed slots one at a time through the normal
   claim and executions ledger. The feature stays off until `cron.catch_up_outage` is true.
+  Probe timeouts are hard limits: a hung lookup is abandoned and is not started again
+  while that thread is still blocked.
   Jobs that fire fewer than twice a day are never paused for this, and a paused job is never
   unpaused. Recovery is bounded (five attempts, 24h expiry, queue cap 8) and never pauses.
 - **A pinned `timezone` owns the whole path, not just the compute.** `compute_next_run` resolves
