@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
-from gateway.platforms.api_server_portal_identity import current_caller
+from gateway.platforms.api_server_portal_identity import artifact_session_id_for, current_caller
+from gateway.portal_turn_scope import current_portal_turn_scope
 from gateway.session_context import get_session_env
+from persistence_assembly import open_persistence, profile_scope
 from tools.registry import registry
 
 _ALLOWED_SUFFIXES = frozenset({".md", ".html", ".csv", ".json", ".txt"})
@@ -32,11 +34,25 @@ def portal_artifact_tools_available() -> bool:
 
 
 def _session_root() -> Path:
+    scope = current_portal_turn_scope()
+    if scope is not None:
+        return scope.artifact_root
     caller = current_caller()
     session_id = str(get_session_env("HERMES_SESSION_ID", "") or "").strip()
     if caller is None or not session_id:
         raise ValueError("portal artifact root is unavailable")
-    return ensure_session_artifact_root(caller.employee_id, session_id)
+    return ensure_session_artifact_root(caller.employee_id, _artifact_session_id(session_id))
+
+
+def _artifact_session_id(session_id: str) -> str:
+    store = open_persistence(profile_scope())
+    try:
+        row = store.sessions.get(session_id)
+    finally:
+        store.close()
+    if row is None:
+        return session_id
+    return artifact_session_id_for({"model_config": dict(row.model_config or {})}, session_id)
 
 
 def _contained(root: Path, rel_path: str) -> Path:

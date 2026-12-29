@@ -53,3 +53,33 @@ def test_portal_turn_scope_reset_is_exception_safe():
     assert portal_tool_refusal("terminal") is None
 
 
+def test_artifact_tools_use_the_marker_artifact_root(tmp_path, monkeypatch):
+    from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
+    from persistence_assembly import open_persistence, profile_scope
+    from tools.portal_artifact_tools import portal_artifact_write
+
+    store = open_persistence(profile_scope(), eager=True)
+    try:
+        store.sessions.create(NewSession(
+            session_id=SessionId("tip-session"), source="api_server",
+            model_config={"_pd_portal_owner": {"employee_id": EMP_A, "artifact_session_id": "root-session"}}))
+    finally:
+        store.close()
+    restore_caller(CallerIdentity(employee_id=EMP_A, mattermost_user_id=MM_A))
+    activate_portal_allowlist({})
+    monkeypatch.setattr(
+        "tools.portal_artifact_tools.get_session_env",
+        lambda name, default="": "tip-session" if name == "HERMES_SESSION_ID" else default,
+    )
+    try:
+        written = json.loads(portal_artifact_write("kept.md", "kept"))
+        assert written["success"] is True
+        root = ensure_session_artifact_root(EMP_A, "root-session")
+        assert (root / "kept.md").read_text(encoding="utf-8") == "kept"
+        tip = Path(os.environ.get("HERMES_HOME", "")) 
+        assert not (tip / "artifacts" / "portal-sessions" / EMP_A / "tip-session" / "kept.md").exists()
+    finally:
+        restore_caller(None)
+        clear_portal_allowlist()
+
+
