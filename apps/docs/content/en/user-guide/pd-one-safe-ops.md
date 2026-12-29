@@ -259,9 +259,9 @@ AppSheet probe, row get, `pd_one_appsheet_hr_employee_patch`,
 the filter removes column values, not prose.
 
 `pd_one_hr_private_lookup` is the only path that returns those columns, and
-only when the bound Mattermost session is an HR or admin DM, or a channel
-whose human members all have those roles. The destination is not a model
-argument.
+only when the bound destination is an HR or admin DM, or a channel whose
+human members all have those roles. A parity portal turn follows that
+employee's Mattermost DM role. The destination is not a model argument.
 
 ## Cron scripts on the pdone profile
 

@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
+from gateway.portal_turn_scope import active_portal_scope
 from urllib.parse import urlsplit, urlunsplit
 from tools.results import spill_session_text
 from agent.subagents import config as delegate_tool_config
@@ -183,10 +183,7 @@ def _spill_summary_to_file(task_index: int, summary: str) -> Optional[str]:
         content = getattr(summary, "forced", summary)
         if _docker_session_isolation_enabled():
             return spill_session_text(content)
-        try:
-            scope = active_portal_scope()
-        except PortalScopeMissing:
-            scope = None
+        scope = active_portal_scope()
         if scope is not None and scope.parity:
             cache_dir = Path(scope.scratch_root) / "delegation"
         else:

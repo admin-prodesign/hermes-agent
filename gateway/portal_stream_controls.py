@@ -10,8 +10,14 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from gateway.portal_dm_parity import parity_enabled
+from gateway.pd_one_dm_identity import current_dm_authority
+from gateway.portal_dm_parity import portal_private_hr_text
 from tools.pd_one_hr_fields import filter_private_hr_text, text_has_private_hr_markers
+from tools.pd_one_safe_ops import session_destination_allows_private_hr
+
+# Session id -> (hr_only, chat_id). Recorded while the parity turn is bound,
+# because assistant.completed is emitted after that scope has been cleared.
+_COMPLETED_HR_RULE: dict[str, tuple[bool, str]] = {}
 
 _REFUSALS = {
     "portal session owner is not authorized": "portal_mattermost_id_missing",
@@ -27,19 +33,32 @@ _REFUSALS = {
 }
 
 
-def portal_stream_completed(text: str) -> str:
-    """Filter a finished parity reply after the turn scope has been cleared.
+def remember_portal_stream_hr_rule(session_id: str) -> None:
+    """Keep this parity turn's DM private-HR rule for the later completed event."""
+    sid = str(session_id or "").strip()
+    authority = current_dm_authority()
+    if not sid or authority is None or not authority.parity:
+        return
+    _COMPLETED_HR_RULE[sid] = (session_destination_allows_private_hr(), authority.chat_id)
+
+
+def portal_stream_completed(text: str, session_id: str = "") -> str:
+    """Filter a finished parity reply with the same DM rule as the deltas.
 
     Stream deltas are filtered while the turn is bound. ``assistant.completed``
-    is emitted later, so this applies the same private-HR rule from the parity
-    switch alone. Private HR lookup stays closed on a portal turn.
+    is emitted after that scope is cleared, so this uses the rule recorded for
+    the session. An HR or admin DM keeps private HR text; any other DM does not.
     """
     raw = str(text or "")
-    if not raw or not parity_enabled():
+    if not raw:
         return raw
+    rule = _COMPLETED_HR_RULE.get(str(session_id or "").strip())
+    if rule is None:
+        return portal_private_hr_text(raw)
     if not text_has_private_hr_markers(raw):
         return raw
-    return filter_private_hr_text(raw, hr_only=False)
+    hr_only, chat_id = rule
+    return filter_private_hr_text(raw, hr_only=hr_only, chat_id=chat_id)
 
 
 def portal_refusal_fields(response: Any) -> dict[str, Any]:

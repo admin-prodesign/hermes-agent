@@ -2,8 +2,9 @@
 
 ``cmd_appsheet_table_probe`` and every other read in this module drop the HRS
 denylist before the result is returned. Private columns are available only from
-``pd_one_hr_private_lookup``, and only when the bound Mattermost session — not
-a model argument — is an HR/admin DM or an all-HR channel.
+``pd_one_hr_private_lookup``, and only when the bound destination — not a
+model argument — is an HR/admin DM or an all-HR channel. A parity portal
+turn uses that employee's Mattermost DM role.
 """
 from __future__ import annotations
 

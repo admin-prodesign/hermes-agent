@@ -221,6 +221,10 @@ def bind_portal_turn_scope(
         artifact_session_id=artifact_id, artifact_root=root, allowlist=allowlist,
         parity=parity, scratch_root=scratch)
     _bind_scope(scope)
+    if parity:
+        # Stream controls import the DM rule, which reads this scope.
+        from gateway.portal_stream_controls import remember_portal_stream_hr_rule
+        remember_portal_stream_hr_rule(sid)
     return scope
 
 
