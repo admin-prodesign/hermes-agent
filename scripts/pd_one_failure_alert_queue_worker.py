@@ -28,6 +28,11 @@ from failure_autofix_admission_gate import decide as admit_failure_autofix
 from failure_autofix_admission_gate import record_verdict as record_failure_autofix_verdict
 from scripts.failure_autofix_first_pass import run_first_pass
 
+try:
+    from scripts.failure_autofix_page import demote_warning_only_triage_failure
+except ImportError:  # profile copy under ~/.hermes/scripts
+    from failure_autofix_page import demote_warning_only_triage_failure
+
 QUEUE = Path("/home/prodesign/.hermes/pd-one-failure-alerts/queue.jsonl")
 QUEUE_DIR = QUEUE.parent / "queue.d"
 PROCESSING_DIR = QUEUE.parent / "processing.d"
@@ -913,7 +918,8 @@ def main() -> int:
                                 ensure_ascii=False,
                             )
                         )
-                    outcome = parse_supervisor_outcome(triage_output, alert)
+                    parsed = parse_supervisor_outcome(triage_output, alert)
+                    outcome = dict(parsed)
                     if first.get("outcome"):
                         outcome["outcome"] = first.get("outcome")
                     if first.get("reason"):
@@ -925,6 +931,12 @@ def main() -> int:
                     outcome["triage_output"] = _clean_triage_text(triage_output)
                     if outcome.get("notify") and not outcome.get("notification_markdown"):
                         outcome["notification_markdown"] = outcome["triage_output"]
+                    outcome = demote_warning_only_triage_failure(
+                        alert,
+                        outcome,
+                        parsed=parsed,
+                        first_outcome=str(first.get("outcome") or ""),
+                    )
             except Exception as exc:
                 error = str(exc)
                 defer, deferred = _defer_supervisor_error(alert, error)

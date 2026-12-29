@@ -254,6 +254,40 @@ def critical_finding_keys(alert: dict[str, Any]) -> list[str]:
     return sorted(finding_key(item) for item in _critical_findings(alert))
 
 
+_KEEP_PAGE_OUTCOMES = frozenset({"fixed", "needs_input", "supervisor_failed"})
+
+
+def demote_warning_only_triage_failure(
+    alert: dict[str, Any],
+    outcome: dict[str, Any],
+    *,
+    parsed: dict[str, Any] | None = None,
+    first_outcome: str | None = None,
+) -> dict[str, Any]:
+    """Send warning-only triage/parse failures to digest_only without paging.
+
+    Critical batches keep today's notify/page behavior. Successful triage
+    outcomes (fixed / needs_input / supervisor_failed) stay unchanged even if
+    a later parse step failed.
+    """
+    if critical_finding_keys(alert):
+        return outcome
+    current = str(outcome.get("outcome") or "")
+    parsed_value = str((parsed or {}).get("outcome") or "")
+    first_value = str(first_outcome or "")
+    triage_failed = "triage_failed" in {current, parsed_value, first_value}
+    if not triage_failed:
+        return outcome
+    if current in _KEEP_PAGE_OUTCOMES:
+        return outcome
+    demoted = dict(outcome)
+    demoted["outcome"] = "digest_only"
+    demoted["notify"] = False
+    if not str(demoted.get("reason") or "").strip():
+        demoted["reason"] = "triage failed on a warning-only batch"
+    return demoted
+
+
 def critical_fingerprint(alert: dict[str, Any]) -> str:
     keys = critical_finding_keys(alert)
     if not keys:
