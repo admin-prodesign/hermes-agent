@@ -12,13 +12,22 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 logger = logging.getLogger(__name__)
 
 # Cap for exponential tick backoff during fd exhaustion (interval doubled per failure).
 _EMFILE_BACKOFF_MAX_SECONDS = 15 * 60
 DEFAULT_MISFIRE_GRACE_MINUTES = 10
+
+
+class _FireClaimKwargs(TypedDict, total=False):
+    """Keyword args ``claim_fire`` may pass through to ``claim_job_for_fire``."""
+
+    return_job: bool
+    force: bool
+    manual: bool
+    occurrence: str
 
 
 # Cap for the exponential tick backoff applied while consecutive ticks fail with fd exhaustion
@@ -224,7 +233,7 @@ class CronScheduler(ABC):
             return None
 
         execution = create_execution(job_id, source=self.name)
-        claim_kwargs = {"return_job": True}
+        claim_kwargs: _FireClaimKwargs = {"return_job": True}
         if force:
             claim_kwargs["force"] = True
         if manual:
