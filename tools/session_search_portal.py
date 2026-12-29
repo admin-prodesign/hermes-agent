@@ -2,18 +2,31 @@
 
 A scoped portal turn is identified by the server-set ``_pd_portal_owner`` marker
 on the current session, walking ``parent_session_id`` so a delegated child stays
-inside the same employee. Unmarked sessions keep profile-wide recall.
+inside the same employee. A child whose row is not stored yet keeps the owner
+carried in-process. A session without that marker cannot read portal-owned
+sessions or their descendants. Unmarked sessions otherwise keep today's recall.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Iterator, Optional
+
+from gateway.platforms.api_server_portal_identity import current_caller
+from hermes_cli.config_backend import ConfigIgnoredError
+from hermes_cli.config_effective import load_user_config_effective
+from hermes_constants import get_hermes_home
+from ruamel.yaml.error import YAMLError
 
 PORTAL_OWNER_KEY = "_pd_portal_owner"
 _WALK_LIMIT = 32
+_TRUE = frozenset({"1", "true", "yes", "on"})
 
 _portal_employee: ContextVar[str] = ContextVar("session_search_portal_employee", default="")
+_carried_owner: ContextVar[str] = ContextVar("session_search_portal_carried_owner", default="")
+_session_owners: dict[str, str] = {}
 
 
 def marker_employee(meta: Any) -> str:
@@ -45,6 +58,24 @@ def employee_for_session(persistence: Any, session_id: Optional[str]) -> str:
     return ""
 
 
+def session_row_missing(persistence: Any, session_id: Optional[str]) -> bool:
+    if persistence is None or not session_id:
+        return True
+    return persistence.sessions.get(str(session_id)) is None
+
+
+def remember_session_owner(session_id: Optional[str], employee_id: str) -> None:
+    """Keep *employee_id* for a session whose stored marker is not readable yet."""
+    sid = str(session_id or "").strip()
+    owner = str(employee_id or "").strip()
+    if sid and owner:
+        _session_owners[sid] = owner
+
+
+def remembered_session_owner(session_id: Optional[str]) -> str:
+    return _session_owners.get(str(session_id or "").strip(), "")
+
+
 def session_allowed_for_employee(persistence: Any, session_id: Optional[str], employee_id: str) -> bool:
     if not employee_id:
         return True
@@ -65,7 +96,78 @@ def current_portal_employee() -> str:
     return _portal_employee.get()
 
 
+def carried_portal_owner() -> str:
+    return _carried_owner.get()
+
+
+@contextmanager
+def portal_owner_scope(employee_id: str) -> Iterator[None]:
+    """Carry *employee_id* for this turn, including a child with no stored row."""
+    owner = str(employee_id or "").strip()
+    if not owner:
+        yield
+        return
+    token = _carried_owner.set(owner)
+    try:
+        yield
+    finally:
+        _carried_owner.reset(token)
+
+
+def profile_scoping_on() -> bool:
+    """True when this profile requires portal caller identity. Unreadable config is not scoping."""
+    path = Path(get_hermes_home()) / "config.yaml"
+    try:
+        raw = load_user_config_effective(path, fail_closed=True, backup=False)
+    except (OSError, ConfigIgnoredError, ValueError, YAMLError):
+        return False
+    if not isinstance(raw, dict):
+        return False
+    platforms = raw.get("platforms")
+    gateway = raw.get("gateway")
+    if not isinstance(platforms, dict):
+        platforms = {}
+    if not isinstance(gateway, dict):
+        gateway = {}
+    gateway_platforms = gateway.get("platforms")
+    if not isinstance(gateway_platforms, dict):
+        gateway_platforms = {}
+    for section in (platforms.get("api_server"), gateway_platforms.get("api_server"), gateway.get("api_server")):
+        if not isinstance(section, dict):
+            continue
+        extra = section.get("extra") if isinstance(section.get("extra"), dict) else {}
+        value = section.get("require_caller_identity", extra.get("require_caller_identity"))
+        if str(value or "").strip().lower() in _TRUE or value is True:
+            return True
+    return False
+
+
+def resolve_recall_employee(persistence: Any, session_id: Optional[str]) -> str:
+    """Owner for this search: stored marker, remembered child, else the in-process carry."""
+    stored = employee_for_session(persistence, session_id) if persistence is not None and session_id else ""
+    return stored or remembered_session_owner(session_id) or carried_portal_owner()
+
+
+def recall_must_refuse(persistence: Any, session_id: Optional[str]) -> bool:
+    """Scoped caller or profile, and the current row or store cannot prove the owner."""
+    if carried_portal_owner() or remembered_session_owner(session_id):
+        return False
+    if not (profile_scoping_on() or _bound_caller_present()):
+        return False
+    if persistence is None or session_row_missing(persistence, session_id):
+        return True
+    return False
+
+
+def _bound_caller_present() -> bool:
+    return current_caller() is not None
+
+
 def portal_recall_blocks(persistence: Any, session_id: Optional[str]) -> bool:
-    """True when the active portal turn must not see *session_id*."""
+    """True when this search must not see *session_id*."""
     employee = current_portal_employee()
-    return bool(employee) and not session_allowed_for_employee(persistence, session_id, employee)
+    if employee:
+        return not session_allowed_for_employee(persistence, session_id, employee)
+    if not session_id or persistence is None:
+        return False
+    return bool(employee_for_session(persistence, session_id))

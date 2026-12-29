@@ -21,6 +21,8 @@ from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.api_server_portal_identity import (
+    PortalTurnRefused, current_caller, scoped_portal_toolsets)
 from gateway.session_api_turn import api_execution, api_runtime_locked, observed_status_callback
 from gateway.session_policy import active_policy
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
@@ -28,6 +30,9 @@ from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
 from hermes_cli.config_effective import load_user_config_effective
 from hermes_cli.mcp_startup import wait_for_boot_mcp_discovery
+from tools.session_search_portal import (
+    carried_portal_owner, employee_for_session, profile_scoping_on, remember_session_owner,
+    session_row_missing)
 from tools.user_device.descriptor import device_fingerprint, user_device_build_scope
 from utils import is_truthy_value
 
@@ -219,16 +224,19 @@ class GatewaySessionAgentMixin:
         enabled_toolsets = ctx.enabled_toolsets
         skip_memory = bool(policy and policy.ignore_rules)
         persistence = getattr(runner, "persistence", None)
-        if persistence is not None:
-            from tools.session_search_portal import employee_for_session
-            if employee_for_session(persistence, ctx.session_id):
-                from hermes_cli.tools_config import _platform_toolsets_explicitly_saved
-                from tools.toolsets import _get_platform_tools
-                platform = (
-                    "api_server" if _platform_toolsets_explicitly_saved(ctx.user_config, "api_server")
-                    else "mattermost")
-                enabled_toolsets = sorted(set(_get_platform_tools(ctx.user_config, platform)) - {"memory"})
-                skip_memory = True
+        employee = carried_portal_owner()
+        if not employee and persistence is not None:
+            employee = employee_for_session(persistence, ctx.session_id)
+        caller = current_caller()
+        unresolved = persistence is None or session_row_missing(persistence, ctx.session_id)
+        if employee or ((profile_scoping_on() or caller is not None) and unresolved):
+            if not employee and caller is None:
+                raise PortalTurnRefused("portal session owner could not be resolved")
+            if not employee and caller is not None:
+                employee = caller.mattermost_user_id or caller.employee_id
+            remember_session_owner(ctx.session_id, employee)
+            enabled_toolsets = scoped_portal_toolsets(ctx.user_config)
+            skip_memory = True
         agent = ctx.AIAgent(
             model=turn_route["model"], **turn_route["runtime"], **_checkpoint_agent_kwargs(ctx.user_config),
             max_iterations=max_iterations, quiet_mode=not bool(policy and policy.verbose), verbose_logging=False,

@@ -844,25 +844,58 @@ def session_portal_employee(adapter: Any, session_id: Optional[str]) -> str:
     return employee_for_session(store, str(session_id))
 
 
+def scoped_portal_toolsets(user_config: dict[str, Any]) -> list[str]:
+    """Mattermost toolsets unless api_server is explicit, minus memory and cronjob."""
+    from hermes_cli.tools_config import _platform_toolsets_explicitly_saved
+    from tools.toolsets import _get_platform_tools
+
+    platform = "api_server" if _platform_toolsets_explicitly_saved(user_config, "api_server") else "mattermost"
+    toolsets = set(_get_platform_tools(user_config, platform))
+    toolsets.discard("memory")
+    toolsets.discard("cronjob")
+    return sorted(toolsets)
+
+
+def _marker_unresolved(adapter: Any, session_id: Optional[str]) -> bool:
+    store = adapter._ensure_store()
+    if store is None:
+        return True
+    if not session_id:
+        return True
+    from tools.session_search_portal import employee_for_session
+    if store.sessions.get(str(session_id)) is None:
+        return True
+    return not employee_for_session(store, str(session_id))
+
+
 def portal_agent_limits(adapter: Any, user_config: dict[str, Any], session_id: Optional[str]) -> tuple[list[str], bool, Any]:
     """``(enabled_toolsets, skip_memory, memory_manager)`` for an api_server agent.
 
     A portal-marked session uses the profile's Mattermost toolsets unless
-    ``platform_toolsets.api_server`` is an explicit list, and memory stays off.
-    Unmarked sessions keep the api_server toolsets and the session memory checkout.
+    ``platform_toolsets.api_server`` is an explicit list, and memory and cronjob
+    stay off. If the profile or caller is scoped and the marker cannot be
+    resolved, apply those limits from the bound caller or refuse the turn.
+    Unmarked sessions on an unscoped profile keep the api_server toolsets and
+    the session memory checkout.
     """
     from tools.toolsets import _get_platform_tools
-    if not session_portal_employee(adapter, session_id):
-        return (
-            sorted(_get_platform_tools(user_config, "api_server")),
-            False,
-            adapter._memory_sessions.checkout(session_id),
-        )
-    from hermes_cli.tools_config import _platform_toolsets_explicitly_saved
-    platform = "api_server" if _platform_toolsets_explicitly_saved(user_config, "api_server") else "mattermost"
-    toolsets = set(_get_platform_tools(user_config, platform))
-    toolsets.discard("memory")
-    return sorted(toolsets), True, None
+    try:
+        scoped = identity_required(adapter)
+    except PortalConfigError as exc:
+        raise PortalTurnRefused("portal profile config is unreadable") from exc
+    caller = current_caller()
+    employee = session_portal_employee(adapter, session_id)
+    if employee or ((scoped or caller is not None) and _marker_unresolved(adapter, session_id)):
+        if not employee and caller is None:
+            raise PortalTurnRefused("portal session owner could not be resolved")
+        from tools.session_search_portal import remember_session_owner
+        remember_session_owner(session_id, employee or portal_session_user_id())
+        return scoped_portal_toolsets(user_config), True, None
+    return (
+        sorted(_get_platform_tools(user_config, "api_server")),
+        False,
+        adapter._memory_sessions.checkout(session_id),
+    )
 
 
 def reject_scoped_previous_response(adapter: Any, body: Any):

@@ -17,15 +17,23 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from tools.session_search_portal import employee_for_session
+from tools.session_search_portal import (
+    carried_portal_owner, employee_for_session, remember_session_owner, remembered_session_owner,
+)
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
 
 
 def _parent_portal_employee(parent_agent) -> str:
-    persistence = getattr(parent_agent, "persistence", None)
+    carried = str(carried_portal_owner() or "").strip()
+    if carried:
+        return carried
     session_id = getattr(parent_agent, "session_id", None)
+    remembered = remembered_session_owner(session_id)
+    if remembered:
+        return remembered
+    persistence = getattr(parent_agent, "persistence", None)
     if persistence is None or not session_id:
         return ""
     return employee_for_session(persistence, session_id)
@@ -303,8 +311,9 @@ def _build_child_agent(
     # already refused per task in resolve_task_routes (route_cap_error).
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(
         parent_agent, toolsets or route_toolsets, effective_role)
-    if _parent_portal_employee(parent_agent):
-        child_toolsets = [name for name in child_toolsets if name != "memory"]
+    portal_owner = _parent_portal_employee(parent_agent)
+    if portal_owner:
+        child_toolsets = [name for name in child_toolsets if name not in {"memory", "cronjob"}]
     child_prompt = _base_system_prompt(
         base_prompts, workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
@@ -377,6 +386,8 @@ def _build_child_agent(
                     # A profile route carries that profile's identity (its SOUL.md under the bound home).
                     **({"load_soul_identity": True} if profile_home is not None else {}),
                 )
+                remember_session_owner(
+                    getattr(child, "session_id", None) or session_id, portal_owner)
             except BaseException:
                 # No child close() will ever run: release the dedicated handle here.
                 if child_session_db is not None:

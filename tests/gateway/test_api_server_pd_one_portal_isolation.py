@@ -741,12 +741,13 @@ async def test_scoped_turn_uses_mattermost_toolsets_unless_api_server_is_explici
     adapter._create_agent(
         session_id="sess-tools",
         model_options={"enabled_toolsets": ["memory"], "toolsets": ["memory"], "tools": ["memory"]})
-    expected = sorted(set(_get_platform_tools({}, "mattermost")) - {"memory"})
+    expected = sorted(set(_get_platform_tools({}, "mattermost")) - {"memory", "cronjob"})
     assert captured.get("enabled_toolsets") == expected
     from tools.toolsets import resolve_toolset
     resolved = {tool for name in expected for tool in resolve_toolset(name)}
     assert "terminal" in resolved and "read_file" in resolved
     assert "memory" not in resolved
+    assert "cronjob" not in expected
 
     monkeypatch.setattr(
         "gateway.run._load_gateway_config",
@@ -754,7 +755,7 @@ async def test_scoped_turn_uses_mattermost_toolsets_unless_api_server_is_explici
     captured.clear()
     adapter._create_agent(session_id="sess-tools")
     assert set(captured.get("enabled_toolsets") or []) == set(_get_platform_tools(
-        {"platform_toolsets": {"api_server": ["terminal", "file"]}}, "api_server")) - {"memory"}
+        {"platform_toolsets": {"api_server": ["terminal", "file"]}}, "api_server")) - {"memory", "cronjob"}
 
 
 @pytest.mark.asyncio
@@ -856,3 +857,36 @@ async def test_portal_sessions_root_symlink_is_rejected(policy_root, tmp_path):
             "/api/sessions/sess-root-link/artifacts/leak.md", headers=_identity_headers(EMP_A))
         assert listed.status == 404
         assert leaked_get.status == 404
+
+
+@pytest.mark.asyncio
+async def test_scoped_turn_drops_cronjob_toolset(policy_root, monkeypatch):
+    adapter = _scoped_adapter(policy_root)
+    captured: dict = {}
+    _patch_agent_runtime(monkeypatch, captured)
+    async with await _client(adapter) as cli:
+        created = await cli.post("/api/sessions", json={"id": "sess-cron"}, headers=_identity_headers(EMP_A))
+        assert created.status == 201
+    adapter._create_agent(session_id="sess-cron")
+    assert "cronjob" not in (captured.get("enabled_toolsets") or [])
+    assert "memory" not in (captured.get("enabled_toolsets") or [])
+
+
+@pytest.mark.asyncio
+async def test_scoped_missing_row_uses_bound_caller_or_refuses(policy_root, monkeypatch):
+    from gateway.platforms.api_server_portal_identity import (
+        CallerIdentity, PortalTurnRefused, portal_agent_limits, restore_caller)
+
+    adapter = _scoped_adapter(policy_root)
+    restore_caller(None)
+    with pytest.raises(PortalTurnRefused):
+        portal_agent_limits(adapter, {}, "missing-portal-row")
+    restore_caller(CallerIdentity(employee_id=EMP_A, mattermost_user_id=MM_A))
+    try:
+        toolsets, skip_memory, memory_manager = portal_agent_limits(adapter, {}, "missing-portal-row")
+    finally:
+        restore_caller(None)
+    assert skip_memory is True
+    assert memory_manager is None
+    assert "memory" not in toolsets
+    assert "cronjob" not in toolsets

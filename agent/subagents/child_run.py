@@ -29,6 +29,7 @@ from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
     settle_child_cost,
 )
+from tools.session_search_portal import portal_owner_scope, remembered_session_owner
 from tools.terminal_tool import set_approval_callback
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -678,7 +679,7 @@ def _validate_child_output_schema(
         from agent.subagents.routes import child_profile_scope
         with child_profile_scope(child), delegated_child_context(
             str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
-        ):
+        ), portal_owner_scope(remembered_session_owner(getattr(child, "session_id", None))):
             _retry_prompt = append_output_contract(build_retry_message(_schema_errors), _output_schema)
             _retry_result = child.run_conversation(
                 user_message=_retry_prompt,
@@ -1186,7 +1187,7 @@ class _ChildRun:
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
             with child_profile_scope(child), delegated_child_context(
                 str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
-            ):
+            ), portal_owner_scope(remembered_session_owner(getattr(child, "session_id", None))):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
                 )

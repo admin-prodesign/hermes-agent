@@ -124,5 +124,109 @@ def test_delegated_child_inherits_the_parent_portal_marker(db):
 def test_unmarked_session_keeps_profile_wide_recall(db):
     search = _ids(_search(db, query="quartz", limit=10, current_session_id="plain-now"))
     read_bob = _payload(_search(db, session_id="bob-portal", current_session_id="plain-now"))
-    assert {"alice-portal", "alice-other", "bob-portal", "alice-mm"} <= search
-    assert read_bob.get("success") is not False
+    read_child = _payload(_search(db, session_id="alice-child", current_session_id="plain-now"))
+    read_mm = _payload(_search(db, session_id="alice-mm", current_session_id="plain-now"))
+    browse = _ids(_search(db, limit=10, current_session_id="plain-now"))
+    assert "alice-mm" in search
+    assert "alice-portal" not in search
+    assert "alice-other" not in search
+    assert "bob-portal" not in search
+    assert read_bob.get("success") is False
+    assert read_child.get("success") is False
+    assert read_mm.get("success") is not False
+    assert "alice-mm" in browse
+    assert "bob-portal" not in browse
+    assert "alice-portal" not in browse
+
+
+def test_unmarked_browse_pages_past_portal_sessions(db):
+    for index in range(3):
+        seed_session(db, f"plain-old-{index}", "cli", title=f"Plain old {index}")
+        seed_messages(db, f"plain-old-{index}", {"role": "user", "content": f"plain old quartz {index}"})
+    for index in range(20):
+        seed_session(
+            db, f"portal-recent-{index}", "api_server", user_id=EMP_A,
+            model_config=_marker(EMP_A, f"portal-recent-{index}"), title=f"Portal recent {index}")
+        seed_messages(
+            db, f"portal-recent-{index}",
+            {"role": "user", "content": f"portal recent quartz {index}"})
+    browse = _ids(_search(db, limit=3, current_session_id="plain-now"))
+    assert len(browse) == 3
+    assert not any(session_id.startswith("portal-recent-") for session_id in browse)
+    assert "bob-portal" not in browse
+    assert "alice-portal" not in browse
+
+
+def test_child_without_a_stored_row_keeps_the_carried_owner(db):
+    from tools.session_search_portal import portal_owner_scope
+
+    with portal_owner_scope(EMP_A):
+        read_bob = _payload(_search(db, session_id="bob-portal", current_session_id="missing-child"))
+        read_own = _payload(_search(db, session_id="alice-other", current_session_id="missing-child"))
+        browse = _ids(_search(db, limit=10, current_session_id="missing-child"))
+    assert read_bob.get("success") is False
+    assert read_own.get("success") is not False
+    assert "bob-portal" not in browse
+    assert "alice-mm" not in browse
+
+
+def test_remembered_child_session_keeps_the_parent_owner(db):
+    from tools.session_search_portal import remember_session_owner
+
+    remember_session_owner("remembered-child", EMP_A)
+    read_bob = _payload(_search(db, session_id="bob-portal", current_session_id="remembered-child"))
+    read_own = _payload(_search(db, session_id="alice-other", current_session_id="remembered-child"))
+    assert read_bob.get("success") is False
+    assert read_own.get("success") is not False
+
+
+def test_cross_profile_read_hides_portal_sessions(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from gateway.session_policy import _ACTIVE_POLICY
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tools.session_search_tool import session_search
+
+    root = tmp_path / ".hermes"
+    pdone = root / "profiles" / "pdone"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    root.mkdir(parents=True)
+    pdone.mkdir(parents=True)
+    (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (pdone / "config.yaml").write_text("{}\n", encoding="utf-8")
+    with open_persistence(profile_scope(home=root)) as owner:
+        seed_session(owner, "owner-now", "cli")
+    with open_persistence(profile_scope(home=pdone)) as remote:
+        seed_session(
+            remote, "pdone-portal", "api_server", user_id=EMP_A,
+            model_config=_marker(EMP_A, "pdone-portal"), title="Pdone portal")
+        seed_messages(remote, "pdone-portal", {"role": "user", "content": "pdone portal quartz secret"})
+        seed_session(remote, "pdone-plain", "mattermost", user_id=EMP_A, title="Pdone plain")
+        seed_messages(remote, "pdone-plain", {"role": "user", "content": "pdone plain quartz note"})
+    from agent import secret_scope
+    monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", True)
+    token = set_hermes_home_override(root)
+    policy = _ACTIVE_POLICY.set(None)
+    try:
+        search = json.loads(session_search(
+            query="quartz", limit=10, profile="pdone", current_session_id="owner-now"))
+        read_portal = json.loads(session_search(
+            session_id="pdone-portal", profile="pdone", current_session_id="owner-now"))
+        read_plain = json.loads(session_search(
+            session_id="pdone-plain", profile="pdone", current_session_id="owner-now"))
+    finally:
+        _ACTIVE_POLICY.reset(policy)
+        reset_hermes_home_override(token)
+    found = {row["session_id"] for row in search.get("results", [])}
+    assert "pdone-plain" in found
+    assert "pdone-portal" not in found
+    assert read_portal.get("success") is False
+    assert read_plain.get("success") is not False
+
+
+def test_scoped_missing_row_refuses_recall(db):
+    (get_hermes_home() / "config.yaml").write_text(
+        "platforms:\n  api_server:\n    require_caller_identity: true\n", encoding="utf-8")
+    refused = _payload(_search(db, query="quartz", limit=10, current_session_id="missing-child"))
+    assert refused.get("success") is False
