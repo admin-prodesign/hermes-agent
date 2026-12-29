@@ -735,6 +735,27 @@ async def _resolve_live_session_id(self, session_id: str) -> str:
         return session_id
 
 
+async def _resolve_owned_live_session_id(self, session_id: str, _openai_error):
+    """Resolve a live session id and hide it from a different portal employee."""
+    resolved = await _resolve_live_session_id(self, session_id)
+    from gateway.platforms.api_server_portal_identity import session_id_owned_by_caller
+    if session_id_owned_by_caller(self, resolved):
+        return resolved, None
+    return resolved, _json_error(
+        _openai_error, f"Session not found: {resolved}", code="session_not_found", status=404)
+
+
+async def _select_owned_run_session(self, session_id, gateway_session_key, _openai_error):
+    """Pick the run's session (body/chain, else declared key) and enforce portal ownership."""
+    declared = not session_id and bool(gateway_session_key)
+    selected = session_id or (
+        await api_server_drain.drain_gate(self).to_thread(self._declared_conversation_session, gateway_session_key)
+        if declared else None)
+    if not selected:
+        return None, None
+    return await _resolve_owned_live_session_id(self, str(selected), _openai_error)
+
+
 async def run_internal_session_turn(self, *, session_id: str, text: str, profile: str,
                                 notification_category: str = "result", _api_server) -> None:
     """Run one background wake turn against a raw session id IN-PROCESS (no HTTP, no API key).
@@ -934,14 +955,13 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     # conversation > run_id (which would otherwise re-key every affinity surface per run).
     # An explicit or chained session owns its routing key and is never rebound to the header.
     _declared_selected = not session_id and bool(gateway_session_key)
-    selected_session_id = session_id or (
-        await api_server_drain.drain_gate(self).to_thread(self._declared_conversation_session, gateway_session_key)
-        if _declared_selected else None)
     # A client-addressed id from before a compression rotation must adopt the live tip (#98619):
     # history loads from it, the turn writes to it, and a detached delivery row persisted to it
     # is what the next same-id run consumes below.
-    if selected_session_id:
-        selected_session_id = await _resolve_live_session_id(self, str(selected_session_id))
+    selected_session_id, owner_err = await _select_owned_run_session(
+        self, session_id, gateway_session_key, _openai_error)
+    if owner_err is not None:
+        return owner_err
     session_id = selected_session_id or run_id
     # History loads for the session the request actually selected — including one resolved from
     # a declared X-Hermes-Session-Key, whose persisted delivery rows must reach the next
@@ -1323,16 +1343,21 @@ def _request_owns_run(self, request: web.Request, run_id: str) -> bool:
     scope = self._run_idempotency_scope(request)
     owner = self._run_owners.get(run_id)
     if owner is not None:
-        return owner == scope
-    # No in-memory owner: only a durable record under the caller's scope admits it.
-    # Under multiplex_profiles every profile holds a valid key, so ownerless = allow-all.
-    # Run state that exists without an owner stamp is an unanswered authorization question, not a run anyone
-    # may control — under gateway.multiplex_profiles every served profile holds a valid key, so admitting it
-    # would make the boundary allow-all (#93689).
-    if self._run_idempotency_store.owns_run(scope, run_id):
-        return True
-    from gateway.session_api_turn import owns_api_run
-    return owns_api_run(self, run_id, scope)
+        owned = owner == scope
+    elif self._run_idempotency_store.owns_run(scope, run_id):
+        owned = True
+    else:
+        # No in-memory owner: only a durable record under the caller's scope admits it.
+        # Under multiplex_profiles every profile holds a valid key, so ownerless = allow-all.
+        # Run state that exists without an owner stamp is an unanswered authorization question, not a run anyone
+        # may control — under gateway.multiplex_profiles every served profile holds a valid key, so admitting it
+        # would make the boundary allow-all (#93689).
+        from gateway.session_api_turn import owns_api_run
+        owned = owns_api_run(self, run_id, scope)
+    if not owned:
+        return False
+    from gateway.platforms.api_server_portal_identity import run_visible_to_caller
+    return run_visible_to_caller(self, run_id)
 
 
 def _load_owned_run(self, request, *, _api_server, permission: Optional[str], active_fallback: bool):
