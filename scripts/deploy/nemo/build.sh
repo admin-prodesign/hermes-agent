@@ -349,6 +349,10 @@ nemo_python -m scripts.deploy.nemo.cli publish-venv \
 # Tool sources are read by an interpreter, never executed. Publishing them without the exec bit
 # makes any launch that still depends on it fail the cutover selftest instead of a user's call.
 find "${release_path}/tools" -type f -name '*.py' -exec chmod a-x {} +
+# Read-only trees cannot write __pycache__, so bake the cache with this release's interpreter
+# after the rename and venv rewrite. Recorded paths then match the published directory.
+nemo_python -m scripts.deploy.nemo.cli compile-bytecode --release "${release_path}" \
+  || die "release bytecode compile failed at ${release_path}"
 chmod -R a-w "${release_path}"
 published=1
 

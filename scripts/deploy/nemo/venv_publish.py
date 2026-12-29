@@ -76,6 +76,7 @@ def relocate_venv(release: Path, staging: Path) -> None:
     if old_root != new_root:
         for dirpath, dirnames, filenames in os.walk(venv, followlinks=False):
             root = Path(dirpath)
+            # Caches are compiled after this rewrite; they are binary and must not be walked.
             dirnames[:] = [name for name in dirnames if name != "__pycache__"]
             for name in filenames:
                 path = root / name
