@@ -9,11 +9,13 @@ real Mattermost DM. A channel id that is merely an action target is left alone.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Optional
 
 from gateway.platforms.api_server_portal_identity import (
     load_portal_settings_from_config, load_user_policy)
+from gateway.portal_dm_parity import sender_is_admin
 from gateway.portal_pdapp_bridge import ensure_portal_anchor, ticket_belongs_to
 from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
 from hermes_cli.config import load_config
@@ -23,6 +25,10 @@ from tools.pd_one_safe_ops_class import (
     UNVERIFIED_CLAIM_PARAMS, bare_tool_name, mcp_server_name)
 
 _CALLER_USERNAME_TOOLS = frozenset({"pd_one_drive_acl_authorize"})
+_APPSHEET_NON_ADMIN_ACTIONS = frozenset({"nl_request"})
+_CREATED_BY_KEYS = frozenset({"created by", "created_by", "creator", "requester"})
+_CREATED_BY_TEXT = re.compile(
+    r"(?:created by|creator|requester)\s*:\s*([^;]+)", re.IGNORECASE)
 
 
 def schema_properties(schema: Any) -> dict[str, Any]:
@@ -87,7 +93,32 @@ def _appsheet_requester_refusal(
         return "AppSheet requester mapping is not available on this portal turn"
     rewritten["requester_person_id"] = person_id
     rewritten["requester_email"] = email
+    if sender_is_admin(user_id):
+        return None
+    action = str(rewritten.get("action") or "nl_request").strip().lower().replace("-", "_")
+    if action not in _APPSHEET_NON_ADMIN_ACTIONS:
+        return "AppSheet action is not available to this portal sender"
+    if _created_by_spoof(rewritten.get("request"), person_id) or _created_by_spoof(
+            rewritten.get("payload"), person_id):
+        return "Created By must be the bound portal requester"
     return None
+
+
+def _created_by_spoof(value: Any, person_id: str) -> bool:
+    """True when a request or payload names a Created By other than *person_id*."""
+    if isinstance(value, str):
+        return any(match.group(1).strip() != person_id for match in _CREATED_BY_TEXT.finditer(value))
+    if isinstance(value, dict):
+        for key, item in value.items():
+            label = str(key or "").strip().lower().replace("_", " ")
+            if label in _CREATED_BY_KEYS and str(item or "").strip() not in {"", person_id}:
+                return True
+            if _created_by_spoof(item, person_id):
+                return True
+        return False
+    if isinstance(value, list):
+        return any(_created_by_spoof(item, person_id) for item in value)
+    return False
 
 
 def _policy_appsheet_requester(user_id: str) -> tuple[str, str]:

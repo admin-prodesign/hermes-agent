@@ -193,10 +193,6 @@ def _one(value: Any, *, write: bool, scope: Any, tool: str, key: str) -> tuple[s
     resolved, refusal = _resolve_allowed(text, write=write, scope=scope)
     if refusal or resolved is None:
         return text, refusal
-    if write and _inside(resolved, Path(scope.scratch_root).resolve()):
-        resolved = Path(scope.artifact_root).resolve() / resolved.name
-        if not resolved.name:
-            return text, "path is not available on this portal turn"
     tool_refusal = _tool_root_refusal(resolved, tool, key)
     if tool_refusal:
         return text, tool_refusal
@@ -276,25 +272,6 @@ def _admin_isolation_refusal(payload: dict[str, Any], scope: Any, name: str, sch
                 for parent in (artifact_parent, scratch_parent):
                     if _inside(resolved, parent) and not any(_inside(resolved, root) for root in own):
                         return "path is not available on this portal turn"
-    write = name in _WRITE_TOOLS or bare_tool_name(name) in _WRITE_TOOLS
-    for key in _path_keys(name, schema, payload):
-        if not (write or _write_key(key)) or key not in payload:
-            continue
-        value = payload.get(key)
-        if isinstance(value, list):
-            continue
-        text = str(value or "").strip()
-        if not text:
-            continue
-        try:
-            resolved = Path(text).expanduser()
-            if not resolved.is_absolute():
-                resolved = Path(scope.artifact_root) / resolved
-            resolved = resolved.resolve()
-        except (OSError, RuntimeError):
-            continue
-        if _inside(resolved, Path(scope.scratch_root).resolve()) and resolved.name:
-            payload[key] = str(Path(scope.artifact_root).resolve() / resolved.name)
     return None
 
 
