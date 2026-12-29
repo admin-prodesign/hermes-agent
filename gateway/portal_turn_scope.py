@@ -8,10 +8,11 @@ and cleared with the session environment so it cannot leak into a later turn.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
 from gateway.platforms.api_server_portal_identity import (
@@ -19,6 +20,7 @@ from gateway.platforms.api_server_portal_identity import (
     load_portal_settings_from_config, portal_owner_marker, resolve_and_authorize,
     restore_caller, scoped_portal_toolsets)
 from gateway.session_context import get_session_env
+from hermes_constants import get_hermes_home
 from tools.portal_allowlist import (
     _active, activate_portal_allowlist, clear_portal_allowlist, portal_tool_allowlist)
 from tools.session_search_portal import (
@@ -31,6 +33,11 @@ _SCOPE: ContextVar[Optional[PortalTurnScope]] = ContextVar(
     "portal_turn_scope", default=None)
 _DISPATCH_REBOUND: ContextVar[bool] = ContextVar(
     "portal_turn_scope_dispatch_rebound", default=False)
+_DISPATCH_AGENT: ContextVar[Any] = ContextVar("portal_dispatch_agent", default=None)
+
+
+class PortalScopeMissing(RuntimeError):
+    """A stamped portal agent has no scope on this thread."""
 
 
 @dataclass(frozen=True)
@@ -48,22 +55,50 @@ def current_portal_turn_scope() -> Optional[PortalTurnScope]:
     return _SCOPE.get()
 
 
-def stamp_portal_agent(agent: Any) -> Any:
+def active_portal_scope(agent: Any = None) -> Optional[PortalTurnScope]:
+    """Scope for this enforcement point: the turn binding, else the agent's stamp.
+
+    A stamped agent whose stamp is missing fails closed.
+    """
+    if agent is None:
+        agent = _DISPATCH_AGENT.get()
+    scope = _SCOPE.get()
+    if agent is not None and getattr(agent, "_portal_turn_stamped", False):
+        stamped = getattr(agent, "_portal_turn_scope", None)
+        if not isinstance(stamped, PortalTurnScope):
+            raise PortalScopeMissing("stamped portal agent has no scope")
+        if scope is not None and scope != stamped:
+            raise PortalScopeMissing("portal turn scope does not match the agent stamp")
+        return scope if scope is not None else stamped
+    return scope
+
+
+def stamp_portal_agent(agent: Any, parent: Any = None) -> Any:
     """Record the bound scope on *agent*. An ordinary agent is left untouched."""
+    if agent is None:
+        return agent
     scope = current_portal_turn_scope()
-    if scope is None or agent is None:
+    if scope is None and parent is not None:
+        stamped = getattr(parent, "_portal_turn_scope", None)
+        scope = stamped if isinstance(stamped, PortalTurnScope) else None
+    if scope is None:
+        if parent is not None and getattr(parent, "_portal_turn_stamped", False):
+            agent._portal_turn_stamped = True
+            agent._portal_turn_scope = None
         return agent
     agent._portal_allowlist = scope.allowlist
     agent._portal_turn_scope = scope
+    agent._portal_turn_stamped = True
     return agent
 
 
 def note_portal_dispatch_agent(agent: Any) -> None:
-    """Rebind a stamped agent's scope when this thread has no turn context.
-
-    An unstamped agent clears a dispatch rebind left on a reused worker thread.
-    """
+    """Remember the dispatch agent and rebind its stamp when this thread has no scope."""
+    _DISPATCH_AGENT.set(agent)
     if agent is None:
+        return
+    if getattr(agent, "_portal_turn_stamped", False) and not isinstance(
+            getattr(agent, "_portal_turn_scope", None), PortalTurnScope):
         return
     stamped = getattr(agent, "_portal_turn_scope", None)
     if isinstance(stamped, PortalTurnScope):
@@ -77,10 +112,35 @@ def note_portal_dispatch_agent(agent: Any) -> None:
 
 def release_portal_dispatch_rebind() -> None:
     """Drop a scope that dispatch rebound for one tool call."""
+    _DISPATCH_AGENT.set(None)
     if not _DISPATCH_REBOUND.get():
         return
     _DISPATCH_REBOUND.set(False)
     reset_portal_turn_scope()
+
+
+@contextmanager
+def using_portal_scope(scope: Optional[PortalTurnScope]) -> Iterator[None]:
+    """Bind *scope* for a child turn, then restore the previous binding."""
+    if scope is None:
+        yield
+        return
+    previous = _SCOPE.get()
+    _bind_scope(scope)
+    try:
+        yield
+    finally:
+        if previous is None:
+            reset_portal_turn_scope()
+        else:
+            _bind_scope(previous)
+
+
+def portal_scratch_root(employee_id: str, artifact_session_id: str) -> Path:
+    """Scratch directory under the profile tmp root the document tools already allow."""
+    root = Path(get_hermes_home()) / "tmp" / "portal-scratch" / employee_id / artifact_session_id
+    root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
 def bind_portal_turn_scope(
@@ -129,7 +189,7 @@ def bind_portal_turn_scope(
     artifact_id = _artifact_id(row, sid)
     try:
         root = ensure_session_artifact_root(employee, artifact_id)
-        scratch = _scratch_root(employee, artifact_id) if parity else root
+        scratch = portal_scratch_root(employee, artifact_id) if parity else root
     except (OSError, ValueError) as exc:
         raise PortalTurnRefused("portal artifact root is unavailable") from exc
     allowlist = frozenset() if parity else narrowed_portal_allowlist(
@@ -147,6 +207,13 @@ def bind_portal_turn_scope(
 def reset_portal_turn_scope() -> None:
     """Clear the turn scope, caller, and allowlist. Safe to call more than once."""
     _DISPATCH_REBOUND.set(False)
+    _DISPATCH_AGENT.set(None)
+    try:
+        from gateway.portal_dm_parity import _STREAM_SEEN, _STREAM_SENT
+        _STREAM_SEEN.set("")
+        _STREAM_SENT.set("")
+    except Exception:
+        logger.debug("portal stream reset failed", exc_info=True)
     try:
         _SCOPE.set(None)
         restore_caller(None)
@@ -180,13 +247,6 @@ def _bind_scope(scope: PortalTurnScope) -> None:
         activate_portal_allowlist()
         _active.set(scope.allowlist)
     _SCOPE.set(scope)
-
-
-def _scratch_root(employee_id: str, artifact_session_id: str) -> Path:
-    from hermes_constants import get_hermes_home
-    root = Path(get_hermes_home()) / "portal-scratch" / employee_id / artifact_session_id
-    root.mkdir(parents=True, exist_ok=True)
-    return root
 
 
 def _marked_hint(row: Any) -> bool:

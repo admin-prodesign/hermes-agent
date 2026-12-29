@@ -30,6 +30,7 @@ except ImportError:
     RequestKey = None  # type: ignore[assignment,misc]
 
 from gateway.platforms import api_server_drain
+from gateway.platforms.api_server_portal_identity import portal_owner_marker
 from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
 from gateway.turn_executor import _UnboundedThreadExecutor
 from gateway.platforms.api_server_run_busy import apply_if_busy, cancel_queued_run, parse_if_busy
@@ -1240,8 +1241,8 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
     def _text_cb(delta: Optional[str]) -> None:
         if delta is None or run_id not in self._run_streams:
             return
-        from gateway.portal_dm_parity import portal_outbound_text
-        delta = portal_outbound_text(delta)
+        from gateway.portal_dm_parity import portal_stream_text
+        delta = portal_stream_text(run, delta)
         with suppress(Exception):
             loop.call_soon_threadsafe(run.put_event, _run_event(run_id, "message.delta", delta=delta))
 
@@ -1252,8 +1253,9 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
         if not isinstance(text, str) or not text.strip() or run_id not in self._run_streams:
             return
         with suppress(Exception):
+            from gateway.portal_dm_parity import portal_outbound_text
             loop.call_soon_threadsafe(run.put_event, _run_event(
-                run_id, "message.interim", text=text, already_streamed=bool(already_streamed)))
+                run_id, "message.interim", text=portal_outbound_text(text), already_streamed=bool(already_streamed)))
 
     def _finish(status: str, extra: Optional[dict] = None, **fields: Any) -> None:
         """Terminal status, then best-effort ``run.<status>`` event; key order is wire shape."""
@@ -1532,6 +1534,24 @@ def _mark_run_event(self, run_id: str, name: str, **fields: Any) -> None:
             q.put_nowait(_run_event(run_id, name, **fields))
 
 
+def _portal_run(adapter: Any, run_id: str) -> bool:
+    """True when this run belongs to a scoped portal session."""
+    status = adapter._run_statuses.get(run_id) or {}
+    session_id = str(status.get("session_id") or "")
+    if not session_id:
+        return False
+    try:
+        persistence = getattr(adapter.gateway_runner, "persistence", None)
+        session = persistence.sessions.get(session_id) if persistence is not None else None
+    except (AttributeError, TypeError, OSError, RuntimeError):
+        logger.exception("[api_server] portal run lookup failed for %s", run_id)
+        return True
+    if session is None:
+        return False
+    row = {"model_config": dict(getattr(session, "model_config", None) or {})}
+    return bool(portal_owner_marker(row))
+
+
 async def _handle_run_approval(self, request: web.Request, *, _api_server) -> web.Response:
     """POST /v1/runs/{run_id}/approval — resolve a pending run approval."""
     _openai_error = _api_server._openai_error
@@ -1546,8 +1566,10 @@ async def _handle_run_approval(self, request: web.Request, *, _api_server) -> we
     if getattr(self.gateway_runner, 'session_authority', None) is not None:
         if self._room_grant_token(request) and body.get('choice') not in {'once', 'deny'}:
             return _json_error(_openai_error, 'Room approvals require once or deny', status=400)
+        from approval.gate import canonical_approval_choice
         from gateway.portal_dm_parity import parity_enabled
-        if parity_enabled() and body.get("choice") == "always":
+        choice = canonical_approval_choice(body.get("choice", ""))
+        if parity_enabled() and choice == "always" and _portal_run(self, run_id):
             return _json_error(_openai_error, "Invalid approval choice; expected one of: deny, once, session",
                                code="invalid_approval_choice", status=400)
         return await _respond_authority_run(self, run_id, body, kind='approval', _api_server=_api_server)
@@ -1561,7 +1583,7 @@ async def _handle_run_approval(self, request: web.Request, *, _api_server) -> we
     # Room grants may resolve exactly one request and never widen to session/always.
     allowed = {"once", "deny"} if room_scoped else {"once", "session", "always", "deny"}
     from gateway.portal_dm_parity import parity_enabled
-    if parity_enabled():
+    if parity_enabled() and _portal_run(self, run_id):
         allowed = allowed - {"always"}
     resolve_all = any(_api_server._coerce_request_bool(body.get(k), default=False) for k in ("all", "resolve_all"))
     approval_session_key = self._run_approval_sessions.get(run_id)

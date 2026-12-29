@@ -189,8 +189,11 @@ def _bound_caller_present() -> bool:
 
 def _own_mattermost_dm(persistence: Any, session_id: Optional[str]) -> bool:
     """Parity recall may include this employee's own Mattermost DM sessions."""
-    from gateway.portal_turn_scope import current_portal_turn_scope  # health: allow PLC0415 -- turn scope imports session search
-    scope = current_portal_turn_scope()
+    from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope  # health: allow PLC0415 -- turn scope imports session search
+    try:
+        scope = active_portal_scope()
+    except PortalScopeMissing:
+        return False
     if scope is None or not scope.parity or not scope.mattermost_user_id or not session_id:
         return False
     if employee_for_session(persistence, session_id):

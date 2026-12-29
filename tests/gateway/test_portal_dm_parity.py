@@ -123,12 +123,14 @@ def test_non_admin_parity_matches_dm_denials_and_confines_files(tmp_path, monkey
         kept.write_text("ok", encoding="utf-8")
         allowed = registry.dispatch("read_file", {"path": str(kept)})
         assert "ok" in str(allowed)
-        rewritten = bind_mcp_identity(
+        rewritten, refusal = bind_mcp_identity(
             "mcp__pdone_safe_ops__pd_one_drive_acl_authorize",
-            {"requester_user_id": "someone-else", "username": "bob", "ticket": "T-1", "origin_channel_id": "chan"})
+            {"requester_user_id": "someone-else", "username": "bob"},
+            {"parameters": {"properties": {"requester_user_id": {}, "username": {}}}})
+        assert refusal is None
         assert rewritten["requester_user_id"] == MM
-        assert rewritten["sender_id"] == MM
-        assert "username" not in rewritten and "ticket" not in rewritten and "origin_channel_id" not in rewritten
+        assert "sender_id" not in rewritten
+        assert "username" not in rewritten
         sheets = json.loads(handle_function_call("portal_sheets_get_range", {"spreadsheet_id": "x", "range": "A1"}))
         assert "not used on a parity portal turn" in str(sheets.get("error") or sheets)
     finally:
@@ -209,7 +211,7 @@ def test_parity_confines_spill_skills_and_a_stamped_child(tmp_path, monkeypatch)
         assert "spillover" in spilled
         spill_path = next(scope.scratch_root.joinpath("spillover").glob("*.txt"))
         assert spill_path.is_file()
-        other = home / "portal-scratch" / "emp-bob" / "other" / "spillover"
+        other = home / "tmp" / "portal-scratch" / "emp-bob" / "other" / "spillover"
         other.mkdir(parents=True)
         foreign = other / "leak.txt"
         foreign.write_text("nope", encoding="utf-8")
@@ -231,7 +233,7 @@ def test_parity_confines_spill_skills_and_a_stamped_child(tmp_path, monkeypatch)
         reset_portal_turn_scope()
         from tools.portal_allowlist import portal_tool_refusal
         unbound = portal_tool_refusal("terminal", child)
-        assert unbound is not None and "not available on this portal turn" in unbound
+        assert unbound is not None and "not available" in unbound
     finally:
         reset_portal_turn_scope()
         store.close()
@@ -253,16 +255,18 @@ def test_parity_confines_browser_vision_and_local_mcp_paths(tmp_path, monkeypatc
         assert "not available" in str(confine_tool_call("vision_analyze", {"image_path": str(outside)}))
         assert "file URLs" in str(confine_tool_call("browser_navigate", {"url": "file:///etc/passwd"}))
         assert "private URLs" in str(confine_tool_call("browser_navigate", {"url": "http://127.0.0.1/"}))
-        assert "not available" in str(confine_tool_call(
-            "mcp__pdone_safe_ops__pd_one_xlsx_workbook_inspect", {}))
+        omitted = {}
+        assert confine_tool_call(
+            "mcp__pdone_safe_ops__pd_one_xlsx_workbook_inspect", omitted) is None
+        assert omitted["input_paths"]
     finally:
         reset_portal_turn_scope()
         store.close()
 
 
 def test_non_admin_portal_matches_mattermost_dm_denials(tmp_path, monkeypatch):
-    from gateway.session_context import clear_session_vars, set_session_vars
     from persistence_assembly import open_persistence, profile_scope
+    from tests.gateway.fixtures.portal_parity_standin_gate import standin_blocks
     from tools.portal_allowlist import portal_tool_refusal
 
     home = Path(os.environ["HERMES_HOME"])
@@ -270,25 +274,18 @@ def test_non_admin_portal_matches_mattermost_dm_denials(tmp_path, monkeypatch):
     monkeypatch.setattr("gateway.portal_dm_parity.parity_gates_ready", lambda: True)
     denied = ("terminal", "execute_code", "cronjob", "process", "computer_use")
     allowed = ("web_search", "read_file", "session_search")
-    tokens = set_session_vars(
-        platform="mattermost", chat_id="dm-alice", chat_type="dm", user_id=MM)
-    try:
-        mattermost = {tool: portal_tool_refusal(tool) for tool in denied + allowed}
-    finally:
-        clear_session_vars(tokens)
+    mattermost = {tool: standin_blocks(tool, admin=False) for tool in denied + allowed}
     store = open_persistence(profile_scope(), eager=True)
     try:
         _session(store, "parity-match")
         bind_portal_turn_scope(store, "parity-match", _config(home, parity=True), platform="api_server")
-        portal = {tool: portal_tool_refusal(tool) for tool in denied + allowed}
+        portal = {tool: portal_tool_refusal(tool) is not None for tool in denied + allowed}
     finally:
         reset_portal_turn_scope()
         store.close()
-    for tool in denied:
-        assert mattermost[tool] is None
-        assert portal[tool] is not None and "not available" in portal[tool]
-    for tool in allowed:
-        assert mattermost[tool] is None and portal[tool] is None
+    assert mattermost == portal
+    assert all(mattermost[tool] for tool in denied)
+    assert not any(mattermost[tool] for tool in allowed)
 
 
 def test_mattermost_private_hr_still_requires_mattermost(monkeypatch):

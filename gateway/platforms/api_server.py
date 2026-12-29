@@ -83,7 +83,7 @@ _CAPABILITY_ENDPOINTS = (
 def _approval_event_choices(*, smart_denied: bool, allow_session: bool, allow_permanent: bool) -> list[str]:
     if smart_denied or not allow_session:
         return ["once", "deny"]
-    return ["once", "session", "deny"] if (not allow_permanent or parity_enabled()) else ["once", "session", "always", "deny"]
+    return ["once", "session", "deny"] if (not allow_permanent or parity_withholds_always()) else ["once", "session", "always", "deny"]
 
 
 def _approval_request_event(run_id: str, approval_data: Optional[dict[str, Any]], **fields: Any) -> dict[str, Any]:
@@ -125,7 +125,7 @@ from agent.redact import redact_sensitive_text
 from agent.interrupt_compat import request_hard_interrupt
 from gateway.readiness import collect_runtime_readiness
 from gateway.parked_route_refusal import ParkedRouteRefused
-from gateway.portal_dm_parity import parity_enabled
+from gateway.portal_dm_parity import parity_enabled, parity_withholds_always
 from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret, secrets_match
 from gateway.platforms.plugin import install_plugin_route_dispatcher
 from gateway.platforms.tcp_site import start_tcp_site
@@ -2931,7 +2931,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
         def _delta(delta: str) -> None:
             if delta:
-                events.enqueue("assistant.delta", {"message_id": message_id, "delta": delta})
+                events.enqueue("assistant.delta", {"message_id": message_id, "delta": __import__("gateway.portal_dm_parity", fromlist=["portal_stream_delta"]).portal_stream_delta(delta)})
 
         def _tool_progress(event_type: str, tool_name: str | None = None, preview: str | None = None, args=None, **kwargs) -> None:
             if event_type == "reasoning.available":
@@ -2948,7 +2948,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # as its own typed event — never folded into ``assistant.completed`` (#67580).
             if isinstance(text, str) and text.strip():
                 events.enqueue("assistant.commentary", {
-                    "message_id": message_id, "text": text, "already_streamed": bool(already_streamed)})
+                    "message_id": message_id, "text": __import__("gateway.portal_dm_parity", fromlist=["portal_outbound_text"]).portal_outbound_text(text), "already_streamed": bool(already_streamed)})
 
         approval_notify = self._register_session_stream_approval(run_id, events, message_id)
 

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from gateway.portal_turn_scope import current_portal_turn_scope
+from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
 from tools.portal_file_confine import path_refusal
 
 # Raw-bytes INGEST budget for sandbox and data: sources (50 MiB). The sandbox exec-read returns
@@ -87,7 +87,10 @@ async def resolve_image_source(
     # Everything else is a filesystem path — including bare relative names like "pic.png"
     # (a path-shape gate here regressed them once).
     candidate = s[len("file://"):] if s.lower().startswith("file://") else s
-    scope = current_portal_turn_scope()
+    try:
+        scope = active_portal_scope()
+    except PortalScopeMissing:
+        raise SourceUnsafe("path is not available on this portal turn", src=s)
     if scope is not None and scope.parity and path_refusal(candidate, write=False, scope=scope):
         raise SourceUnsafe("path is not available on this portal turn", src=s)
     p = Path(os.path.expanduser(candidate))

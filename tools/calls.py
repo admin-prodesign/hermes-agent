@@ -408,7 +408,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
                   enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
                   validate_deferred_after_revival: bool = False, tool_policy_checked: bool = False,
-                  policy_blocks: Optional[list[str]] = None, approved: Optional[ApprovalSnapshot] = None) -> Any:
+                  policy_blocks: Optional[list[str]] = None, approved: Optional[ApprovalSnapshot] = None,
+                  agent: Any = None) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
     with the approval observability context bound for the duration.
 
@@ -419,6 +420,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     approval: the call middleware passes on must still be that one."""
     dispatch_kwargs: dict[str, Any] = {
         "task_id": ids.task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id}
+    if agent is not None:
+        dispatch_kwargs["parent_agent"] = agent
     if function_name == "execute_code":
         dispatch_kwargs["turn_id"] = ids.turn_id
         # Prefer the caller's list so subagents can't overwrite the parent's
@@ -530,6 +533,7 @@ def handle_function_call(
     skip_tool_execution_middleware: bool = False, tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None,
     enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
     conversation_id: Optional[str] = None, tool_policy_checked: bool = False,
+    agent: Any = None,
 ) -> str:
     """Route a tool call through hooks/middleware to the registry; returns a JSON string.
 
@@ -552,7 +556,7 @@ def handle_function_call(
         function_name = _LEGACY_TOOL_ALIASES.get(function_name, function_name)
         ids = CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id)
         start = time.monotonic()
-        if refusal := tool_context.tool_dispatch_refusal(function_name)[0]:
+        if refusal := tool_context.tool_dispatch_refusal(function_name, agent)[0]:
             # Callers outside the agent loop (execute_code RPC, the session kernel, the MCP bridge,
             # connector batches) meet the same allowlist before bridges, connectors or the registry.
             return tool_error(refusal)
@@ -652,7 +656,7 @@ def handle_function_call(
                                    enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
                                    validate_deferred_after_revival=_validate_deferred_after_revival.get(),
                                    tool_policy_checked=tool_policy_checked, policy_blocks=policy_blocks,
-                                   approved=approved)
+                                   approved=approved, agent=agent)
             duration_ms = _elapsed_ms(start)
             if policy_blocks:
                 return _emit(result, duration_ms=duration_ms, status="blocked", error_type="tool_policy_block",

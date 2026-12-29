@@ -25,6 +25,7 @@ from typing import Callable, Dict, Any, List, Optional
 import copy
 
 from agent.file_safety import get_write_denied_error, is_write_approval_required
+from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
 from hermes_constants import get_hermes_dir
 
 logger = logging.getLogger(__name__)
@@ -131,6 +132,19 @@ def _check_piper_available() -> bool: return _package_installed("piper")
 
 # --- Defaults / config ---
 DEFAULT_PROVIDER = "edge"
+
+
+def _portal_tts_dir() -> str:
+    """Parity portal turns write default TTS audio into the session artifact root."""
+    try:
+        scope = active_portal_scope()
+    except PortalScopeMissing:
+        return ""
+    if scope is None or not scope.parity:
+        return ""
+    root = Path(scope.artifact_root)
+    root.mkdir(parents=True, exist_ok=True)
+    return str(root)
 
 
 def _default_output_dir() -> str:
@@ -392,7 +406,7 @@ def _resolve_output_base(
         else:
             ext = "ogg" if want_opus and provider in _NATIVE_OPUS_PROVIDERS else "mp3"
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        file_path = Path(_default_output_dir()) / f"tts_{timestamp}.{ext}"
+        file_path = Path(_portal_tts_dir() or _default_output_dir()) / f"tts_{timestamp}.{ext}"
     file_path.parent.mkdir(parents=True, exist_ok=True)
     return file_path, None
 

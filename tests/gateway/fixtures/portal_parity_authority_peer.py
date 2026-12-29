@@ -10,6 +10,8 @@ from pathlib import Path
 
 EMP_A = "portal-alice"
 MM_A = "mmAliceUserId000000000001"
+EMP_B = "portal-bob"
+MM_B = "mmBobUserId00000000000002"
 API_KEY = "portal-authority-key"
 
 
@@ -66,13 +68,17 @@ class ModelPeer(BaseHTTPRequestHandler):
 
 def _write_policy(cache: Path) -> None:
     cache.mkdir(parents=True, exist_ok=True)
-    (cache / f"{MM_A}.json").write_text(json.dumps({
-        "schema": "pd-one.mattermost-policy-resolution.v1",
-        "found": True, "active": True, "decision": "allow_dm", "dmEnabled": True,
-        "mattermostUserId": MM_A, "mattermostEmail": "alice@example.test", "roles": ["employee"],
-        "tools": {"reads": "allow", "writes": "never"},
-        "identity": {"nameEn": "Alice"},
-    }), encoding="utf-8")
+    for user_id, email, name in (
+        (MM_A, "alice@example.test", "Alice"),
+        (MM_B, "bob@example.test", "Bob"),
+    ):
+        (cache / f"{user_id}.json").write_text(json.dumps({
+            "schema": "pd-one.mattermost-policy-resolution.v1",
+            "found": True, "active": True, "decision": "allow_dm", "dmEnabled": True,
+            "mattermostUserId": user_id, "mattermostEmail": email, "roles": ["employee"],
+            "tools": {"reads": "allow", "writes": "never"},
+            "identity": {"nameEn": name},
+        }), encoding="utf-8")
 
 
 def _install_gates(home: Path) -> None:
@@ -177,10 +183,43 @@ async def probe(peer):
             assert "secret" not in joined, joined
             prompts = [json.dumps(req.get("messages")) for req in peer.requests if req.get("messages")]
             assert prompts and "PD One portal DM parity" in prompts[0], prompts[:1]
+            assert "tmp/portal-scratch" in prompts[0], prompts[0][:500]
+            async with client.post(
+                f"{base}/v1/runs",
+                json={"session_id": "portal-parity", "input": "PARITY_TURN"},
+                headers={**headers, "Idempotency-Key": "parity-turn-2"},
+            ) as response:
+                accepted = await response.json()
+                assert response.status == 202, accepted
+            status = await _poll(client, f"{base}/v1/runs/{accepted['run_id']}", headers)
+            assert status.get("status") == "completed", status
+            bob = {
+                "Authorization": f"Bearer {API_KEY}",
+                "X-PD-Employee-Id": EMP_B,
+                "X-PD-Employee-Email": "bob@example.test",
+            }
+            async with client.post(f"{base}/api/sessions", json={"id": "portal-bob"}, headers=bob) as response:
+                assert response.status == 201, await response.text()
+            async with client.post(
+                f"{base}/v1/runs",
+                json={"session_id": "portal-bob", "input": "PARITY_TURN"},
+                headers={**bob, "Idempotency-Key": "parity-bob-1"},
+            ) as response:
+                accepted = await response.json()
+                assert response.status == 202, accepted
+            status = await _poll(client, f"{base}/v1/runs/{accepted['run_id']}", bob)
+            assert status.get("status") == "completed", status
+            joined = "\n".join(
+                str(message.get("content") or "")
+                for req in peer.requests
+                for message in req.get("messages") or []
+                if message.get("role") == "tool")
+            assert joined.count("path is not available on this portal turn") >= 3, joined
+            assert "secret" not in joined, joined
         seen = (home / "hooks-seen.jsonl").read_text(encoding="utf-8")
-        assert '"event": "agent:start"' in seen and '"parity": true' in seen, seen
-        assert '"event": "agent:end"' in seen, seen
-        assert MM_A in seen, seen
+        assert seen.count('"event": "agent:start"') >= 3, seen
+        assert '"parity": true' in seen, seen
+        assert MM_A in seen and MM_B in seen, seen
         Path(home, "receipt.json").write_text(json.dumps({"ok": True}), encoding="utf-8")
     finally:
         await adapter.disconnect()

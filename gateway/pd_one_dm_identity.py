@@ -30,9 +30,12 @@ def current_dm_authority() -> Optional[DmAuthority]:
     A bound parity portal scope wins. Otherwise a Mattermost session uses its
     own bound sender. Other platforms return ``None``.
     """
-    from gateway.portal_turn_scope import current_portal_turn_scope
+    from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
 
-    scope = current_portal_turn_scope()
+    try:
+        scope = active_portal_scope()
+    except PortalScopeMissing:
+        return None
     if scope is not None and scope.parity:
         user_id = str(scope.mattermost_user_id or "").strip()
         if not user_id:

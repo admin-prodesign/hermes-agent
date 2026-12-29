@@ -1039,17 +1039,20 @@ class ToolRegistry:
         _before_handler: Optional[Callable[[], None]] = None, **kwargs) -> str | dict:
         """Execute a tool handler by name: async handlers bridged via ``run_async()``,
         results normalized, every exception returned as ``{"error": ...}``."""
-        if refusal := tool_dispatch_refusal(name)[0]:  # hosted scope, then the scoped portal allowlist
+        agent = kwargs.get("parent_agent")
+        if refusal := tool_dispatch_refusal(name, agent)[0]:  # hosted scope, then the scoped portal allowlist
             return tool_error(refusal)
-        if isinstance(args, dict):
-            from tools.portal_file_confine import confine_tool_call  # health: allow PLC0415 -- confinement imports the turn scope
-            from tools.portal_mcp_identity import bind_mcp_identity  # health: allow PLC0415 -- identity bind imports the turn scope
-            args = bind_mcp_identity(name, args)
-            if confined := confine_tool_call(name, args):
-                return tool_error(confined)
         entry = self.get_entry(name, scope=scope)
         if not entry:
             return tool_error(f"Unknown tool: {name}")
+        if isinstance(args, dict):
+            from tools.portal_file_confine import confine_tool_call  # health: allow PLC0415 -- confinement imports the turn scope
+            from tools.portal_mcp_identity import bind_mcp_identity  # health: allow PLC0415 -- identity bind imports the turn scope
+            args, identity_refusal = bind_mcp_identity(name, args, entry.schema, agent)
+            if identity_refusal:
+                return tool_error(identity_refusal)
+            if confined := confine_tool_call(name, args, entry.schema, agent):
+                return tool_error(confined)
         from tools.arg_validation import check_tool_args, flag_unknown_args
         refusal, unknown, valid = check_tool_args(entry, args)
         if refusal is not None:

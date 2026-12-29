@@ -777,10 +777,11 @@ def apply_turn_context(adapter: Any, ephemeral_system_prompt: Optional[str], ses
         from gateway.platforms.api_server_artifacts import artifact_root_for_session, artifact_turn_instruction
         root = artifact_root_for_session(adapter, caller.employee_id, session_id)
         from gateway.portal_dm_parity import parity_enabled, parity_turn_instruction
-        from gateway.portal_turn_scope import current_portal_turn_scope
+        from gateway.portal_turn_scope import current_portal_turn_scope, portal_scratch_root
         scope = current_portal_turn_scope()
         if parity_enabled():
-            scratch = scope.scratch_root if scope is not None else root
+            artifact_id = scope.artifact_session_id if scope is not None else artifact_session_id_for(None, session_id)
+            scratch = scope.scratch_root if scope is not None else portal_scratch_root(caller.employee_id, artifact_id)
             parts.append(parity_turn_instruction(scope.artifact_root if scope is not None else root, scratch))
         else:
             parts.append(artifact_turn_instruction(root))

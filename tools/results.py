@@ -451,8 +451,11 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
     try:
         from hermes_constants import get_hermes_home
         spill_dir = get_hermes_home() / subdir
-        from gateway.portal_turn_scope import current_portal_turn_scope  # health: allow PLC0415 -- turn scope imports tool modules
-        scope = current_portal_turn_scope()
+        from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope  # health: allow PLC0415 -- turn scope imports tool modules
+        try:
+            scope = active_portal_scope()
+        except PortalScopeMissing:
+            return None
         if scope is not None and scope.parity and subdir == SPILLOVER_SUBDIR:
             spill_dir = Path(scope.scratch_root) / "spillover"
         spill_dir.mkdir(parents=True, exist_ok=True)

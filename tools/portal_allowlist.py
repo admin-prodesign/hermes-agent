@@ -106,13 +106,13 @@ def canonical_portal_tool_name(name: str) -> str:
 
 def portal_tool_refusal(tool_name: str, agent: Any = None) -> Optional[str]:
     from gateway.portal_dm_parity import parity_tool_refusal  # health: allow PLC0415 -- parity imports the allowlist
-    from gateway.portal_turn_scope import current_portal_turn_scope  # health: allow PLC0415 -- turn scope imports the allowlist
-    scope = current_portal_turn_scope()
-    stamped_scope = getattr(agent, "_portal_turn_scope", None) if agent is not None else None
-    if getattr(stamped_scope, "parity", False) and (scope is None or not scope.parity):
+    from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope  # health: allow PLC0415 -- turn scope imports the allowlist
+    try:
+        scope = active_portal_scope(agent)
+    except PortalScopeMissing:
         return f"{str(tool_name or '').strip() or 'tool'} is not available on this portal turn"
-    if (scope is not None and scope.parity) or getattr(stamped_scope, "parity", False):
-        return parity_tool_refusal(tool_name)
+    if scope is not None and scope.parity:
+        return parity_tool_refusal(tool_name, agent)
     allowed = current_portal_allowlist()
     stamped = getattr(agent, "_portal_allowlist", None) if agent is not None else None
     if isinstance(stamped, (set, frozenset)):

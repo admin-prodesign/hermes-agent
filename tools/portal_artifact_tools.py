@@ -8,7 +8,7 @@ from typing import Any
 
 from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
 from gateway.platforms.api_server_portal_identity import artifact_session_id_for, current_caller
-from gateway.portal_turn_scope import current_portal_turn_scope
+from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
 from gateway.session_context import get_session_env
 from persistence_assembly import open_persistence, profile_scope
 from tools.registry import registry
@@ -34,7 +34,10 @@ def portal_artifact_tools_available() -> bool:
 
 
 def _session_root() -> Path:
-    scope = current_portal_turn_scope()
+    try:
+        scope = active_portal_scope()
+    except PortalScopeMissing as exc:
+        raise ValueError("portal artifact root is unavailable") from exc
     if scope is not None:
         return scope.artifact_root
     caller = current_caller()

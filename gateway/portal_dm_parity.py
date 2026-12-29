@@ -9,8 +9,12 @@ they cover portal turns.
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Optional
+
+_STREAM_SEEN: ContextVar[str] = ContextVar("portal_stream_seen", default="")
+_STREAM_SENT: ContextVar[str] = ContextVar("portal_stream_sent", default="")
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +35,11 @@ _ADMIN_ROLES = frozenset({"admin"})
 
 def parity_withholds_always() -> bool:
     """A parity portal turn never writes a profile-wide always grant."""
-    from gateway.portal_turn_scope import current_portal_turn_scope
-    scope = current_portal_turn_scope()
+    from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
+    try:
+        scope = active_portal_scope()
+    except PortalScopeMissing:
+        return True
     return scope is not None and bool(scope.parity)
 
 
@@ -159,19 +166,27 @@ def parity_toolsets(user_config: dict[str, Any], user_id: str) -> list[str]:
     return kept
 
 
-def parity_tool_refusal(tool_name: str) -> Optional[str]:
+def parity_tool_refusal(tool_name: str, agent: Any = None) -> Optional[str]:
     """Core refusal for a parity portal turn. ``None`` leaves the call alone."""
-    from gateway.portal_turn_scope import current_portal_turn_scope
+    from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
+    from tools.pd_one_safe_ops_class import mcp_server_name, safe_ops_class
 
-    scope = current_portal_turn_scope()
+    try:
+        scope = active_portal_scope(agent)
+    except PortalScopeMissing:
+        return f"{str(tool_name or '').strip() or 'tool'} is not available on this portal turn"
     if scope is None or not scope.parity:
         return None
     name = str(tool_name or "").strip()
     bare = name.split(".")[-1]
     if bare in {"portal_sheets_get_range"} or name == "portal_sheets_get_range":
         return "portal_sheets_get_range is not used on a parity portal turn"
-    server = _mcp_server(name)
+    server = mcp_server_name(name) or _mcp_server(name)
     admin = sender_is_admin(scope.mattermost_user_id)
+    if server and server != "pdone_safe_ops" and not admin:
+        return f"{name} is not available to this portal sender"
+    if server == "pdone_safe_ops" and not admin and safe_ops_class(name) in {"refused", "unclassified"}:
+        return f"{name} is not available to this portal sender"
     if server in _BLOCKED_MCP_SERVERS and not admin:
         return f"{name} is not available to this portal sender"
     tool = bare.split("__")[-1] if bare.startswith("mcp__") else bare
@@ -182,6 +197,8 @@ def parity_tool_refusal(tool_name: str) -> Optional[str]:
             return f"{name} is not available to this portal sender"
     if tool == "skill_manage" and not admin:
         return "skill writes are not available to this portal sender"
+    if not admin and tool in {"worker_scheduling_execute", "worker_scheduling"}:
+        return f"{name} is not available to this portal sender"
     if tool == "memory":
         return "memory is not available on a portal turn"
     if not admin and (tool == "call_function_twin" or bare == "call_function_twin"):
@@ -199,10 +216,35 @@ def parity_turn_instruction(artifact_root: Path, scratch_root: Path) -> str:
     )
 
 
+def portal_stream_delta(delta: str) -> str:
+    """Filter one streamed delta against the text already seen on this turn."""
+    combined = _STREAM_SEEN.get() + str(delta or "")
+    filtered = portal_outbound_text(combined)
+    _STREAM_SEEN.set(combined)
+    emitted = _STREAM_SENT.get()
+    piece = filtered.removeprefix(emitted)
+    _STREAM_SENT.set(filtered)
+    return piece
+
+
+def portal_stream_text(run: Any, delta: str) -> str:
+    """Filter a run delta. *run* is unused; the turn context holds the cumulative text."""
+    del run
+    return portal_stream_delta(delta)
+
+
 def portal_outbound_text(text: str) -> str:
     """Apply the DM private-HR filter and drop MEDIA paths this turn cannot deliver."""
     filtered = portal_private_hr_text(text)
-    if not filtered or "MEDIA:" not in filtered:
+    from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
+    try:
+        scope = active_portal_scope()
+    except PortalScopeMissing:
+        scope = None
+        parity = True
+    else:
+        parity = scope is not None and bool(scope.parity)
+    if not parity or not filtered or "MEDIA:" not in filtered:
         return filtered
     from gateway.platforms.base import MEDIA_TAG_CLEANUP_RE, validate_media_delivery_path
 
