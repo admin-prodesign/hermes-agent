@@ -26,7 +26,7 @@ from typing import Any
 from model_policy.runtime import lane
 from failure_autofix_admission_gate import decide as admit_failure_autofix
 from failure_autofix_admission_gate import record_verdict as record_failure_autofix_verdict
-from scripts.failure_autofix_first_pass import run_first_pass
+from scripts.failure_autofix_first_pass import RECEIPT_PATH, run_first_pass
 
 try:
     from scripts.failure_autofix_page import demote_warning_only_triage_failure
@@ -850,6 +850,26 @@ def record_notification_failure(alert: dict[str, Any], outcome: dict[str, Any], 
     )
 
 
+def _demote_assembled_outcome(
+    alert: dict[str, Any],
+    first: dict[str, Any],
+    outcome: dict[str, Any],
+    parsed: dict[str, Any],
+) -> dict[str, Any]:
+    admission = first.get("admission")
+    signature = ""
+    if isinstance(admission, dict):
+        signature = str(admission.get("signature") or "")
+    return demote_warning_only_triage_failure(
+        alert,
+        outcome,
+        parsed=parsed,
+        first_outcome=str(first.get("outcome") or ""),
+        signature=signature,
+        digest_path=RECEIPT_PATH.with_name("triage_digest.jsonl"),
+    )
+
+
 def main() -> int:
     fd = acquire_lock()
     if fd is None:
@@ -931,12 +951,7 @@ def main() -> int:
                     outcome["triage_output"] = _clean_triage_text(triage_output)
                     if outcome.get("notify") and not outcome.get("notification_markdown"):
                         outcome["notification_markdown"] = outcome["triage_output"]
-                    outcome = demote_warning_only_triage_failure(
-                        alert,
-                        outcome,
-                        parsed=parsed,
-                        first_outcome=str(first.get("outcome") or ""),
-                    )
+                    outcome = _demote_assembled_outcome(alert, first, outcome, parsed)
             except Exception as exc:
                 error = str(exc)
                 defer, deferred = _defer_supervisor_error(alert, error)

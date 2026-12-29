@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -40,13 +41,31 @@ SUMMARY_LIMIT = 200
 # Unchanged facts page again after a week. 0 or "off" disables the reminder.
 NOTIFY_REMIND_SECONDS = 7 * 24 * 3600
 _TAIPEI = ZoneInfo("Asia/Taipei")
+_LOG = logging.getLogger(__name__)
 _DEFAULT_STATE = Path(
     "/home/prodesign/.hermes/state/failure-autofix-admission/state.json"
 )
 _DEFAULT_DECISIONS = Path(
     "/home/prodesign/.hermes/state/failure-autofix-admission/decisions.jsonl"
 )
+_DEFAULT_FIRST_PASS_RECEIPTS = Path(
+    "/home/prodesign/.hermes/state/failure-autofix-admission/first_pass.jsonl"
+)
+_DEFAULT_TRIAGE_DIGEST = _DEFAULT_FIRST_PASS_RECEIPTS.with_name("triage_digest.jsonl")
 _CRITICAL_SEVERITIES = frozenset({"critical", "error"})
+_PACKETIZER_SOURCE = "PD One Automation Supervisor Packetizer"
+_PACKETIZER_EVENT = "pd-one.incident"
+_BENIGN_AUDIT_REASON = "supervisor audit emitted new/uncooldowned findings"
+_AUDIT_CHECK_NAME = "pd_one_supervisor_audit"
+_AUDIT_FINDING_CAP = 80
+_DETAIL_TRUNCATION = 12000
+_DIGEST_SUMMARY_LIMIT = 200
+_DIGEST_WARNING_LIMIT = 10
+_DIGEST_WARNING_TEXT_LIMIT = 200
+_AUDIT_LINE = re.compile(
+    r"^- \[(?P<severity>warning|critical)\] (?P<automation>.+?): (?P<message>.*)$"
+)
+_MENTION = re.compile(r"(?<!\w)@[\w.-]+")
 _FP_TS = re.compile(r"\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[+-]\d{2}:?\d{2}|Z)?")
 _FP_HEX = re.compile(r"\b[0-9a-f]{8,64}\b", re.IGNORECASE)
 _FP_EPOCH = re.compile(r"\b\d{10,13}\b")
@@ -138,6 +157,11 @@ def redact(value: str) -> str:
     text = _ASSIGN.sub(r"\1\2[REDACTED]", text)
     text = _JSON_SECRET.sub(r"\1[REDACTED]", text)
     return text
+
+
+def _redact_digest_text(value: str) -> str:
+    """Redact secrets and @mentions before a digest line is stored."""
+    return _MENTION.sub("[mention]", redact(value))
 
 
 def format_tpe(value: Any) -> str | None:
@@ -257,35 +281,233 @@ def critical_finding_keys(alert: dict[str, Any]) -> list[str]:
 _KEEP_PAGE_OUTCOMES = frozenset({"fixed", "needs_input", "supervisor_failed"})
 
 
+def _triage_digest_path(digest_path: Path | None = None) -> Path:
+    if digest_path is not None:
+        return digest_path
+    env = os.environ.get("FAILURE_AUTOFIX_TRIAGE_DIGEST")
+    if env:
+        return Path(env)
+    receipts = os.environ.get("FAILURE_AUTOFIX_FIRST_PASS_RECEIPTS")
+    if receipts:
+        return Path(receipts).with_name("triage_digest.jsonl")
+    for name in (
+        "scripts.failure_autofix_first_pass",
+        "failure_autofix_first_pass",
+    ):
+        module = sys.modules.get(name)
+        receipt = getattr(module, "RECEIPT_PATH", None) if module is not None else None
+        if isinstance(receipt, Path):
+            return receipt.with_name("triage_digest.jsonl")
+    return _DEFAULT_TRIAGE_DIGEST
+
+
+def _fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def append_triage_digest(
+    row: dict[str, Any],
+    *,
+    digest_path: Path | None = None,
+) -> bool:
+    """Durably append one digest line. False means the caller must page."""
+    path = _triage_digest_path(digest_path)
+    if os.environ.get("PYTEST_CURRENT_TEST") and path == _DEFAULT_TRIAGE_DIGEST:
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _fsync_dir(path.parent)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _packetizer_detail(alert: dict[str, Any]) -> dict[str, Any] | None:
+    detail = alert.get("detail")
+    if not isinstance(detail, str):
+        return None
+    if len(detail) >= _DETAIL_TRUNCATION:
+        return None
+    stripped = detail.strip()
+    if not stripped.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _audit_check_rc_ok(checks: Any) -> bool:
+    if not isinstance(checks, list) or not checks:
+        return False
+    matched = False
+    for item in checks:
+        if not isinstance(item, dict):
+            return False
+        if str(item.get("name") or "") != _AUDIT_CHECK_NAME:
+            continue
+        matched = True
+        rc = item.get("rc")
+        if isinstance(rc, bool) or not isinstance(rc, int) or rc != 0:
+            return False
+    return matched
+
+
+def _parse_audit_finding_lines(raw: Any) -> list[tuple[str, str]] | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    parsed: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        match = _AUDIT_LINE.match(text)
+        if match is None:
+            return None
+        parsed.append((match.group("severity"), text))
+    if not parsed or len(parsed) >= _AUDIT_FINDING_CAP:
+        return None
+    return parsed
+
+
+def confirmed_warning_only_packetizer(
+    alert: dict[str, Any],
+) -> list[str] | None:
+    """Return warning lines only when the packetizer payload is fully confirmed.
+
+    Other producers (plain-text cron/systemd, self-heal markdown, structured
+    ``findings`` lists) stay on the paging path: their finding inventory is
+    not positively complete here.
+    """
+    try:
+        if str(alert.get("source") or "") != _PACKETIZER_SOURCE:
+            return None
+        if str(alert.get("event_type") or "") != _PACKETIZER_EVENT:
+            return None
+        outer = str(alert.get("severity") or "").strip().lower()
+        if outer != "warning":
+            return None
+        detail = _packetizer_detail(alert)
+        if detail is None:
+            return None
+        reasons = detail.get("reasons")
+        if reasons != [_BENIGN_AUDIT_REASON]:
+            return None
+        if not _audit_check_rc_ok(detail.get("checks")):
+            return None
+        rows = _parse_audit_finding_lines(detail.get("audit_findings"))
+        if rows is None:
+            return None
+        if any(severity != "warning" for severity, _line in rows):
+            return None
+        return [line for _severity, line in rows]
+    except Exception:  # health: allow BLE001 -- any confirmation failure must page, never crash first-pass
+        _LOG.exception("packetizer warning-only confirmation failed")
+        return None
+
+
+def _digest_signature(alert: dict[str, Any], signature: str) -> str:
+    explicit = str(signature or "").strip()
+    if explicit:
+        return explicit
+    nested = alert.get("automation_incident")
+    if isinstance(nested, dict):
+        nested_key = str(nested.get("condition_key") or "").strip()
+        if nested_key:
+            return nested_key
+    condition = str(alert.get("condition_key") or "").strip()
+    if condition:
+        return condition
+    detail = _packetizer_detail(alert) or {}
+    return str(detail.get("audit_signature") or "").strip()
+
+
+def _digest_record(
+    alert: dict[str, Any],
+    outcome: dict[str, Any],
+    warnings: list[str],
+    *,
+    signature: str,
+    now: float,
+) -> dict[str, Any]:
+    summary = _redact_digest_text(str(alert.get("summary") or ""))[:_DIGEST_SUMMARY_LIMIT]
+    reason = _redact_digest_text(
+        str(outcome.get("reason") or "triage failed on a warning-only batch")
+    )
+    clipped = [
+        _redact_digest_text(item)[:_DIGEST_WARNING_TEXT_LIMIT]
+        for item in warnings[:_DIGEST_WARNING_LIMIT]
+    ]
+    return {
+        "ts": int(now),
+        "source": _redact_digest_text(str(alert.get("source") or "")),
+        "summary": summary,
+        "signature": _redact_digest_text(_digest_signature(alert, signature)),
+        "warning_count": len(warnings),
+        "warnings": clipped,
+        "reason": reason,
+    }
+
+
 def demote_warning_only_triage_failure(
     alert: dict[str, Any],
     outcome: dict[str, Any],
     *,
     parsed: dict[str, Any] | None = None,
     first_outcome: str | None = None,
+    signature: str = "",
+    digest_path: Path | None = None,
+    now: float | None = None,
 ) -> dict[str, Any]:
-    """Send warning-only triage/parse failures to digest_only without paging.
+    """Keep a triage failure out of paging only for a confirmed warning-only packet.
 
-    Critical batches keep today's notify/page behavior. Successful triage
-    outcomes (fixed / needs_input / supervisor_failed) stay unchanged even if
-    a later parse step failed.
+    Suppression requires a durable digest append. Any parse gap, critical row,
+    truncated detail, nonzero audit rc, outer error/critical severity, digest
+    write failure, or exception keeps the pre-#179 paging behavior. Successful
+    triage outcomes stay unchanged.
     """
-    if critical_finding_keys(alert):
+    try:
+        current = str(outcome.get("outcome") or "")
+        parsed_value = str((parsed or {}).get("outcome") or "")
+        first_value = str(first_outcome or "")
+        triage_failed = "triage_failed" in {current, parsed_value, first_value}
+        if not triage_failed:
+            return outcome
+        if current in _KEEP_PAGE_OUTCOMES:
+            return outcome
+        warnings = confirmed_warning_only_packetizer(alert)
+        if not warnings:
+            return outcome
+        stamp = time.time() if now is None else now
+        record = _digest_record(
+            alert,
+            outcome,
+            warnings,
+            signature=signature,
+            now=stamp,
+        )
+        if not append_triage_digest(record, digest_path=digest_path):
+            return outcome
+        demoted = dict(outcome)
+        demoted["outcome"] = "digest_only"
+        demoted["notify"] = False
+        if not str(demoted.get("reason") or "").strip():
+            demoted["reason"] = "triage failed on a warning-only batch"
+        return demoted
+    except Exception:  # health: allow BLE001 -- any demotion failure must keep pre-#179 paging
+        _LOG.exception("warning-only triage demotion failed")
         return outcome
-    current = str(outcome.get("outcome") or "")
-    parsed_value = str((parsed or {}).get("outcome") or "")
-    first_value = str(first_outcome or "")
-    triage_failed = "triage_failed" in {current, parsed_value, first_value}
-    if not triage_failed:
-        return outcome
-    if current in _KEEP_PAGE_OUTCOMES:
-        return outcome
-    demoted = dict(outcome)
-    demoted["outcome"] = "digest_only"
-    demoted["notify"] = False
-    if not str(demoted.get("reason") or "").strip():
-        demoted["reason"] = "triage failed on a warning-only batch"
-    return demoted
 
 
 def critical_fingerprint(alert: dict[str, Any]) -> str:
