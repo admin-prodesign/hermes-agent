@@ -991,6 +991,100 @@ def test_blocked_recovery_rerun_drops_the_mark_and_stays_scheduled(home, monkeyp
     assert pending_catch_up_slots(after) == []
 
 
+def _install_gateway_agent_run(monkeypatch, home, *, tools: int, error: str | None, prompts=None):
+    """Drive the owner handoff the way admission does: freeze the stored job, then copy flags back."""
+    import json
+    from tests.cron.conftest import owner_execution_runner
+    from agent import turn_tool_tally
+
+    class FakeAgent:
+        session_api_calls = 0
+        api_mode = "chat_completions"
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run_conversation(self, prompt, *args, **kwargs):
+            if prompts is not None:
+                prompts.append(prompt)
+            turn_tool_tally.reset(self)
+            for _ in range(tools):
+                turn_tool_tally.count_attempt(self)
+            if error:
+                return {"final_response": error, "failed": True, "error": error, "completed": False}
+            return {"final_response": "ok"}
+
+        def close(self):
+            pass
+
+    run_owner = owner_execution_runner()
+
+    def canonical(job, **kwargs):
+        frozen = json.loads(json.dumps(jobs.get_job(job["id"])))
+        result = run_owner(frozen, **kwargs)
+        for key in ("_cron_tool_calls_attempted", "_cron_failed_before_agent"):
+            job.pop(key, None)
+            if key in frozen:
+                job[key] = frozen[key]
+        return result
+
+    monkeypatch.setattr(scheduler, "_hermes_home", home)
+    monkeypatch.setattr(scheduler, "_sweep_mcp_orphans", lambda: None)
+    monkeypatch.setattr("cron.scheduler_authority.run_canonical_job", canonical)
+    monkeypatch.setattr("cron.scheduler._preflight_job_config", lambda *a, **k: None)
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", lambda *a, **k: {
+        "api_key": "test-key",
+        "base_url": "https://example.invalid/v1",
+        "provider": "openrouter",
+        "api_mode": "chat_completions",
+    })
+    monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
+    monkeypatch.setattr("cron.scheduler_delivery._resolve_origin", lambda *a, **k: None)
+
+
+def test_run_job_flags_keep_a_genuine_zero_and_drop_an_invalid_tally():
+    from gateway.session_cron import validated_run_job_flags
+
+    assert validated_run_job_flags({"_cron_tool_calls_attempted": 0}) == {
+        "_cron_tool_calls_attempted": 0}
+    assert validated_run_job_flags({"_cron_tool_calls_attempted": "0"}) == {}
+    assert validated_run_job_flags({"_cron_failed_before_agent": True}) == {
+        "_cron_failed_before_agent": True}
+    assert validated_run_job_flags({"_cron_failed_before_agent": 1}) == {}
+
+
+def test_gateway_handoff_marks_a_zero_tool_failure(home, monkeypatch):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    _install_gateway_agent_run(monkeypatch, home, tools=0, error="Network is unreachable")
+    assert scheduler.run_one_job(claimed) is True
+    assert pending_catch_up_slots(jobs.get_job(job["id"]))
+
+
+def test_gateway_handoff_does_not_mark_after_a_tool_call(home, monkeypatch):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    _install_gateway_agent_run(monkeypatch, home, tools=1, error="Network is unreachable")
+    assert scheduler.run_one_job(claimed) is True
+    assert pending_catch_up_slots(jobs.get_job(job["id"])) == []
+
+
+def test_gateway_handoff_gives_an_agent_recovery_run_its_slot(home, monkeypatch):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    slot = claimed["_scheduled_instant"]
+    _install_gateway_agent_run(monkeypatch, home, tools=0, error="Network is unreachable")
+    assert scheduler.run_one_job(claimed) is True
+    assert pending_catch_up_slots(jobs.get_job(job["id"])) == [slot]
+
+    recovered = jobs.claim_job_for_fire(job["id"], return_job=True, catch_up_slot=slot)
+    prompts = []
+    _install_gateway_agent_run(monkeypatch, home, tools=0, error=None, prompts=prompts)
+    assert scheduler.run_one_job(recovered) is True
+    assert prompts and slot in prompts[0]
+    assert "[SCHEDULED SLOT:" in prompts[0]
+
+
 def test_unknown_agent_tool_tally_is_not_marked(home):
     job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
     claimed = _park_and_claim(job["id"])

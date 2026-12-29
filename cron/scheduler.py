@@ -2408,6 +2408,10 @@ def run_job(
         return pregate_and_submit(job, extra_prompt=extra_prompt, cancel_event=cancel_event, execution_id=execution_id)
     job_id = job["id"]
     job_name = str(job.get("name") or job.get("prompt") or job_id or "cron job")
+    job.pop("_cron_tool_calls_attempted", None)
+    job.pop("_cron_failed_before_agent", None)
+    from gateway.session_cron import bind_fire_slot
+    bind_fire_slot(job)
 
     _cron_session_id = (owner_execution[1] if owner_execution is not None else
                         f"cron_{job_id}_{_hermes_now().strftime('%Y%m%d_%H%M%S')}")
@@ -2446,6 +2450,8 @@ def run_job(
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
         agent._cron_run_tool_attempts = {"attempted": 0}
+        agent._cron_codex_turn_started = False
+        agent._cron_codex_tool_attempts = None
         arm_cron_token_budget(agent, job)
         _audit = _FireAudit(job, job_id, model)
 
@@ -2523,6 +2529,14 @@ def _stamp_cron_tool_evidence(job: dict, agent) -> None:
         return
     if agent is None:
         job["_cron_failed_before_agent"] = True
+        return
+    if getattr(agent, "_cron_codex_turn_started", False):
+        observed = getattr(agent, "_cron_codex_tool_attempts", None)
+        if isinstance(observed, bool) or not isinstance(observed, int) or observed < 0:
+            return
+        run = getattr(agent, "_cron_run_tool_attempts", None)
+        extra = int(run.get("attempted") or 0) if isinstance(run, dict) else 0
+        job["_cron_tool_calls_attempted"] = observed + extra
         return
     run = getattr(agent, "_cron_run_tool_attempts", None)
     if isinstance(run, dict):

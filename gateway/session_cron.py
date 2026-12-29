@@ -160,7 +160,44 @@ CRON_SESSION_READ_ONLY_SURFACE = {'layer': 'gateway', 'code': 'cron_session_read
 # never-reached model or a turn the locked store stopped before any tool ran). They cross the
 # authority boundary inside the cron result.
 RUN_JOB_FLAGS = (
-    '_model_unreachable', '_session_storage_busy', '_quota_hold_seconds', '_token_budget_stop')
+    '_model_unreachable', '_session_storage_busy', '_quota_hold_seconds', '_token_budget_stop',
+    '_cron_tool_calls_attempted', '_cron_failed_before_agent')
+
+
+def validated_run_job_flags(raw) -> dict:
+    """Copy run-side flags. A missing or invalid tool tally stays absent, so it stays unknown.
+
+    ``0`` is a real count: membership, not truthiness, decides whether it crosses.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    flags = {}
+    for key in RUN_JOB_FLAGS:
+        if key not in raw:
+            continue
+        value = raw[key]
+        if key == '_cron_tool_calls_attempted':
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                continue
+        elif key == '_cron_failed_before_agent' and value is not True:
+            continue
+        flags[key] = value
+    return flags
+
+
+def bind_fire_slot(job: dict) -> None:
+    """Restore the slot identity admission drops when it freezes the stored job."""
+    if job.get('_scheduled_instant') or job.get('_catch_up_slot'):
+        return
+    claim = job.get('fire_claim')
+    if not isinstance(claim, dict):
+        return
+    catch_up = claim.get('catch_up_slot')
+    instant = claim.get('scheduled_instant') or catch_up
+    if isinstance(instant, str) and instant:
+        job['_scheduled_instant'] = instant
+    if isinstance(catch_up, str) and catch_up:
+        job['_catch_up_slot'] = catch_up
 
 
 async def operation(authority, name, params, actor=None):
@@ -250,7 +287,7 @@ async def operation(authority, name, params, actor=None):
     result, flags = None, {}
     if row['status'] == 'terminal':
         result = saved['result'].get('cron_result') if saved else None
-        flags = (saved['result'].get('cron_job_flags') or {}) if saved else {}
+        flags = validated_run_job_flags(saved['result'].get('cron_job_flags') if saved else None)
         if result is None:
             result = [False, '', '', row.get('outcome') or 'unknown_execution']
     from cron.scheduler_liveness import owner_progress
@@ -358,6 +395,9 @@ async def execute(authority, ref, row, policy):
     execution_id = scheduler_execution_id(data['cron_job']['id'], row['request_id'])
     # The frozen snapshot predates the fire's ledger row; the run's progress stamps need its id.
     job = dict(data['cron_job'], execution_id=execution_id)
+    job.pop('_cron_tool_calls_attempted', None)
+    job.pop('_cron_failed_before_agent', None)
+    bind_fire_slot(job)
     token = bind_execution(authority, ref.session_id, job['id'], execution_id)
     try:
         from cron.cancellation import CancelRequest, _CombinedCancelEvent
@@ -372,7 +412,7 @@ async def execute(authority, ref, row, policy):
                                              extra_prompt=data['extra_prompt'], cancel_event=stop)
         # run_job stamps run-side verdicts on ITS job copy (quota hold, unreachable model); the
         # firing scheduler's bookkeeping reads them off its own dict, so they ride the result.
-        flags = {key: job[key] for key in RUN_JOB_FLAGS if key in job}
+        flags = validated_run_job_flags(job)
         authority.pending_results[row['admission_id']] = {
             'result': {'final_response': result[2], 'cron_result': list(result), 'cron_job_flags': flags,
                        'failed': not result[0], 'completed': result[0]}, 'usage': {}}
