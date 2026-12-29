@@ -17,6 +17,7 @@ from pathlib import Path
 
 from scripts.deploy.nemo.adapter_gate import ADAPTERS_FILE, PROBE_TIMEOUT_S, plan_probes, run_gate, summary
 from scripts.deploy.nemo.autodeploy import DEFAULT_GATE_TIMEOUT_S
+from scripts.deploy.nemo.bytecode import compile_release_bytecode
 from scripts.deploy.nemo.cutover_steps import UnitProblems, apply_cutover, config_candidates, default_unit_dirs
 from scripts.deploy.nemo.freeze_diff import compare, constraint_drops, constraint_text, override_text
 from scripts.deploy.nemo.frontend import mark_preinstalled
@@ -382,6 +383,16 @@ def cmd_publish_venv(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_compile_bytecode(args: argparse.Namespace) -> int:
+    try:
+        compiled = compile_release_bytecode(args.release, timeout=args.timeout)
+    except (OSError, RuntimeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"bytecode {compiled}")
+    return 0
+
+
 def _add_home(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--hermes-home", default=None)
 
@@ -602,6 +613,14 @@ def register(sub) -> None:
     publish_venv.add_argument("--release", required=True, type=Path)
     publish_venv.add_argument("--from-staging", required=True, type=Path)
     publish_venv.set_defaults(func=cmd_publish_venv)
+
+    compile_bytecode = sub.add_parser(
+        "compile-bytecode",
+        help="compile release bytecode with the published interpreter",
+    )
+    compile_bytecode.add_argument("--release", required=True, type=Path)
+    compile_bytecode.add_argument("--timeout", type=float, default=1200.0)
+    compile_bytecode.set_defaults(func=cmd_compile_bytecode)
 
 
 def main(argv: list[str] | None = None) -> int:

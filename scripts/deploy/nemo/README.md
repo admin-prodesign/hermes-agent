@@ -208,6 +208,16 @@ That should print one `<sha>\trefs/heads/main` line.
   after the install `build.sh` checks that every requirement the extra declares at that
   SHA is installed (`extras.py`), so a release cannot publish without them. There is no
   separate manual-approval step.
+- **Bytecode.** After the staging directory is renamed and venv paths rewritten,
+  `build.sh` compiles the app tree, the venv, and the bundled stdlib with that
+  release's interpreter (`compileall --invalidation-mode unchecked-hash`). Tests,
+  `node_modules`, and fixtures are skipped. A file that does not compile is left
+  without a cache and does not fail the deploy. The published tree stays read-only,
+  so runtime imports load these caches instead of compiling on every start. Drift
+  and runtime-drift already ignore `__pycache__` and `.pyc`. The worker runs
+  `build.sh` from `releases/current`, so the first release that contains this step
+  is still built by the previous `build.sh` and has no baked cache; the next build
+  writes it.
 - **Frontend tools.** The dashboard install requires that SHA's pnpm pin
   (`pm/lock.json`; 12.15.0 on v0.23.1) and Node `>=26` (`engineStrict` — Node 22
   is refused). `build.sh` downloads those two pins into `<home>/tools/.build-pins/`,

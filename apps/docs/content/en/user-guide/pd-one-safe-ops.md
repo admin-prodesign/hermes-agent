@@ -291,8 +291,9 @@ files still land under that profile's `upgrade-audits/<build>/`.
 2. `build.sh --sha <sha> --mirror <bare-repo>` fetches that commit, installs
    `.[nemo]` (honcho-ai, PyYAML, requests, `[mcp]`, and the gateway adapters'
    `[messaging]` dependencies), checks that every requirement the extra declares is
-   installed, installs the dashboard npm dependencies, and publishes a read-only
-   release. It creates the release directory only after the source tree validates.
+   installed, installs the dashboard npm dependencies, compiles bytecode with the
+   release interpreter, and publishes a read-only release. It creates the release
+   directory only after the source tree validates.
 3. `cutover.sh --build <name>` runs the verifies the diff touches (`--full`
    runs every verify this deploy knows about), creates every enabled gateway
    adapter of every profile from the new release without connecting it, waits until
