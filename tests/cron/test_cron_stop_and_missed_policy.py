@@ -131,6 +131,8 @@ def test_one_shot_past_grace_skips_by_default_and_fires_once_when_opted_in(home)
 def test_catch_up_rejects_non_boolean(home):
     with pytest.raises(ValueError, match="catch_up"):
         jobs.create_job(prompt="x", schedule="every 1h", deliver="local", catch_up="sometimes")
+    queued = jobs.create_job(prompt="q", schedule="every 1h", deliver="local", catch_up="queue")
+    assert queued["catch_up"] == "queue"
 
 
 # --- ledger schema --------------------------------------------------------------------------

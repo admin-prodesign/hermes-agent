@@ -1208,7 +1208,7 @@ def cronjob(
     monitor_url: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
     failure_deliver: Optional[str | list[str]] = None,
-    catch_up: Optional[bool] = None,
+    catch_up: Optional[bool | str] = None,
     wrap_response: Optional[bool | str] = None,  # bool, or the tool's on / off / inherit
     session_id: Optional[str] = None,
     paused: bool = False,
@@ -1316,8 +1316,11 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
                 "description": "Optional ordered skill names loaded before the cron prompt. On update, [] clears."
             },
             "catch_up": {
-                "type": "boolean",
-                "description": "Runs missed while the machine was off: true = run once on return, false = skip. Omit for the default (recurring run once, one-shots skip)."
+                "description": "Missed or failed slots: true/'once' = run once on return, 'queue' = run each owed slot and pass its date or week key, false/'skip' = drop late runs. Omit for the default (recurring run once, one-shots skip).",
+                "oneOf": [
+                    {"type": "boolean"},
+                    {"type": "string", "enum": ["once", "queue", "skip"]}
+                ]
             },
             "wrap_response": {
                 "type": "string",

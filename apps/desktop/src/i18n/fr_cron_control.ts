@@ -13,6 +13,7 @@ export const frCronControl: CronControlCopy = {
   catchUpChoices: {
     default: 'Utiliser la valeur par défaut',
     run: 'Exécuter une fois au retour',
+    queue: 'Exécuter chaque créneau dû',
     skip: 'Les ignorer'
   }
 }

@@ -13,6 +13,7 @@ export const enCronControl: CronControlCopy = {
   catchUpChoices: {
     default: 'Use the default',
     run: 'Run once when back',
+    queue: 'Run each owed slot',
     skip: 'Skip them'
   }
 }

@@ -617,7 +617,9 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
           schedule: values.schedule,
           name: values.name || undefined,
           deliver: values.deliver || DEFAULT_DELIVER,
-          ...(typeof values.catchUp === 'boolean' ? { catch_up: values.catchUp } : {}),
+          ...(values.catchUp === true || values.catchUp === false || values.catchUp === 'queue'
+            ? { catch_up: values.catchUp }
+            : {}),
           ...(values.model.trim() ? { model: values.model.trim(), provider: values.provider.trim() || undefined } : {})
         })
       )
@@ -1721,7 +1723,7 @@ type EditorState =
 
 interface EditorValues {
   /** Missed-run policy; undefined = unchanged (not sent). */
-  catchUp?: boolean | null
+  catchUp?: boolean | 'queue' | null
   deliver: string
   /** Per-job model override ('' = follow the global default). */
   model: string

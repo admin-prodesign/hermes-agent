@@ -95,6 +95,8 @@ def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
     except Exception as _legacy_exc:
         _sched.logger.warning("Legacy Bot Chat pending drain failed: %s", _legacy_exc, exc_info=True)
     _sched._maybe_reap_dead_owners()
+    from cron.recovery_check import maybe_run_recovery_check
+    maybe_run_recovery_check()
 
 
 def _tick_admitted(

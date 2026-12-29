@@ -44,6 +44,7 @@ from cron.jobs_normalize import (
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
+from cron.jobs_run_outcome import record_run_outcome as _record_run_outcome
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -1802,7 +1803,7 @@ def create_job(
     monitor_url: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
     failure_deliver: Optional[str] = None,
-    catch_up: Optional[bool] = None,
+    catch_up: Optional[Any] = None,
     paused: bool = False,
     paused_reason: Optional[str] = None,
     pinned: bool = False,
@@ -2413,68 +2414,6 @@ def note_fire_forward_failure(job_id: str, detail: str) -> bool:
     return _with_job(job_id, apply, False)
 
 
-def _record_run_outcome(
-    job: dict[str, Any], success: bool, error: Optional[str], delivery_error: Optional[str],
-    status: Optional[str], now: str, *, silent: bool = False,
-    token_budget_warning: Optional[dict] = None,
-) -> None:
-    """Stamp one completed run onto *job*: status fields, failure streak, alert markers, claims.
-
-    ``silent``: the run produced nothing to show (the agent's ``[SILENT]``, a monitor
-    ``no_change`` tick, or an empty/gated script run). The desktop's Bell tray reads it to tell
-    results worth surfacing from bookkeeping-only ticks; a later run overwrites it either way.
-    """
-    job["last_run_at"] = now
-    job["last_run_silent"] = bool(silent)
-    job.pop("manual_run_at", None)
-    job.pop("manual_run_restore_at", None)
-    # The transient manual-run context is single-fire: the run that just completed consumed it.
-    job.pop("manual_run_prompt", None)
-    delivery_failed = isinstance(delivery_error, str) and bool(delivery_error.strip())
-    job["last_status"] = status or (
-        "error" if not success else ("delivery_failed" if delivery_failed else "ok"))
-    cancelled = status == "cancelled"  # an operator stop is not a failure
-    # A token-budget stop is a completed run (the schedule advances, no failure streak)
-    # that still keeps its reason. A plain success would otherwise clear last_error.
-    budget_stop = status == "token_budget_exceeded"
-    if budget_stop:
-        job["last_error"] = (
-            jobs_error_text.sanitize_persisted_error(error) or "token budget exceeded")
-    else:
-        job["last_error"] = (
-            None if success or cancelled else jobs_error_text.sanitize_persisted_error(error))
-    if success or budget_stop:
-        # Healthy run: drop the alert-once dedup markers so a FUTURE break re-alerts, and clear
-        # the forward-failure stamp so it only describes CURRENT auto-fire health.
-        job.pop("preflight_alerted", None)
-        job.pop("last_fire_error", None)
-        job["failure_streak"] = 0
-    elif not cancelled:
-        # Consecutive agent-failure streak; delivery failures do NOT count
-        # (scheduler._failure_streak_nudge).
-        job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
-        # Sticky last-failure stamp (#118354): the next success resets last_status and
-        # failure_streak, erasing the only job-level trace that a run ever failed, so a monitor
-        # sampling jobs.json sees a permanently green job. last_failure survives success (latest
-        # failure wins); the recency window is the consumer's call.
-        job["last_failure"] = {"at": now, "detail": jobs_error_text.sanitize_persisted_error(error) or (status or "run failed")}
-    if delivery_failed or not (silent or status == "delivery_queued"):  # no send finished yet
-        job["last_delivery_error"] = jobs_error_text.sanitize_persisted_error(delivery_error)
-    # Warn mode crossed max_tokens without becoming a failure or a hard stop. ``at`` matches
-    # last_run_at so a reader can see they describe the same run. Stop mode does not set this.
-    if token_budget_warning:
-        job["last_token_budget_warning"] = {
-            "at": now,
-            "used": token_budget_warning.get("used"),
-            "budget": token_budget_warning.get("budget"),
-        }
-    # Clear both claims: the run is over, so the job is claimable again.
-    job["fire_claim"] = None
-    job.pop("pending_slot", None)
-    if job.get("run_claim") is not None:  # keep key absence for legacy records
-        job["run_claim"] = None
-
-
 def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = False) -> None:
     """Bump ``repeat.completed`` and recompute ``next_run_at``; retire the record as a terminal
     completion when the repeat limit is reached or a one-shot has no further run.
@@ -2583,9 +2522,15 @@ def mark_job_run(
         now = _hermes_now().isoformat()
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
+        claim = job.get("fire_claim") if isinstance(job.get("fire_claim"), dict) else {}
+        catch_up_slot = claim.get("catch_up_slot") or claim.get("scheduled_instant")
         _record_run_outcome(
             job, success, error, delivery_error, status, now,
             silent=silent, token_budget_warning=token_budget_warning)
+        if not extra:
+            from cron.dependency_outage import settle_pending_catch_up
+            settle_pending_catch_up(
+                job, success=success, error=error, slot=catch_up_slot, status=status)
         job.update(held)  # a run-now queued mid-run is its own fire, not this one
         if execution_id is not None:  # retire ids recovery can no longer replay; latest stays last
             from cron.scheduler_authority import replayable_completions as live
@@ -2781,6 +2726,7 @@ def _machine_id() -> str:
 def claim_job_for_fire(
     job_id: str, *, claim_ttl_seconds: int = FIRE_CLAIM_TTL_SECONDS, force: bool = False,
     manual: bool = False, return_job: bool = False, occurrence: Optional[str] = None,
+    catch_up_slot: Optional[str] = None,
 ) -> bool | dict[str, Any]:
     """Atomically claim a job for one external 'fire' (multi-machine at-most-once); True iff THIS
     caller won (``CronScheduler.fire_due``: exactly one of N replicas runs a job). Under the
@@ -2808,6 +2754,22 @@ def claim_job_for_fire(
         # stamping it would make completed_occurrence() skip that slot when it arrives.
         manual_fire = force or manual or job.get("manual_run_at") == job.get("next_run_at")
         instant = None if manual_fire else scheduled_instant(job.get("next_run_at"))
+        if catch_up_slot:
+            # Recovery of a failed/missed slot: keep next_run_at, bind the owed instant so
+            # the ledger can refuse a second post of the same slot.
+            instant = scheduled_instant(catch_up_slot)
+            if instant is None:
+                return False
+            if completed_occurrence(job, instant):
+                return False
+            job["fire_claim"] = {
+                "at": now.isoformat(), "by": f"{_machine_id()}:{uuid.uuid4().hex}",
+                "catch_up_slot": instant, "scheduled_instant": instant,
+            }
+            save_jobs(jobs)
+            if not return_job:
+                return True
+            return dict(copy.deepcopy(job), _scheduled_instant=instant, _catch_up_slot=instant)
         # A tick only fires when now >= next_run_at (_evaluate_due_job), so a claim BEFORE the stored
         # occurrence is a manual / dashboard / webhook fire and stays occurrence-free. Binding it would
         # make run_one_job stamp that FUTURE instant completed: later manual fires are refused ("Job is
@@ -2833,6 +2795,8 @@ def claim_job_for_fire(
         # Per-acquisition token: a process may legitimately reclaim its own stale lease, and the
         # previous runner must not heartbeat the new claim merely because hostname + PID match.
         job["fire_claim"] = {"at": now.isoformat(), "by": f"{_machine_id()}:{uuid.uuid4().hex}"}
+        if instant:
+            job["fire_claim"]["scheduled_instant"] = instant
         undo = extra_fire.claim_slot(job, now, manual_fire, save_manual_undo=manual and return_job)
         save_jobs(jobs)
         if not return_job:

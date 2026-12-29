@@ -26,6 +26,10 @@ def job_catches_up(job: dict[str, Any]) -> bool:
     """The job's own ``catch_up`` wins; otherwise one-shots skip, and recurring jobs skip past an
     explicit ``grace_minutes`` or else follow ``cron.catch_up_missed``."""
     value = job.get("catch_up")
+    if value == "queue" or value == "once":
+        return True
+    if value == "skip":
+        return False
     if isinstance(value, bool):
         return value
     if (job.get("schedule") or {}).get("kind") == "once":
@@ -103,16 +107,52 @@ def fast_forward_missed_recurring(d: Any, grace: int) -> bool:
         d.scan.on_saved.append(lambda job=d.job, first=d.next_run: _book_missed(
             job, missed, first, f"skipped, catch-up off; next run {new_next}", capped=capped))
         return True
+    from cron.dependency_outage import catch_up_policy
+    from cron.occurrences import record_catch_up_occurrence
+
+    policy = catch_up_policy(d.job)
     logger.info(
         "Job '%s' missed its scheduled time (%s, grace=%ds). "
         "Running now; next run provisionally set to: %s (re-anchored on completion)",
         d.label, d.next_run, grace, new_next)
-    from cron.occurrences import record_catch_up_occurrence
     d.scan.on_saved.append(record_catch_up_occurrence)
-    if missed > 1:
+    if policy == "queue" and missed > 1:
+        queued = _queued_slots_after_first(d.schedule, d.next_run, d.scan.now, timezone=d.job)
+        d.scan.on_saved.append(lambda job=d.job, slots=queued: _mark_queued_slots(job, slots))
+    elif missed > 1:
         d.scan.on_saved.append(lambda job=d.job, first=d.next_run: _book_missed(
             job, missed - 1, first, "collapsed into one catch-up run", capped=capped))
     return False
+
+
+def _queued_slots_after_first(schedule, first, now, *, timezone=None) -> list:
+    """Missed instants after *first*, for ``catch_up: queue``."""
+    from cron.jobs import _instant_after, _parse_aware, compute_next_run
+    from cron.occurrences import scheduled_instant
+
+    slots, cursor = [], compute_next_run(schedule, first, timezone=timezone)
+    while cursor and len(slots) < _MAX_COUNTED_SLOTS:
+        at = _parse_aware(cursor)
+        if at is None or _instant_after(at, now):
+            break
+        instant = scheduled_instant(cursor)
+        if instant:
+            slots.append(instant)
+        following = compute_next_run(schedule, cursor, timezone=timezone)
+        cursor = following if following != cursor else None
+    return slots
+
+
+def _mark_queued_slots(job: dict[str, Any], slots: list) -> None:
+    from cron.dependency_outage import mark_pending_catch_up
+
+    for slot in slots:
+        mark_pending_catch_up(job, slot, error="missed slot queued for catch-up")
+    from cron.jobs import update_job
+
+    pending = job.get("pending_catch_up")
+    if pending:
+        update_job(job["id"], {"pending_catch_up": pending})
 
 
 def retire_expired_oneshot(d: Any) -> bool:

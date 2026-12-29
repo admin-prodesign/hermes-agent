@@ -13,6 +13,7 @@ export const jaCronControl: CronControlCopy = {
   catchUpChoices: {
     default: '既定の設定に従う',
     run: '復帰時に1回だけ実行',
+    queue: '未実行の枠を順に実行',
     skip: 'スキップする'
   }
 }

@@ -1421,16 +1421,25 @@ This does not change resume behavior or the hosted-provider sweep below.
 **Per job.** A job can override the default with `catch_up`:
 
 ```bash
-hermes cron create "0 7 * * 1-5" "Morning brief" --catch-up off   # a stale brief is useless: skip
-hermes cron edit <job> --catch-up on                                # always run once on return
+hermes cron create "0 7 * * 1-5" "Morning brief" --catch-up skip    # a stale brief is useless: skip
+hermes cron edit <job> --catch-up once                              # always run once on return
+hermes cron edit <job> --catch-up queue                             # run each owed slot
 ```
 
-(`cronjob_manage` takes `catch_up: true|false`; the Desktop job editor has the same choice as
-**Missed runs**: *Use the default*, *Run once when back*, *Skip them*.) Without it, recurring jobs
+`--catch-up on` / `off` remain aliases of `once` / `skip`. Policies:
+
+- `once` (default for recurring jobs): coalesce any number of missed or failed slots into a single run.
+- `queue`: run each missed or failed slot and pass its slot date (`HERMES_CRON_SLOT_DATE`) or ISO week key (`HERMES_CRON_SLOT_WEEK`) to the job.
+- `skip`: drop late runs and wait for the next slot.
+
+A run that fails because DNS, the network, Google (`gog`), Bitwarden (`bws`) or Mattermost cannot be reached is marked pending instead of being dropped after the alert. A recovery check every few minutes re-runs pending jobs one at a time once those dependencies answer. Ordinary script errors are not marked. Jobs that fire fewer than twice a day are never paused for this.
+
+(`cronjob_manage` takes `catch_up: true|false|once|queue|skip`; the Desktop job editor has the same choice as
+**Missed runs**: *Use the default*, *Run once when back*, *Run each owed slot*, *Skip them*.) Without it, recurring jobs
 skip a miss past an explicit `--grace-minutes` and otherwise follow `cron.catch_up_missed`;
 one-shots keep their 120-second grace: a reminder missed by more than
-that is dropped. A one-shot with `--catch-up on` instead fires once, late, when the scheduler is
-back. `--catch-up on` also beats `--grace-minutes`: the grace sets when a run counts as missed,
+that is dropped. A one-shot with `--catch-up once` instead fires once, late, when the scheduler is
+back. `--catch-up once` also beats `--grace-minutes`: the grace sets when a run counts as missed,
 and the job still runs once for it.
 
 **Missed runs are visible.** Every slot the scheduler passes over is booked as one `missed ×N`

@@ -1,6 +1,6 @@
 export interface CronJob {
-  /** Missed-run policy: true runs one catch-up, false skips; null/absent follows the default. */
-  catch_up?: boolean | null
+  /** Missed-run policy: true/once runs one catch-up, queue runs each owed slot, false/skip skips; null/absent follows the default. */
+  catch_up?: boolean | 'once' | 'queue' | 'skip' | null
   /** Jobs whose last output is injected into each run; `"self"` is the job's own previous run. */
   context_from?: null | string[]
   deliver?: null | string
@@ -60,7 +60,7 @@ export interface CronJobRepeat {
 }
 
 export interface CronJobCreatePayload {
-  catch_up?: boolean
+  catch_up?: boolean | 'once' | 'queue' | 'skip'
   context_from?: string[]
   deliver?: string
   model?: string
@@ -84,7 +84,7 @@ export interface CronJobSchedule {
 }
 
 export interface CronJobUpdates {
-  catch_up?: boolean | null
+  catch_up?: boolean | 'once' | 'queue' | 'skip' | null
   context_from?: string[]
   deliver?: string
   enabled?: boolean

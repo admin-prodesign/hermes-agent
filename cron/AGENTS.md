@@ -15,7 +15,7 @@ injected into the prompt; `no_agent=True` makes the script the whole job; always
 A's last output into job B's prompt), `workdir` (run with that directory's `AGENTS.md`/`CLAUDE.md`
 loaded), `timezone` (pin the cron expression's wall clock to an IANA zone; absent = the profile's
 zone), `grace_minutes` (override the catch-up window; `0` = never catch up unless `catch_up` is true, cron only),
-`catch_up` (missed-run policy), `max_tokens` (optional per-run cap on input + output tokens, cached input included via
+`catch_up` (missed-run policy: `once` / `true` coalesce, `queue` runs each owed slot, `skip` / `false` drop; default `once`), `max_tokens` (optional per-run cap on input + output tokens, cached input included via
 `session_total_tokens`; absent = unlimited; `0` on edit clears it),
 multi-platform delivery.
 
@@ -32,11 +32,16 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   is never cut off. Attached scripts (pre-run or `no_agent`) are bounded separately by the script
   timeout (`_DEFAULT_SCRIPT_TIMEOUT`, 3600s).
 - Grace window = half the period, clamped to 120s–2h, or the job's `grace_minutes` (floor 120s). Past it a recurring
-  job runs ONE catch-up by default; `catch_up` on the job decides first, then an explicit
+  job runs ONE catch-up by default; `catch_up` on the job decides first (`once`/`true` coalesce,
+  `queue` runs each owed slot with its date or week key, `skip`/`false` drop), then an explicit
   `grace_minutes` skips, then `cron.catch_up_missed` (`missed_runs.py::job_catches_up`). `0` = never
   catch up, a real value, never "unset" (`0 == False`). One-shots: 120s, then skipped
   unless `catch_up`; a gateway drain extends that grace, and one due during a store outage fires once on
-  recovery (`missed_runs.py::retire_expired_oneshot`).
+  recovery (`missed_runs.py::retire_expired_oneshot`). A run that fails on a transient outside
+  dependency (DNS, network, refused, timeout, gog/bws/Mattermost unreachable) records
+  `pending_catch_up` (`cron/dependency_outage.py`); `cron/recovery_check.py` probes those
+  dependencies every few minutes and dispatches owed slots one at a time through the normal
+  claim and executions ledger. Jobs that fire fewer than twice a day are never paused for this.
 - **A pinned `timezone` owns the whole path, not just the compute.** `compute_next_run` resolves
   *job pin → profile zone*, and every `next_run_at` write site must pass the pin (`cron/jobs.py`
   call sites, `quota_hold.plan_hold`, `unreachable_retry.will_retry`, `extra_fire.settle`); one missed site is a burst

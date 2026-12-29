@@ -13,6 +13,7 @@ export const arCronControl: CronControlCopy = {
   catchUpChoices: {
     default: 'استخدام الإعداد الافتراضي',
     run: 'تشغيل مرة واحدة عند العودة',
+    queue: 'تشغيل كل فترة مستحقة',
     skip: 'تخطيها'
   }
 }
