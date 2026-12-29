@@ -962,8 +962,9 @@ class SessionRepository(Protocol):
         model_config: Optional[Mapping[str, JsonValue]] = None,
         system_prompt: Optional[str] = None,
         title: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> SessionRecord:
-        """Insert a bare row only if the id is new and not retired, with the sanitized title (no title source; ``created_source`` and ``profile_name`` unset), in one transaction; returns the row. An existing row raises :class:`SessionExists`, a retired id ``RetiredSessionError('session_deleted')``, a held title :class:`TitleConflict` (nothing kept), an oversized title ``ValueError``."""
+        """Insert a bare row only if the id is new and not retired, with the sanitized title (no title source; ``created_source`` and ``profile_name`` unset), in one transaction; returns the row. An existing row raises :class:`SessionExists`, a retired id ``RetiredSessionError('session_deleted')``, a held title :class:`TitleConflict` (nothing kept), an oversized title ``ValueError``. ``user_id`` is stored on that same insert when given."""
         ...
 
     def end(self, session_id: SessionId, reason: str) -> None:

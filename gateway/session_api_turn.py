@@ -10,6 +10,7 @@ import logging
 import re
 import threading
 import uuid
+from typing import Any
 
 from gateway.config import Platform
 from gateway.session_api import bind_api_steps, restore_api_session, run_steps, run_steps_off_loop
@@ -29,7 +30,7 @@ _TOOL_SINKS = {'tool_start_callback', 'tool_complete_callback'}
 _SETTING_KEYS = ('ephemeral_system_prompt', 'requested_model', 'requested_provider',
                  'model_options', 'route', 'session_model', 'confirmed_runtime_lock',
                  'requested_runtime', 'route_source', 'room_dispatch', 'room_execution_policy',
-                 'session_history_delivery')
+                 'session_history_delivery', 'portal_user_id')
 _OWNER_SCOPE_RE = re.compile(r'[0-9a-f]{64}')
 
 
@@ -81,13 +82,25 @@ def _valid_owner_scope(value):
     return isinstance(value, str) and _OWNER_SCOPE_RE.fullmatch(value) is not None
 
 
+def api_bound_user_id(source_user_id: Any) -> str:
+    """Portal employee id for an executing API admission, else the source user id."""
+    portal_user_id = str(api_session_vars().get("portal_user_id") or "")
+    if portal_user_id:
+        return portal_user_id
+    return str(source_user_id) if source_user_id else ""
+
+
 def api_session_vars():
     """Session-context fields an executing API admission binds beyond the shared source:
     #98619 history-delivery provenance. ``{}`` when no API admission is executing."""
     current = api_execution.get()
     if current is None:
         return {}
-    return {'session_history_delivery': current['settings'].get('session_history_delivery') or ''}
+    bound = {'session_history_delivery': current['settings'].get('session_history_delivery') or ''}
+    portal_user_id = str(current['settings'].get('portal_user_id') or '')
+    if portal_user_id:
+        bound['portal_user_id'] = portal_user_id
+    return bound
 
 
 def check_api_settings(adapter, settings):
@@ -165,7 +178,11 @@ def admit_api_steps(adapter, **kwargs):
     # name a compression continuation; the binding, FIFO and retry identity live on its root.
     sid = authority.logical_owner(sid)
     authority._require_admission_open()
-    settings = {key: kwargs.get(key) for key in _SETTING_KEYS}
+    settings = {key: kwargs.get(key) for key in _SETTING_KEYS if key != 'portal_user_id'}
+    from gateway.platforms.api_server_portal_identity import portal_session_user_id
+    portal_user_id = str(kwargs.get('portal_user_id') or portal_session_user_id() or '')
+    if portal_user_id:
+        settings['portal_user_id'] = portal_user_id
     # Route credentials remain in the server's configuration, never admission JSON.
     route = settings.get('route')
     if route and route.get('api_key'):

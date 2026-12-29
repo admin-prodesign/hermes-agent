@@ -18,6 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
 from gateway.platforms.api_server import APIServerAdapter, cors_middleware, security_headers_middleware
+from gateway.platforms import api_server_portal_identity as portal
 from hermes_constants import get_hermes_home
 
 
@@ -93,7 +94,7 @@ def _default_adapter() -> APIServerAdapter:
 
 
 def _app_for(adapter: APIServerAdapter) -> web.Application:
-    mws = [mw for mw in (cors_middleware, security_headers_middleware) if mw is not None]
+    mws = [mw for mw in (getattr(portal, "portal_scope_middleware", None), cors_middleware, security_headers_middleware) if mw is not None]
     app = web.Application(middlewares=mws)
     app["api_server_adapter"] = adapter
     for method, path, handler in adapter._http_route_table():

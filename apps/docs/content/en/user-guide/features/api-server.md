@@ -777,7 +777,7 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 | `POST` | `/api/sessions/{id}/chat` | Run one synchronous agent turn |
 | `POST` | `/api/sessions/{id}/chat/stream` | SSE wrapper over a single turn — emits `assistant.delta`, `assistant.commentary` (mid-turn commentary: `message_id`, `text`, `already_streamed`; never folded into `assistant.completed`), `tool.started`, `tool.completed`, `tool.failed` (a tool that finished with an error; the three tool events carry `tool_call_id` when the runtime supplies one, so pair a completion with its start by that id: parallel calls of one tool finish in any order), then a terminal `run.completed` / `run.failed` / `run.cancelled` event that matches how the turn ended (see [Terminal run status](../../developer-guide/programmatic-integration.md#terminal-run-status)) |
 | `GET` | `/api/sessions/{id}/artifacts` | List session-scoped portal artifacts when `require_caller_identity` is on; `404` otherwise |
-| `GET` | `/api/sessions/{id}/artifacts/{path}` | Stream one scoped artifact (`X-Content-Type-Options: nosniff`) when caller-identity scoping is on |
+| `GET` | `/api/sessions/{id}/artifacts/{path}` | Stream one scoped artifact (`X-Content-Type-Options: nosniff`, RFC 5987 filename, `Content-Security-Policy: sandbox` for HTML and SVG) when caller-identity scoping is on |
 
 `/v1/capabilities` advertises the full surface via `session_*` feature flags and `endpoints.session_*` entries so external UIs can detect support and fall back safely. Inline images are supported in `chat` and `chat/stream` payloads (multimodal-aware path).
 
@@ -908,7 +908,7 @@ gateway:
 
 `platforms.api_server.require_caller_identity` is off by default. Leave it unset on `default` / PD Neo so existing API-server clients keep working. Enable it only on a profile whose localhost portal proxy (`pd-one-public-static`) terminates employee login and forwards to the multiplexed listener.
 
-When the flag is on, every Bearer-authenticated request must also come from loopback and carry a valid `X-PD-Employee-Id`. Missing, empty, or malformed identity fails closed (`401` / `403`). Sessions are bound to that employee id; another employee receives `404` for the same session, messages, chat, patch, delete, artifacts, and run status. Chat turns inject the Mattermost `pd_one_policy_bridge` policy for the resolved employee (exact cache match on Mattermost user id, `appsheetPersonId`, email, or username). Generated files belong under `<profile_dir>/artifacts/portal-sessions/<employee_id>/<session_id>/`.
+When the flag is on, every Bearer-authenticated request must also come from loopback and carry a valid `X-PD-Employee-Id`. Missing, empty, or malformed identity fails closed (`401` / `403`). Unknown, ambiguous, inactive, or denied policy callers are refused with `403` before a turn starts. A profile-config read error returns `503` `portal_config_unavailable` rather than turning scoping off. Sessions are bound to a server-set portal ownership marker, not to Mattermost `user_id` alone; another employee receives `404` for the same session, messages, chat, patch, delete, artifacts, and run status. Chat and `/v1/runs` turns inject the Mattermost `pd_one_policy_bridge` policy for the resolved employee, and tools see that employee as `HERMES_SESSION_USER_ID`. `POST /v1/runs` requires a caller-owned `session_id`. `X-Hermes-Session-Key` is rejected. Generated files belong under `<profile_dir>/artifacts/portal-sessions/<employee_id>/<session_id>/`. Artifact descriptors keep the fields `rel_path`, `name`, `mime_type`, `size_bytes`, `preview_kind` (`markdown`, `html`, `pdf`, `table`, `text`, `image`, or `binary`), `download_url`, and `updated_at`. Session chat streams emit `artifact` events and a scoped `done` payload with those descriptors. Unlisted routes, including `/v1/chat/completions`, `/v1/responses`, `/api/jobs`, and room-grant routes, return `404` while scoping is on.
 
 ```yaml
 platforms:
@@ -929,9 +929,89 @@ Caller-identity headers (portal proxy → `127.0.0.1` only):
 | `X-PD-Employee-Id` | yes | `^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$` — HR `person_id` or Mattermost user id |
 | `X-PD-Employee-Email` | no | email |
 | `X-PD-Employee-Username` | no | same charset as employee id |
-| `X-PD-Employee-Name` | no | display name, max 256, no CR/LF |
+| `X-PD-Employee-Name` | no | display name, max 256, no CR/LF; percent-encoded UTF-8 is accepted |
+
+Hard enforcement on this surface is identity parse, loopback trust, policy refusal for unknown/ambiguous/inactive/denied callers, session and run ownership, the route allowlist, and `HERMES_SESSION_USER_ID`. Tool and data permissions inside an allowed turn remain prompt-injected, matching Mattermost's `pd_one_policy_bridge`. Mattermost itself injects that policy and does not refuse the inbound turn for a deny or inactive decision; approval auto-allow separately requires an active sender.
 
 Under multiplex, the portal calls `http://127.0.0.1:8644/p/pdone/...` with `Authorization: Bearer <pdone API_SERVER_KEY>` plus those headers.
+
+Final `pdone` keys for this surface (do not set `require_caller_identity` on `default`):
+
+```yaml
+platforms:
+  api_server:
+    enabled: true
+    require_caller_identity: true
+    pd_one_policy_bridge: true
+    pd_one_hermes_policy_root: /home/prodesign/.hermes/profiles/pdone
+    pd_one_policy_cache_users: /home/prodesign/.hermes/profiles/pdone/policy-cache/mattermost/users
+    pd_one_runtime: portal
+```
+
+`API_SERVER_KEY` stays in the `pdone` profile `.env`. After deploy, verify on the host without printing either key. Replace `<employee-a>` and `<employee-b>` with two distinct active ids from the Mattermost policy cache. The run POST starts a real turn; stop it after the ownership check.
+
+```bash
+# Load keys into the shell. Do not echo them, and do not pass them on a printed command line.
+PDONE_KEY=$(awk -F= '/^API_SERVER_KEY=/{sub(/^[^=]*=/,""); print; exit}' /home/prodesign/.hermes/profiles/pdone/.env)
+DEFAULT_KEY=$(awk -F= '/^API_SERVER_KEY=/{sub(/^[^=]*=/,""); print; exit}' /home/prodesign/.hermes/.env)
+AUTH_PDONE="Authorization: Bearer ${PDONE_KEY}"
+AUTH_DEFAULT="Authorization: Bearer ${DEFAULT_KEY}"
+BASE=http://127.0.0.1:8644
+EMP_A='<employee-a>'
+EMP_B='<employee-b>'
+SID=portal-verify-a
+
+# Missing identity on the scoped profile: 401
+curl -sS -o /dev/null -w 'missing identity %{http_code}\n' \
+  -H "$AUTH_PDONE" "$BASE/p/pdone/api/sessions"
+
+# Unknown employee: 403
+curl -sS -o /dev/null -w 'unknown employee %{http_code}\n' \
+  -H "$AUTH_PDONE" -H 'X-PD-Employee-Id: emp-nobody' \
+  "$BASE/p/pdone/api/sessions"
+
+# Employee A creates a session: 201
+curl -sS -o /dev/null -w 'create session %{http_code}\n' \
+  -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_A}" \
+  -H 'Content-Type: application/json' -d "{\"id\":\"${SID}\"}" \
+  "$BASE/p/pdone/api/sessions"
+
+# Employee B reads employee A's session: 404
+curl -sS -o /dev/null -w 'cross-employee session %{http_code}\n' \
+  -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_B}" \
+  "$BASE/p/pdone/api/sessions/${SID}"
+
+# Employee A starts a run on that session. Capture only the run id.
+RUN_ID=$(curl -sS -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_A}" \
+  -H 'Content-Type: application/json' \
+  -d "{\"session_id\":\"${SID}\",\"input\":\"portal isolation verify\"}" \
+  "$BASE/p/pdone/v1/runs" | python3 -c 'import json,sys; print(json.load(sys.stdin)["run_id"])')
+
+# Employee B reads employee A's run: 404
+curl -sS -o /dev/null -w 'cross-employee run %{http_code}\n' \
+  -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_B}" \
+  "$BASE/p/pdone/v1/runs/${RUN_ID}"
+
+# Employee A stops the verify run.
+curl -sS -o /dev/null -w 'stop verify run %{http_code}\n' \
+  -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_A}" -X POST \
+  "$BASE/p/pdone/v1/runs/${RUN_ID}/stop"
+
+# Disallowed route on the scoped profile: 404
+curl -sS -o /dev/null -w 'disallowed route %{http_code}\n' \
+  -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_A}" \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"hi"}]}' \
+  "$BASE/p/pdone/v1/chat/completions"
+
+# default stays unscoped: 200 with no identity headers, on both default URLs
+curl -sS -o /dev/null -w 'default unscoped prefix %{http_code}\n' \
+  -H "$AUTH_DEFAULT" "$BASE/p/default/api/sessions"
+curl -sS -o /dev/null -w 'default unscoped root %{http_code}\n' \
+  -H "$AUTH_DEFAULT" "$BASE/api/sessions"
+```
+
+Expected status codes: missing identity `401`, unknown employee `403`, cross-employee session `404`, cross-employee run `404`, disallowed route `404`, and `default` unscoped `200`.
 
 ### Concurrent-run cap
 

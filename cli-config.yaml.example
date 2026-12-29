@@ -1184,6 +1184,8 @@ hosted_rooms:
 #         # X-PD-Employee-Id after employee login. pd_one_* keys may be omitted
 #         # here to reuse the same profile's Mattermost policy-bridge settings.
 #         # require_caller_identity: true
+#         # When on, unknown/ambiguous/inactive/denied callers are refused and
+#         # only portal session, run, artifact, and metadata routes are served.
 #         # pd_one_policy_bridge: true
 #         # pd_one_hermes_policy_root: /home/prodesign/.hermes/profiles/pdone
 #         # pd_one_policy_cache_users: /home/prodesign/.hermes/profiles/pdone/policy-cache/mattermost/users

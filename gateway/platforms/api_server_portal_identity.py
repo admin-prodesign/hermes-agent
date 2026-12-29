@@ -2,7 +2,7 @@
 
 Default profiles leave this module inert. When ``require_caller_identity`` is
 set on the served profile, Bearer auth is followed by fail-closed parsing of
-trusted localhost portal headers and session ownership checks.
+trusted localhost portal headers, policy refusal, and session ownership checks.
 """
 
 from __future__ import annotations
@@ -14,7 +14,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
+from urllib.parse import unquote
 
+from aiohttp import web
+from gateway.session_context import set_session_vars
 from persistence.core.identity import SessionId
 
 logger = logging.getLogger(__name__)
@@ -23,11 +26,13 @@ HEADER_EMPLOYEE_ID = "X-PD-Employee-Id"
 HEADER_EMPLOYEE_EMAIL = "X-PD-Employee-Email"
 HEADER_EMPLOYEE_USERNAME = "X-PD-Employee-Username"
 HEADER_EMPLOYEE_NAME = "X-PD-Employee-Name"
+PORTAL_OWNER_KEY = "_pd_portal_owner"
 
 _LOOPBACK_REMOTES = frozenset({"127.0.0.1", "::1", "localhost"})
 _EMPLOYEE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$")
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _PORTAL_KEYS = (
     "require_caller_identity",
@@ -39,9 +44,31 @@ _PORTAL_KEYS = (
     "pd_one_policy_bridge_mode",
     "pd_one_runtime",
 )
+_SCOPED_EXACT = frozenset({
+    ("GET", "/health"), ("GET", "/health/detailed"), ("GET", "/v1/health"),
+    ("GET", "/v1/models"), ("GET", "/api/model/options"), ("GET", "/v1/capabilities"),
+    ("GET", "/api/sessions"), ("POST", "/api/sessions"),
+    ("POST", "/v1/runs"),
+})
+_SCOPED_PREFIXES = (
+    "/api/sessions/",
+    "/v1/runs/",
+)
 
 _caller_identity: ContextVar[Optional[CallerIdentity]] = ContextVar(
     "api_server_portal_caller", default=None)
+_settings_cache: ContextVar[Optional[tuple[str, PortalSettings]]] = ContextVar(
+    "api_server_portal_settings", default=None)
+_turn_injected: ContextVar[Optional[str]] = ContextVar(
+    "api_server_portal_turn_injected", default=None)
+
+
+class PortalConfigError(RuntimeError):
+    """Profile config could not be read; scoping must fail closed."""
+
+
+class PortalTurnRefused(RuntimeError):
+    """A scoped turn has no proven caller identity."""
 
 
 @dataclass(frozen=True)
@@ -65,6 +92,37 @@ class PortalSettings:
 
 def current_caller() -> Optional[CallerIdentity]:
     return _caller_identity.get()
+
+
+def restore_caller(caller: Optional[CallerIdentity]) -> None:
+    """Rebind a caller captured on the request task. Executor threads do not inherit ContextVars."""
+    _caller_identity.set(caller)
+
+
+def portal_session_user_id() -> str:
+    caller = current_caller()
+    if caller is None:
+        return ""
+    return caller.mattermost_user_id or caller.employee_id
+
+
+def bind_api_server_session(
+    *, chat_id: str = "", session_key: str = "", session_id: str = "", profile: str = "",
+    session_history_delivery: str = "", portal_caller: Any = None) -> list:
+    """Bind an API turn with push disabled and history delivery default-denied.
+
+    ``profile`` is the ``/p/<profile>/`` prefix serving the request (``""`` = default).
+    It must reach ``HERMES_SESSION_PROFILE``: the persistent-Docker container key is
+    derived from it, so an unbound profile collapses every profile's turns onto the
+    default sandbox. Executor threads do not inherit the request ContextVar, so a
+    captured ``portal_caller`` is restored before ``HERMES_SESSION_USER_ID`` is set.
+    """
+    if portal_caller is not None:
+        restore_caller(portal_caller)
+    return set_session_vars(
+        platform="api_server", chat_id=chat_id, session_key=session_key, session_id=session_id,
+        user_id=portal_session_user_id(), profile=profile, async_delivery=False, cron_session="",
+        session_history_delivery=session_history_delivery)
 
 
 def _truthy(value: Any) -> bool:
@@ -102,13 +160,21 @@ def _section_extra(raw: Any, name: str) -> dict[str, Any]:
     return extra
 
 
-def _profile_api_server_extra() -> dict[str, Any]:
+def _read_profile_config() -> dict[str, Any]:
+    """Read the active profile config. A missing file is empty; a read error raises."""
+    from hermes_constants import get_hermes_home
+    from hermes_cli.config_effective import load_user_config_effective
+    path = Path(get_hermes_home()) / "config.yaml"
     try:
-        from gateway.run import _load_gateway_config  # circular: gateway.run imports api_server
-        raw = _load_gateway_config()
-    except Exception:
-        logger.debug("portal identity: profile config unreadable", exc_info=True)
-        return {}
+        loaded = load_user_config_effective(path, fail_closed=True, backup=False)
+    except Exception as exc:
+        logger.exception("portal identity: profile config unreadable")
+        raise PortalConfigError("portal profile config is unreadable") from exc
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _profile_api_server_extra() -> dict[str, Any]:
+    raw = _read_profile_config()
     extra = _section_extra(raw, "api_server")
     mattermost = _section_extra(raw, "mattermost")
     for key in _PORTAL_KEYS:
@@ -119,7 +185,16 @@ def _profile_api_server_extra() -> dict[str, Any]:
     return extra
 
 
+def _settings_cache_key() -> str:
+    from hermes_constants import get_hermes_home
+    return str(get_hermes_home())
+
+
 def load_portal_settings(adapter: Any) -> PortalSettings:
+    cache_key = _settings_cache_key()
+    cached = _settings_cache.get()
+    if cached is not None and cached[0] == cache_key:
+        return cached[1]
     extra = dict(getattr(getattr(adapter, "config", None), "extra", None) or {})
     extra.update(_profile_api_server_extra())
     root = str(
@@ -129,7 +204,7 @@ def load_portal_settings(adapter: Any) -> PortalSettings:
         or ""
     ).strip()
     cache = str(extra.get("pd_one_policy_cache_users") or "").strip()
-    return PortalSettings(
+    settings = PortalSettings(
         require_caller_identity=_truthy(extra.get("require_caller_identity")),
         policy_bridge=_truthy(extra.get("pd_one_policy_bridge")),
         policy_root=root,
@@ -137,6 +212,8 @@ def load_portal_settings(adapter: Any) -> PortalSettings:
         policy_bridge_mode=str(extra.get("pd_one_policy_bridge_mode") or "compact").strip().lower() or "compact",
         runtime=str(extra.get("pd_one_runtime") or "").strip(),
     )
+    _settings_cache.set((cache_key, settings))
+    return settings
 
 
 def identity_required(adapter: Any) -> bool:
@@ -159,6 +236,16 @@ def _header(request: Any, name: str) -> str:
     return str(headers.get(name, "") or "").strip()
 
 
+def _decode_display_name(value: str) -> str:
+    if "%" not in value:
+        return value
+    try:
+        decoded = unquote(value, encoding="utf-8", errors="strict")
+    except UnicodeError:
+        return value
+    return decoded.strip() or value
+
+
 def _invalid_optional(value: str, pattern: re.Pattern[str]) -> bool:
     return bool(value) and (len(value) > 256 or pattern.fullmatch(value) is None or ".." in value)
 
@@ -167,7 +254,7 @@ def parse_caller_identity(request: Any) -> tuple[Optional[CallerIdentity], Optio
     employee_id = _header(request, HEADER_EMPLOYEE_ID)
     email = _header(request, HEADER_EMPLOYEE_EMAIL)
     username = _header(request, HEADER_EMPLOYEE_USERNAME)
-    name = _header(request, HEADER_EMPLOYEE_NAME)
+    name = _decode_display_name(_header(request, HEADER_EMPLOYEE_NAME))
     if not employee_id:
         return None, _error("Missing caller identity", 401, "caller_identity_required")
     if _EMPLOYEE_ID_RE.fullmatch(employee_id) is None or ".." in employee_id:
@@ -181,18 +268,65 @@ def parse_caller_identity(request: Any) -> tuple[Optional[CallerIdentity], Optio
     return CallerIdentity(employee_id=employee_id, email=email, username=username, name=name), None
 
 
+def _request_path(request: Any) -> str:
+    path = str(getattr(request, "path", "") or "")
+    if path.startswith("/p/"):
+        parts = path.split("/", 3)
+        if len(parts) == 4:
+            return "/" + parts[3]
+        return "/"
+    return path or "/"
+
+
+def scoped_route_allowed(request: Any) -> bool:
+    method = str(getattr(request, "method", "") or "").upper()
+    path = _request_path(request)
+    if (method, path) in _SCOPED_EXACT:
+        return True
+    return any(path.startswith(prefix) for prefix in _SCOPED_PREFIXES)
+
+
+@web.middleware
+async def portal_scope_middleware(request: Any, handler: Any):
+    """Deny unaudited routes on a scoped profile, including doors that skip Bearer auth."""
+    adapter = request.app.get("api_server_adapter") if getattr(request, "app", None) is not None else None
+    if adapter is None:
+        return await handler(request)
+    try:
+        required = identity_required(adapter)
+    except (PortalConfigError, OSError):
+        logger.warning("portal identity: profile config unreadable", exc_info=True)
+        return _error("Portal profile config is unreadable", 503, "portal_config_unavailable")
+    if required and not scoped_route_allowed(request):
+        return _error("Not found", 404, "not_found")
+    return await handler(request)
+
+
 def enforce_caller_identity(adapter: Any, request: Any) -> Optional[Any]:
-    """None when identity is not required or the caller is valid; else a 401/403."""
-    if not identity_required(adapter):
+    """None when identity is not required or the caller is valid; else a 401/403/503."""
+    _settings_cache.set(None)
+    _turn_injected.set(None)
+    try:
+        required = identity_required(adapter)
+    except (PortalConfigError, OSError):
+        logger.warning("portal identity: profile config unreadable", exc_info=True)
+        return _error("Portal profile config is unreadable", 503, "portal_config_unavailable")
+    if not required:
         _caller_identity.set(None)
         return None
+    if not scoped_route_allowed(request):
+        return _error("Not found", 404, "not_found")
+    if _header(request, "X-Hermes-Session-Key"):
+        return _error("X-Hermes-Session-Key is not accepted on a scoped portal profile", 403, "session_key_rejected")
     if not _remote_is_loopback(request):
         return _error("Caller identity is accepted only from the local portal proxy", 403, "caller_identity_untrusted")
     identity, err = parse_caller_identity(request)
     if err is not None:
         return err
     settings = load_portal_settings(adapter)
-    resolved = resolve_policy_user_id(identity, settings) if identity is not None else ""
+    resolved, policy_err = resolve_and_authorize(identity, settings) if identity is not None else ("", None)
+    if policy_err is not None:
+        return policy_err
     bound = CallerIdentity(
         employee_id=identity.employee_id, email=identity.email, username=identity.username,
         name=identity.name, mattermost_user_id=resolved) if identity is not None else None
@@ -224,42 +358,88 @@ def _load_policy_file(path: Path) -> Optional[dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _policy_matches(policy: Mapping[str, Any], identity: CallerIdentity) -> bool:
+def _policy_ids(policy: Mapping[str, Any], path: Path) -> set[str]:
     raw_ident = policy.get("identity")
     ident = raw_ident if isinstance(raw_ident, dict) else {}
-    person_id = str(ident.get("appsheetPersonId") or policy.get("appsheetPersonId") or "")
+    values = {
+        str(policy.get("mattermostUserId") or ""),
+        str(ident.get("appsheetPersonId") or policy.get("appsheetPersonId") or ""),
+        str(policy.get("mattermostUsername") or ""),
+        path.stem,
+    }
+    return {value for value in values if value}
+
+
+def _field_matches(policy: Mapping[str, Any], path: Path, identity: CallerIdentity) -> dict[str, bool]:
+    ids = _policy_ids(policy, path)
     email = str(policy.get("mattermostEmail") or "")
     username = str(policy.get("mattermostUsername") or "")
-    user_id = str(policy.get("mattermostUserId") or "")
-    if identity.employee_id and identity.employee_id in {user_id, person_id, username}:
-        return True
-    if identity.email and email and identity.email.lower() == email.lower():
-        return True
-    if identity.username and username and identity.username == username:
-        return True
-    return False
+    return {
+        "id": bool(identity.employee_id) and identity.employee_id in ids,
+        "email": bool(identity.email and email and identity.email.lower() == email.lower()),
+        "username": bool(identity.username and username and identity.username == username),
+    }
 
 
 def resolve_policy_user_id(identity: CallerIdentity, settings: PortalSettings) -> str:
+    resolved, _err = resolve_and_authorize(identity, settings, authorize=False)
+    return resolved
+
+
+def resolve_and_authorize(
+    identity: CallerIdentity, settings: PortalSettings, *, authorize: bool = True,
+) -> tuple[str, Optional[Any]]:
+    """Resolve one Mattermost user. Conflicting or missing identity is refused when authorizing."""
     cache_dir = _cache_users_dir(settings)
     if cache_dir is None:
-        return identity.employee_id
-    direct = _load_policy_file(cache_dir / f"{identity.employee_id}.json")
-    if direct is not None:
-        return str(direct.get("mattermostUserId") or identity.employee_id)
-    matches: list[str] = []
+        if authorize and settings.policy_bridge:
+            return "", _error("Caller policy is unavailable", 403, "caller_policy_denied")
+        return identity.employee_id, None
+    matches: dict[str, dict[str, bool]] = {}
     try:
         files = sorted(cache_dir.glob("*.json"))
     except OSError:
-        return identity.employee_id
+        if authorize and settings.policy_bridge:
+            return "", _error("Caller policy is unavailable", 403, "caller_policy_denied")
+        return identity.employee_id, None
     for path in files:
         policy = _load_policy_file(path)
-        if policy is None or not _policy_matches(policy, identity):
+        if policy is None:
             continue
-        matches.append(str(policy.get("mattermostUserId") or path.stem))
-    if len(matches) == 1:
-        return matches[0]
-    return identity.employee_id
+        fields = _field_matches(policy, path, identity)
+        if not any(fields.values()):
+            continue
+        user_id = str(policy.get("mattermostUserId") or path.stem)
+        matches[user_id] = fields
+    if len(matches) != 1:
+        if not authorize or not settings.policy_bridge:
+            return identity.employee_id, None
+        code = "caller_identity_ambiguous" if len(matches) > 1 else "caller_policy_denied"
+        return "", _error("Caller identity is not uniquely authorized", 403, code)
+    user_id, fields = next(iter(matches.items()))
+    claimed = [name for name, hit in (("email", fields["email"]), ("username", fields["username"])) if (
+        (name == "email" and identity.email) or (name == "username" and identity.username))]
+    if claimed and not fields["id"] and identity.employee_id not in {user_id}:
+        # Id matched nothing, but a secondary field uniquely matched. Accept only that unique user.
+        pass
+    if identity.email and not fields["email"]:
+        policy = load_user_policy(settings, user_id)
+        stored = str(policy.get("mattermostEmail") or "")
+        if stored and identity.email.lower() != stored.lower():
+            if authorize and settings.policy_bridge:
+                return "", _error("Caller identity fields conflict", 403, "caller_identity_ambiguous")
+    if identity.username and not fields["username"]:
+        policy = load_user_policy(settings, user_id)
+        stored = str(policy.get("mattermostUsername") or "")
+        if stored and identity.username != stored:
+            if authorize and settings.policy_bridge:
+                return "", _error("Caller identity fields conflict", 403, "caller_identity_ambiguous")
+    if authorize and settings.policy_bridge:
+        policy = load_user_policy(settings, user_id)
+        if (not policy.get("found") or policy.get("active") is False
+                or str(policy.get("decision") or "").startswith("deny")):
+            return "", _error("Caller is not allowed", 403, "caller_policy_denied")
+    return user_id, None
 
 
 def load_user_policy(settings: PortalSettings, user_id: str) -> dict[str, Any]:
@@ -342,26 +522,44 @@ def build_policy_bridge_context(adapter: Any, identity: CallerIdentity) -> Optio
     )
 
 
-def session_owner_id(session: Mapping[str, Any] | None) -> str:
+def _model_config(session: Mapping[str, Any] | None) -> dict[str, Any]:
     if not session:
-        return ""
-    owner = str(session.get("user_id") or "").strip()
-    if owner:
-        return owner
+        return {}
     raw = session.get("model_config")
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
         except json.JSONDecodeError:
             raw = None
-    if isinstance(raw, dict):
-        return str(raw.get("portal_employee_id") or "").strip()
-    return ""
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def portal_owner_marker(session: Mapping[str, Any] | None) -> dict[str, Any]:
+    marker = _model_config(session).get(PORTAL_OWNER_KEY)
+    return dict(marker) if isinstance(marker, dict) else {}
+
+
+def session_owner_id(session: Mapping[str, Any] | None) -> str:
+    return str(portal_owner_marker(session).get("employee_id") or "").strip()
+
+
+def artifact_session_id_for(session: Mapping[str, Any] | None, session_id: str) -> str:
+    marked = str(portal_owner_marker(session).get("artifact_session_id") or "").strip()
+    return marked or session_id
+
+
+def portal_owner_config(employee_id: str, session_id: str, existing: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    config = dict(existing or {})
+    config[PORTAL_OWNER_KEY] = {"employee_id": employee_id, "artifact_session_id": session_id}
+    return config
 
 
 def session_visible_to_caller(adapter: Any, session: Mapping[str, Any] | None) -> bool:
-    if not identity_required(adapter):
-        return True
+    try:
+        if not identity_required(adapter):
+            return True
+    except PortalConfigError:
+        return False
     caller = current_caller()
     if caller is None or session is None:
         return False
@@ -374,44 +572,92 @@ def deny_foreign_session(adapter: Any, session_id: str):
 
 
 def filter_owned_sessions(adapter: Any, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if not identity_required(adapter):
+    try:
+        required = identity_required(adapter)
+    except PortalConfigError:
+        return []
+    if not required:
         return sessions
     return [row for row in sessions if session_visible_to_caller(adapter, row)]
 
 
 def bind_session_owner_kwargs(adapter: Any) -> dict[str, Any]:
     caller = current_caller()
-    if not identity_required(adapter) or caller is None:
+    try:
+        required = identity_required(adapter)
+    except PortalConfigError:
+        return {}
+    if not required or caller is None:
         return {}
     return {"user_id": caller.employee_id}
 
 
-_BRIDGE_MARK = "[PD One Hermes permission bridge]"
-_ARTIFACT_MARK = "[PD One portal session artifacts]"
+def portal_fork_fields(adapter: Any, source: Mapping[str, Any], fork_id: str) -> dict[str, Any]:
+    """Fork ownership. Unscoped forks keep the historical unset ``user_id``."""
+    owner = bind_session_owner_kwargs(adapter)
+    if not owner:
+        return {}
+    marker = portal_owner_marker(source)
+    employee_id = str(marker.get("employee_id") or owner["user_id"])
+    config = portal_owner_config(employee_id, fork_id, source.get("model_config") if isinstance(source.get("model_config"), dict) else None)
+    caller = current_caller()
+    if caller is not None:
+        from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
+        ensure_session_artifact_root(caller.employee_id, fork_id)
+    return {"user_id": employee_id, "model_config": config}
+
+
+def bind_caller_from_session(adapter: Any, session: Mapping[str, Any] | None) -> CallerIdentity:
+    """Bind the portal owner stored on a session. Used by internal wake turns."""
+    if not identity_required(adapter):
+        raise PortalTurnRefused("portal scoping is off")
+    marker = portal_owner_marker(session)
+    employee_id = str(marker.get("employee_id") or "").strip()
+    if not employee_id:
+        raise PortalTurnRefused("portal session has no owner marker")
+    identity = CallerIdentity(employee_id=employee_id)
+    settings = load_portal_settings(adapter)
+    resolved, err = resolve_and_authorize(identity, settings)
+    if err is not None or not resolved:
+        raise PortalTurnRefused("portal session owner is not authorized")
+    bound = CallerIdentity(employee_id=employee_id, mattermost_user_id=resolved)
+    _caller_identity.set(bound)
+    return bound
 
 
 def apply_turn_context(adapter: Any, ephemeral_system_prompt: Optional[str], session_id: Optional[str]) -> Optional[str]:
-    if not identity_required(adapter):
+    try:
+        required = identity_required(adapter)
+    except PortalConfigError as exc:
+        raise PortalTurnRefused("portal profile config is unreadable") from exc
+    if not required:
         return ephemeral_system_prompt
     caller = current_caller()
     if caller is None:
+        raise PortalTurnRefused("scoped turn has no caller identity")
+    token = f"{caller.employee_id}:{session_id or ''}"
+    if _turn_injected.get() == token:
         return ephemeral_system_prompt
-    existing = ephemeral_system_prompt or ""
     parts: list[str] = []
     policy = build_policy_bridge_context(adapter, caller)
-    if policy and _BRIDGE_MARK not in existing:
+    if policy:
         parts.append(policy)
-    if session_id and _ARTIFACT_MARK not in existing:
-        from gateway.platforms.api_server_artifacts import ensure_session_artifact_root, artifact_turn_instruction
-        root = ensure_session_artifact_root(caller.employee_id, session_id)
+    if session_id:
+        from gateway.platforms.api_server_artifacts import artifact_root_for_session, artifact_turn_instruction
+        root = artifact_root_for_session(adapter, caller.employee_id, session_id)
         parts.append(artifact_turn_instruction(root))
     if ephemeral_system_prompt:
         parts.append(ephemeral_system_prompt)
+    _turn_injected.set(token)
     return "\n\n".join(parts) if parts else ephemeral_system_prompt
 
 
 def listing_fetch_window(adapter: Any, limit: int, offset: int) -> tuple[int | None, int]:
-    if identity_required(adapter):
+    try:
+        required = identity_required(adapter)
+    except PortalConfigError:
+        return None, 0
+    if required:
         return None, 0
     return limit, offset
 
@@ -420,86 +666,168 @@ def paginate_owned_sessions(
     adapter: Any, sessions: list[dict[str, Any]], limit: int, offset: int,
 ) -> list[dict[str, Any]]:
     owned = filter_owned_sessions(adapter, sessions)
-    if not identity_required(adapter):
+    try:
+        required = identity_required(adapter)
+    except PortalConfigError:
+        return []
+    if not required:
         return owned
     return owned[offset:offset + limit]
 
 
 def session_id_owned_by_caller(adapter: Any, session_id: str) -> bool:
-    if not identity_required(adapter):
-        return True
+    try:
+        if not identity_required(adapter):
+            return True
+    except PortalConfigError:
+        return False
     store = adapter._store_beside(adapter._ensure_store())
     if store is None:
         return False
     session = store.sessions.get(session_id)
     if session is None:
-        return True
+        return False
     row = {"user_id": session.user_id, "model_config": dict(session.model_config or {})}
     return session_visible_to_caller(adapter, row)
 
 
+def run_session_id(adapter: Any, run_id: str) -> str:
+    status = getattr(adapter, "_run_statuses", {}).get(run_id) or {}
+    session_id = str(status.get("session_id") or "")
+    if session_id:
+        return session_id
+    store = getattr(adapter, "_run_idempotency_store", None)
+    lookup = getattr(store, "session_id_for_run", None)
+    if callable(lookup):
+        return str(lookup(run_id) or "")
+    return ""
+
+
 def run_visible_to_caller(adapter: Any, run_id: str) -> bool:
-    if not identity_required(adapter):
-        return True
+    try:
+        if not identity_required(adapter):
+            return True
+    except PortalConfigError:
+        return False
     session_id = run_session_id(adapter, run_id)
     if not session_id:
-        return True
+        return False
     return session_id_owned_by_caller(adapter, session_id)
+
+
+def deny_unsafe_scoped_fork(adapter: Any, fork_id: str):
+    """Refuse an unsafe fork id before the row exists. None when the fork may proceed."""
+    from gateway.platforms.api_server import _error_response
+    try:
+        if not identity_required(adapter):
+            return None
+    except PortalConfigError:
+        return _error_response("Portal profile config is unreadable", 503, code="portal_config_unavailable")
+    if portal_session_id_ok(fork_id):
+        return None
+    return _error_response("Invalid session ID", 400, code="invalid_session_id")
+
+
+def portal_session_id_ok(session_id: str) -> bool:
+    return bool(session_id) and _SESSION_ID_RE.fullmatch(session_id) is not None and ".." not in session_id
 
 
 async def create_owned_session(adapter: Any, *, session_id: str, source: str, model_name: Optional[str],
                                model_config: Optional[dict[str, Any]], system_prompt: Optional[str],
                                title: Any) -> Optional[Any]:
     """Create a caller-owned session when identity scoping is on; None keeps the default path."""
+    try:
+        required = identity_required(adapter)
+    except PortalConfigError:
+        from gateway.platforms.api_server import _error_response
+        return _error_response("Portal profile config is unreadable", 503, code="portal_config_unavailable")
     owner = bind_session_owner_kwargs(adapter)
-    if not owner:
+    if not required:
         return None
+    if not owner:
+        from gateway.platforms.api_server import _error_response
+        return _error_response("Missing caller identity", 401, code="caller_identity_required")
     from aiohttp import web
     from gateway.platforms.api_server import (
-        CanonicalTitleLocked, NewSession, RetiredSessionError, TitleConflict, _error_response, _session_row)
+        CanonicalTitleLocked, RetiredSessionError, SessionExists, TitleConflict, _error_response, _session_row)
     from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
+    if not portal_session_id_ok(session_id):
+        return _error_response("Invalid session ID", 400, code="invalid_session_id")
     store = adapter._store_beside(await adapter._ensure_store_async())
     if store is None:
         return adapter._session_db_unavailable()
     sessions = store.aio.sessions
-    if await sessions.get(session_id) is not None:
-        return _error_response(f"Session already exists: {session_id}", 409, code="session_exists")
+    config = portal_owner_config(owner["user_id"], session_id, model_config)
     try:
-        await sessions.create(NewSession(
-            session_id=SessionId(session_id), source=source, model=model_name, model_config=model_config,
-            system_prompt=system_prompt, user_id=owner["user_id"]))
-        if title is not None:
-            await sessions.set_title(session_id, str(title))
+        created = await sessions.create_exclusive(
+            SessionId(session_id), source=source, model=model_name, model_config=config,
+            system_prompt=system_prompt, title=None if title is None else str(title),
+            user_id=owner["user_id"])
+    except SessionExists as exc:
+        return _error_response(f"{exc}: {session_id}", 409, code=exc.code)
     except RetiredSessionError:
         return _error_response(
             f"Session was deleted; its id cannot be reused: {session_id}", 409, code="session_deleted")
     except (TitleConflict, CanonicalTitleLocked, ValueError) as exc:
         return _error_response(str(exc), 400, code="invalid_title")
     ensure_session_artifact_root(owner["user_id"], session_id)
-    created = await sessions.get(session_id)
     session = _session_row(created) if created is not None else {"id": session_id, "user_id": owner["user_id"]}
     return web.json_response(
         {"object": "hermes.session", "session": adapter._session_response(session)}, status=201)
 
 
-def run_session_id(adapter: Any, run_id: str) -> str:
-    status = getattr(adapter, "_run_statuses", {}).get(run_id) or {}
-    return str(status.get("session_id") or "")
-
-
 async def deny_foreign_run(adapter: Any, run_id: str):
-    if not identity_required(adapter):
+    try:
+        required = identity_required(adapter)
+    except PortalConfigError:
+        required = True
+    if not required:
         return None
-    session_id = run_session_id(adapter, run_id)
-    if not session_id:
-        return None
-    store = adapter._store_beside(await adapter._ensure_store_async())
-    if store is None:
-        return adapter._session_db_unavailable()
-    session = await store.aio.sessions.get(session_id)
-    row = None if session is None else {"user_id": session.user_id, "model_config": dict(session.model_config)}
-    if session_visible_to_caller(adapter, row):
+    if run_visible_to_caller(adapter, run_id):
         return None
     from gateway.platforms.api_server import _openai_error
     from aiohttp import web
     return web.json_response(_openai_error(f"Run not found: {run_id}", code="run_not_found"), status=404)
+
+
+def prepare_scoped_run(adapter: Any, session_id: Optional[str], instructions: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[Any]]:
+    """Bind a scoped run to an owned session and inject policy. ``(session_id, prompt, error)``."""
+    try:
+        required = identity_required(adapter)
+    except PortalConfigError:
+        from gateway.platforms.api_server import _openai_error
+        from aiohttp import web
+        return None, instructions, web.json_response(
+            _openai_error("Portal profile config is unreadable", code="portal_config_unavailable"), status=503)
+    if not required:
+        return session_id, instructions, None
+    if not session_id or not session_id_owned_by_caller(adapter, str(session_id)):
+        from gateway.platforms.api_server import _openai_error
+        from aiohttp import web
+        status = 400 if not session_id else 404
+        code = "session_required" if not session_id else "session_not_found"
+        message = "session_id is required" if not session_id else f"Session not found: {session_id}"
+        return None, instructions, web.json_response(_openai_error(message, code=code), status=status)
+    try:
+        prompt = apply_turn_context(adapter, instructions, str(session_id))
+    except PortalTurnRefused:
+        from gateway.platforms.api_server import _openai_error
+        from aiohttp import web
+        return None, instructions, web.json_response(
+            _openai_error("Caller identity required", code="caller_identity_required"), status=401)
+    return str(session_id), prompt, None
+
+
+async def bind_internal_wake_caller(adapter: Any, session_id: str) -> None:
+    try:
+        required = identity_required(adapter)
+    except PortalConfigError as exc:
+        raise PortalTurnRefused("portal profile config is unreadable") from exc
+    if not required:
+        return
+    store = adapter._store_beside(await adapter._ensure_store_async())
+    if store is None:
+        raise PortalTurnRefused("portal session store unavailable")
+    session = await store.aio.sessions.get(session_id)
+    row = None if session is None else {"user_id": session.user_id, "model_config": dict(session.model_config or {})}
+    bind_caller_from_session(adapter, row)

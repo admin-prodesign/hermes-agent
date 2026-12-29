@@ -3621,7 +3621,7 @@ class GatewayRunner(
         _adapter = (getattr(self, "adapters", None) or {}).get(source.platform)
         _async_delivery = getattr(_adapter, "supports_async_delivery", True)
         # #98619: an admitted API turn carries its session-id provenance; other platforms leave it unset.
-        from gateway.session_api_turn import api_session_vars
+        from gateway.session_api_turn import api_bound_user_id, api_session_vars
         _history_delivery = api_session_vars().get("session_history_delivery")
         return set_session_vars(
             platform=source.platform.value,
@@ -3629,7 +3629,7 @@ class GatewayRunner(
             chat_type=str(source.chat_type) if source.chat_type else "",
             chat_name=source.chat_name or "",
             thread_id=str(source.thread_id) if source.thread_id else "",
-            user_id=str(source.user_id) if source.user_id else "",
+            user_id=api_bound_user_id(source.user_id),
             user_id_alt=str(source.user_id_alt) if source.user_id_alt else "",
             user_name=str(source.user_name) if source.user_name else "",
             actor_id=context.actor_user_id, actor_name=context.actor_user_name, turn_event=context.turn_event,  # None: route user

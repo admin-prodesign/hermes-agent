@@ -469,6 +469,7 @@ class SQLiteSessionRepository:
         model_config: Optional[Mapping[str, Any]] = None,
         system_prompt: Optional[str] = None,
         title: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> SessionRecord:
         holder = self._store.holder()
         model_config = dict(model_config) if model_config else None
@@ -478,10 +479,10 @@ class SQLiteSessionRepository:
                 return None, conflict
             conn.execute(
                 """INSERT INTO sessions (
-                   id, source, model, model_config, system_prompt, started_at
-                ) VALUES (?, ?, ?, ?, ?, ?)""",
+                   id, source, model, model_config, system_prompt, started_at, user_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (session_id, source, model, json.dumps(model_config) if model_config else None,
-                 system_prompt, time.time()))
+                 system_prompt, time.time(), user_id))
             if title is not None:
                 clean_title = sanitize_title(str(title))
                 if clean_title:

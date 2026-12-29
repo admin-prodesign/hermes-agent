@@ -2622,6 +2622,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         fork_id = str(body.get("id") or body.get("session_id") or f"api_{int(time.time())}_{uuid.uuid4().hex[:8]}").strip()
         if not fork_id or re.search(r'[\r\n\x00]', fork_id):
             return _error_response("Invalid session ID", 400, code="invalid_session_id")
+        from gateway.platforms.api_server_portal_identity import deny_unsafe_scoped_fork
+        if (fork_err := deny_unsafe_scoped_fork(self, fork_id)) is not None:
+            return fork_err
         if await sessions.get(fork_id) is not None:
             return _error_response(f"Session already exists: {fork_id}", 409, code="session_exists")
 
@@ -2630,16 +2633,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # ``_branched_from`` is the durable branch marker (same as CLI /branch): with the child created
         # first, the timestamp fallback in _BRANCH_CHILD_SQL (child.started_at >= parent.ended_at) no
         # longer holds, and an unmarked child would vanish from default session listings.
-        from gateway.platforms.api_server_portal_identity import bind_session_owner_kwargs, current_caller
-        owner = bind_session_owner_kwargs(self)
+        from gateway.platforms.api_server_portal_identity import portal_fork_fields
         await sessions.create(NewSession(
             session_id=fork_id, source="api_server", model=source.get("model"),
             system_prompt=source.get("system_prompt"), parent_session_id=source_id,
-            lineage_kind=SessionLineageKind.BRANCH, user_id=owner.get("user_id") or source.get("user_id")))
-        caller = current_caller()
-        if caller is not None:
-            from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
-            ensure_session_artifact_root(caller.employee_id, fork_id)
+            lineage_kind=SessionLineageKind.BRANCH, **portal_fork_fields(self, source, fork_id)))
         await sessions.end(source_id, "branched")
         rows = await store.aio.messages.read_transcript(source_id)
         await store.aio.messages.replace_transcript(
@@ -3403,19 +3401,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @staticmethod
     def _bind_api_server_session(
         *, chat_id: str = "", session_key: str = "", session_id: str = "", profile: str = "",
-        session_history_delivery: str = "") -> list:
-        """Bind an API turn with push disabled and history delivery default-denied.
-
-        Only routes whose continuation reads SessionDB may pass "1". An omitted
-        declaration or fingerprint-derived identity keeps delegation synchronous.
-
-        ``profile`` is the ``/p/<profile>/`` prefix serving the request (``""`` = default). It must
-        reach ``HERMES_SESSION_PROFILE``: the persistent-Docker container key is derived from it, so an
-        unbound profile collapses every profile's turns onto the default sandbox (#96370)."""
-        from gateway.session_context import set_session_vars
-        return set_session_vars(
-            platform="api_server", chat_id=chat_id, session_key=session_key, session_id=session_id,
-            profile=profile, async_delivery=False, cron_session="", session_history_delivery=session_history_delivery)
+        session_history_delivery: str = "", portal_caller: Any = None) -> list:
+        """Bind an API turn. ``profile`` is the ``/p/<profile>/`` prefix (``""`` = default)."""
+        from gateway.platforms.api_server_portal_identity import bind_api_server_session
+        return bind_api_server_session(
+            chat_id=chat_id, session_key=session_key, session_id=session_id, profile=profile,
+            session_history_delivery=session_history_delivery, portal_caller=portal_caller)
 
     def _turn_runtime_metadata(
         self, agent: Any, *, route: Optional[dict[str, Any]], requested_runtime: Optional[dict[str, Any]],
@@ -3534,7 +3525,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 approval_notify_callback=approval_notify_callback, approval_session_key=approval_session_key, stop_on_cancel=stop_on_cancel)
         loop = asyncio.get_running_loop()
         # ContextVars do not follow run_in_executor threads: capture here, re-enter in _run().
-        request_profile = _api_request_profile.get()
+        from gateway.platforms.api_server_portal_identity import current_caller
+        request_profile, portal_caller = _api_request_profile.get(), current_caller()
 
         def _run():
             from gateway.session_context import clear_session_vars
@@ -3542,7 +3534,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 tokens = self._bind_api_server_session(
                     chat_id=session_id or "", session_key=gateway_session_key or session_id or "",
                     session_id=session_id or "", profile=request_profile or "",
-                    session_history_delivery=session_history_delivery)
+                    session_history_delivery=session_history_delivery, portal_caller=portal_caller)
                 agent = None
                 from agent.notification_presentation import notification_turn
                 from gateway.warning_notifications import diagnostic_turn_muted
@@ -3787,9 +3779,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return False
         try:
             from gateway.platforms.api_server_config_guard import config_unavailable_middleware
+            from gateway.platforms.api_server_portal_identity import portal_scope_middleware
             mws = [mw for mw in (  # the config guard outermost: entering a profile scope reads config
-                config_unavailable_middleware, self._make_profile_prefix_middleware(), cors_middleware,
-                body_limit_middleware, security_headers_middleware) if mw is not None]
+                config_unavailable_middleware, self._make_profile_prefix_middleware(), portal_scope_middleware,
+                cors_middleware, body_limit_middleware, security_headers_middleware) if mw is not None]
             self._app = web.Application(middlewares=mws, client_max_size=MAX_REQUEST_BYTES)
             assert self._app is not None
             # Native routes + multiplex /p/<profile>/ mirrors (the prefix middleware validates and

@@ -1869,6 +1869,9 @@ def test_create_exclusive_writes_the_bare_row_once(backend, scope_a):
     # CONTRACT: created_source and profile_name stay unset.
     assert (record.created_source, record.profile_name) == (None, None)
     assert dict(record.model_config) == config and record.system_prompt == "be brief"
+    assert record.user_id is None
+    owned = store_a.sessions.create_exclusive(SessionId("sess-ex-owner"), source="api_server", user_id="emp-alice")
+    assert owned.user_id == "emp-alice"
     assert record.title == "Ops board" and record.title_source is None and record.hidden is False
     summary = store_a.sessions.summary(SessionId("sess-ex1"))
     assert (summary.session.message_count, summary.preview, summary.lineage_root_id) == (0, "", None)
