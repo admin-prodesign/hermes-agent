@@ -2,8 +2,8 @@
 
 Runs at most every few minutes from the tick. Injectable probes test DNS, Google
 (``gog``), Bitwarden (``bws``) and Mattermost with no LLM. When every probe
-passes, one pending job is dispatched through the normal claim + executions
-ledger path so a slot that already completed cannot post twice.
+passes, one pending job is selected and the tick submits it through the same
+pool, claim path and executions ledger as a due job.
 
 Tests inject probes, a clock and a dispatch function: nothing here opens the
 network unless the default probes run on a live host.
@@ -12,30 +12,71 @@ network unless the default probes run on a live host.
 from __future__ import annotations
 
 import logging
+import socket
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Callable, Optional
+from urllib.parse import urlparse
+
+from agent.secret_sources.bitwarden import find_bws, validate_server_url
+from cron.dependency_outage import (
+    catch_up_mark_ready,
+    drop_catch_up_if_skipped,
+    expire_or_give_up_catch_up,
+    note_recovery_attempt,
+    outage_catch_up_enabled,
+)
+from cron.executions import create_execution, finish_execution
+from cron.jobs import (
+    _current_cron_store,
+    _jobs_lock,
+    _write_marker,
+    claim_job_for_fire,
+    get_job,
+    is_job_runnable,
+    list_jobs,
+    load_jobs,
+    save_jobs,
+    update_job,
+)
+from cron.occurrences import completed_occurrence, pending_catch_up_slots
+from gateway.platforms._shared import get_scoped_secret
+from hermes_cli.config import load_config
+from hermes_time import now as hermes_now
 
 logger = logging.getLogger("cron.scheduler")
 
 # Tick is 60s; probe every three ticks so a long outage does not hammer DNS.
 RECOVERY_INTERVAL_SECONDS = 180
+PROBE_BUDGET_SECONDS = 8
+_PROBE_CONNECT_SECONDS = 3
 _MARKER_NAME = "dependency_recovery_at"
 
 Probe = Callable[[], bool]
 Dispatch = Callable[[dict[str, Any], str], bool]
 
+# At most one recovery run in flight per process. The tick sets this when it
+# submits and clears it when the future finishes.
+_recovery_inflight = False
+
+
+def recovery_in_flight() -> bool:
+    return _recovery_inflight
+
+
+def set_recovery_in_flight(value: bool) -> None:
+    global _recovery_inflight
+    _recovery_inflight = bool(value)
+
 
 def _now(now: Optional[datetime] = None) -> datetime:
     if now is not None:
         return now
-    from hermes_time import now as hermes_now
-
     return hermes_now()
 
 
 def _marker_path():
-    from cron.jobs import _current_cron_store
-
     return _current_cron_store().cron_dir / _MARKER_NAME
 
 
@@ -53,22 +94,30 @@ def recovery_due(now: Optional[datetime] = None, *, interval: int = RECOVERY_INT
 
 
 def _stamp_recovery(now: Optional[datetime] = None) -> None:
-    from cron.jobs import _write_marker
-
     _write_marker(_MARKER_NAME, _now(now).isoformat(), ".recovery_")
 
 
-def _probe_dns() -> bool:
-    import socket
+def _call_with_timeout(fn: Callable[[], Any], timeout: float) -> Any:
+    """Run *fn* with a hard timeout. A hang counts as failure."""
+    if timeout <= 0:
+        return None
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(fn)
+        try:
+            return fut.result(timeout=timeout)
+        except Exception:
+            logger.info("Cron recovery probe timed out or failed", exc_info=True)
+            return None
 
-    try:
-        socket.getaddrinfo("dns.google", 443)
-        return True
-    except OSError:
-        return False
-    except Exception:
-        logger.info("Cron DNS recovery probe failed", exc_info=True)
-        return False
+
+def _scoped_secret(name: str) -> str:
+    value = get_scoped_secret(name, "")
+    return str(value or "").strip()
+
+
+def _probe_dns() -> bool:
+    resolved = _call_with_timeout(lambda: socket.getaddrinfo("dns.google", 443), _PROBE_CONNECT_SECONDS)
+    return bool(resolved)
 
 
 def _probe_google() -> bool:
@@ -76,51 +125,82 @@ def _probe_google() -> bool:
 
     ``gog`` itself is a CLI; the outage that matters is Google being unreachable.
     """
-    import socket
-
     try:
-        with socket.create_connection(("www.googleapis.com", 443), timeout=3):
+        with socket.create_connection(("www.googleapis.com", 443), timeout=_PROBE_CONNECT_SECONDS):
             return True
     except OSError:
         return False
+
+
+def _bitwarden_host() -> tuple[str, int]:
+    """Host and port for the Bitwarden probe. Honors config and ``BWS_SERVER_URL``."""
+    url = ""
+    try:
+        cfg = load_config() or {}
+        secrets = cfg.get("secrets") if isinstance(cfg, dict) else None
+        bitwarden = secrets.get("bitwarden") if isinstance(secrets, dict) else None
+        if isinstance(bitwarden, dict):
+            url = str(bitwarden.get("server_url") or "").strip()
+    except Exception:
+        logger.info("Cron Bitwarden recovery probe could not read config", exc_info=True)
+    if not url:
+        url = _scoped_secret("BWS_SERVER_URL")
+    if not url:
+        return "api.bitwarden.com", 443
+    try:
+        parsed = urlparse(validate_server_url(url))
+    except ValueError:
+        logger.info("Cron Bitwarden recovery probe ignored an invalid server URL")
+        return "api.bitwarden.com", 443
+    host = parsed.hostname or "api.bitwarden.com"
+    return host, parsed.port or 443
 
 
 def _probe_bitwarden() -> bool:
     """Bitwarden is reachable when ``bws`` is absent (nothing to wait for) or the
-    public API host accepts a TCP connection."""
-    import socket
-
-    from agent.secret_sources.bitwarden import find_bws
-
+    configured API host accepts a TCP connection."""
     if find_bws(install_if_missing=False) is None:
         return True
+    host, port = _bitwarden_host()
     try:
-        with socket.create_connection(("api.bitwarden.com", 443), timeout=3):
+        with socket.create_connection((host, port), timeout=_PROBE_CONNECT_SECONDS):
             return True
     except OSError:
         return False
 
 
-def _probe_mattermost() -> bool:
-    """Mattermost is reachable when no URL is configured, or the configured host answers."""
-    import socket
-    from urllib.parse import urlparse
-
+def _mattermost_url() -> str:
+    """Mattermost URL the way the adapter reads it: config extra, then scoped secret."""
     url = ""
     try:
-        from hermes_cli.config import load_config
-
         cfg = load_config() or {}
         platforms = cfg.get("platforms") if isinstance(cfg, dict) else None
         mm = platforms.get("mattermost") if isinstance(platforms, dict) else None
         if isinstance(mm, dict):
-            url = str(mm.get("url") or mm.get("base_url") or "")
+            extra = mm.get("extra") if isinstance(mm.get("extra"), dict) else {}
+            url = str(extra.get("url") or mm.get("url") or mm.get("base_url") or "")
+        if not url and isinstance(cfg, dict):
+            gateway = cfg.get("gateway")
+            gw_platforms = gateway.get("platforms") if isinstance(gateway, dict) else None
+            gw_mm = gw_platforms.get("mattermost") if isinstance(gw_platforms, dict) else None
+            extra = gw_mm.get("extra") if isinstance(gw_mm, dict) else None
+            if isinstance(extra, dict):
+                url = str(extra.get("url") or "")
+            if not url and isinstance(gw_mm, dict):
+                url = str(gw_mm.get("url") or "")
         if not url:
             url = str((cfg.get("mattermost") or {}).get("url") or "") if isinstance(cfg, dict) else ""
     except Exception:
-        # Config unreadable: do not hold catch-up on a probe that cannot name a host.
         logger.info("Cron Mattermost recovery probe could not read config", exc_info=True)
-        return True
+        url = ""
+    if not url:
+        url = _scoped_secret("MATTERMOST_URL")
+    return url.strip()
+
+
+def _probe_mattermost() -> bool:
+    """Mattermost is reachable when no URL is configured, or the configured host answers."""
+    url = _mattermost_url()
     if not url:
         return True
     parsed = urlparse(url if "://" in url else f"https://{url}")
@@ -129,7 +209,7 @@ def _probe_mattermost() -> bool:
         return True
     port = parsed.port or (443 if parsed.scheme != "http" else 80)
     try:
-        with socket.create_connection((host, port), timeout=3):
+        with socket.create_connection((host, port), timeout=_PROBE_CONNECT_SECONDS):
             return True
     except OSError:
         return False
@@ -143,12 +223,19 @@ DEFAULT_PROBES: dict[str, Probe] = {
 }
 
 
-def probes_pass(probes: Optional[dict[str, Probe]] = None) -> bool:
-    """True when every injected (or default) probe reports reachable."""
+def probes_pass(
+    probes: Optional[dict[str, Probe]] = None, *, budget: float = PROBE_BUDGET_SECONDS,
+) -> bool:
+    """True when every injected (or default) probe reports reachable within *budget*."""
     table = probes if probes is not None else DEFAULT_PROBES
+    deadline = time.monotonic() + budget
     for name, probe in table.items():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.info("Cron recovery probes exceeded the %ss budget", budget)
+            return False
         try:
-            ok = bool(probe())
+            ok = bool(_call_with_timeout(probe, remaining))
         except Exception:
             logger.info("Cron recovery probe %s failed", name, exc_info=True)
             return False
@@ -158,27 +245,51 @@ def probes_pass(probes: Optional[dict[str, Probe]] = None) -> bool:
     return True
 
 
-def _pending_jobs() -> list[dict[str, Any]]:
-    from cron.jobs import is_job_runnable, list_jobs
-    from cron.occurrences import pending_catch_up_slots
+def _persist_job_fields(job_id: str, **fields: Any) -> None:
+    update_job(job_id, fields)
 
+
+def sweep_stale_catch_up_marks(now: Optional[datetime] = None) -> None:
+    """Expire or give up marks, and drop marks whose job is now ``skip``."""
+    current = _now(now)
+    for job in list_jobs(include_disabled=True):
+        stored = dict(job)
+        changed = drop_catch_up_if_skipped(stored) or expire_or_give_up_catch_up(stored, current)
+        if changed:
+            _persist_job_fields(job["id"], pending_catch_up=stored.get("pending_catch_up"))
+
+
+def _pending_jobs(now: Optional[datetime] = None) -> list[dict[str, Any]]:
+    current = _now(now)
     owed = []
     for job in list_jobs(include_disabled=False):
-        if not is_job_runnable(job):
+        stored = dict(job)
+        if drop_catch_up_if_skipped(stored):
+            _persist_job_fields(job["id"], pending_catch_up=None)
             continue
-        if job.get("unreachable_retry"):
+        if not is_job_runnable(stored):
+            continue
+        if stored.get("unreachable_retry"):
             continue  # the short unreachable ladder still owns this job
-        slots = pending_catch_up_slots(job)
-        if slots:
-            owed.append(job)
+        if not pending_catch_up_slots(stored):
+            continue
+        if not catch_up_mark_ready(stored, current):
+            continue
+        owed.append(stored)
+    owed.sort(key=_attempt_sort_key)
     return owed
+
+
+def _attempt_sort_key(job: dict[str, Any]) -> tuple:
+    pending = job.get("pending_catch_up")
+    if not isinstance(pending, dict):
+        pending = {}
+    stamp = pending.get("last_attempt_at") or pending.get("marked_at") or ""
+    return (stamp, job.get("id") or "")
 
 
 def _drop_completed_slots(job: dict[str, Any]) -> list[str]:
     """Ledger dedupe: a slot that already completed is not owed."""
-    from cron.jobs import get_job, save_jobs, load_jobs, _jobs_lock
-    from cron.occurrences import completed_occurrence, pending_catch_up_slots
-
     kept = []
     for slot in pending_catch_up_slots(job):
         if completed_occurrence(job, slot):
@@ -204,11 +315,50 @@ def _drop_completed_slots(job: dict[str, Any]) -> list[str]:
     return pending_catch_up_slots(refreshed or job)
 
 
+def select_recovery_job(
+    *,
+    probes: Optional[dict[str, Probe]] = None,
+    now: Optional[datetime] = None,
+    force: bool = False,
+) -> Optional[tuple[dict[str, Any], str]]:
+    """Probe dependencies and return at most one owed ``(job, slot)``.
+
+    Does not run the job. The tick submits the selection through the same pool
+    as due jobs. ``force`` skips the interval gate (tests).
+    """
+    if not outage_catch_up_enabled():
+        return None
+    if recovery_in_flight():
+        return None
+    sweep_stale_catch_up_marks(now)
+    pending = _pending_jobs(now)
+    if not pending:
+        return None
+    if not force and not recovery_due(now):
+        return None
+    _stamp_recovery(now)
+    if not probes_pass(probes):
+        return None
+    for job in pending:
+        slots = _drop_completed_slots(job)
+        if not slots:
+            continue
+        slot = slots[0]
+        logger.info(
+            "Job '%s': dependencies recovered; catching up slot %s",
+            job.get("name", job.get("id")), slot)
+        selected = dict(job, _scheduled_instant=slot, _catch_up_slot=slot)
+        return selected, slot
+    return None
+
+
 def dispatch_catch_up_slot(job: dict[str, Any], slot: str) -> bool:
-    """Claim and run one owed slot through the normal fire path and ledger."""
-    from cron.executions import create_execution, finish_execution
-    from cron.jobs import claim_job_for_fire
-    from cron.occurrences import completed_occurrence
+    """Claim and run one owed slot. Used by unit tests that inject a dispatch.
+
+    Live ticks do not call this: they submit through the scheduler pool so
+    adapters, the event loop, drain and concurrency limits still apply.
+    """
+    # cron.scheduler imports this module's tick hook, so the run helper stays a late import.
     from cron.scheduler import run_one_job
 
     if completed_occurrence(job, slot):
@@ -228,6 +378,36 @@ def dispatch_catch_up_slot(job: dict[str, Any], slot: str) -> bool:
         raise
 
 
+def process_catch_up_job(job: dict, adapters, loop, verbose: bool) -> bool:
+    """Tick worker: claim the owed slot and run it with the tick's adapters and loop."""
+    # cron.scheduler imports the tick module that calls this helper.
+    from cron import store_health
+    from cron.scheduler import run_one_job, settle_unstarted_execution
+
+    slot = job.get("_catch_up_slot") or job.get("_scheduled_instant")
+    try:
+        claimed = claim_job_for_fire(job["id"], return_job=True, catch_up_slot=slot)
+    except OSError as exc:
+        store_health.note_unwritable(
+            exc, f"skipped catch-up '{job.get('name') or job['id']}'", "claim", [job])
+        settle_unstarted_execution(
+            job["execution_id"], job["id"], f"Cron store unwritable; not started: {exc}")
+        return False
+    except BaseException as exc:
+        settle_unstarted_execution(
+            job["execution_id"], job["id"], f"Fire claim failed: {type(exc).__name__}: {exc}")
+        raise
+    if not claimed:
+        finish_execution(
+            job["execution_id"], success=False, error="Fire claim lost; execution was not started.")
+        return True
+    claimed_job = dict(claimed) if isinstance(claimed, dict) else dict(job)
+    claimed_job["execution_id"] = job["execution_id"]
+    claimed_job["_scheduled_instant"] = slot
+    claimed_job["_catch_up_slot"] = slot
+    return run_one_job(claimed_job, adapters=adapters, loop=loop, verbose=verbose)
+
+
 def run_recovery_check(
     *,
     probes: Optional[dict[str, Probe]] = None,
@@ -239,33 +419,40 @@ def run_recovery_check(
 
     Returns the number of jobs dispatched (0 or 1). ``force`` skips the interval
     gate (tests). One-at-a-time: a second owed job waits for the next check.
+    Live ticks use :func:`select_recovery_job` and submit through the pool.
     """
-    pending = _pending_jobs()
-    if not pending:
+    selected = select_recovery_job(probes=probes, now=now, force=force)
+    if selected is None:
         return 0
-    if not force and not recovery_due(now):
-        return 0
-    _stamp_recovery(now)
-    if not probes_pass(probes):
-        return 0
+    job, slot = selected
+    _record_recovery_attempt(job, now)
     runner = dispatch or dispatch_catch_up_slot
-    for job in pending:
-        slots = _drop_completed_slots(job)
-        if not slots:
-            continue
-        slot = slots[0]
-        logger.info(
-            "Job '%s': dependencies recovered; catching up slot %s",
-            job.get("name", job.get("id")), slot)
-        runner(job, slot)
-        return 1
-    return 0
+    runner(job, slot)
+    return 1
+
+
+def _record_recovery_attempt(job: dict[str, Any], now: Optional[datetime] = None) -> None:
+    stored = dict(get_job(job["id"]) or job)
+    note_recovery_attempt(stored, now)
+    _persist_job_fields(job["id"], pending_catch_up=stored.get("pending_catch_up"))
 
 
 def maybe_run_recovery_check(**kwargs) -> int:
-    """Tick hook: never raises into the scheduler loop."""
+    """Test hook: never raises into the caller."""
     try:
         return run_recovery_check(**kwargs)
     except Exception:
         logger.warning("Cron dependency recovery check failed", exc_info=True)
         return 0
+
+
+def maybe_select_recovery_job(**kwargs) -> Optional[tuple[dict[str, Any], str]]:
+    """Tick hook: never raises into the scheduler loop."""
+    try:
+        if not outage_catch_up_enabled():
+            sweep_stale_catch_up_marks(kwargs.get("now"))
+            return None
+        return select_recovery_job(**kwargs)
+    except Exception:
+        logger.warning("Cron dependency recovery check failed", exc_info=True)
+        return None

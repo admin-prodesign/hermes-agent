@@ -7,6 +7,13 @@ import time
 
 from cron import store_health
 from cron.constants import is_recurring
+from cron.recovery_check import (
+    _record_recovery_attempt,
+    maybe_select_recovery_job,
+    process_catch_up_job,
+    set_recovery_in_flight,
+    sweep_stale_catch_up_marks,
+)
 
 logger = logging.getLogger("cron.scheduler")
 
@@ -95,8 +102,7 @@ def _pre_dispatch_housekeeping(_sched, headless: bool) -> None:
     except Exception as _legacy_exc:
         _sched.logger.warning("Legacy Bot Chat pending drain failed: %s", _legacy_exc, exc_info=True)
     _sched._maybe_reap_dead_owners()
-    from cron.recovery_check import maybe_run_recovery_check
-    maybe_run_recovery_check()
+    sweep_stale_catch_up_marks()
 
 
 def _tick_admitted(
@@ -146,6 +152,11 @@ def _tick_admitted(
             due_jobs = refuse_agent_jobs_without_gateway(due_jobs)
 
         if not due_jobs:
+            recovery = _select_recovery_job(_sched, headless, due_jobs)
+        else:
+            recovery = None
+
+        if not due_jobs and recovery is None:
             # Idle tick: skip config load + pool setup, but still reap crashed jobs' MCP orphans.
             if verbose:
                 # Idle tick: skip config load + pool partitioning entirely (#33612 — the gateway ticker
@@ -158,57 +169,108 @@ def _tick_admitted(
             _sched._sweep_mcp_orphans()
             return 0
 
-        if store_health.dispatch_blocked(due_jobs):
+        blocked_jobs = due_jobs or ([recovery[0]] if recovery else [])
+        if store_health.dispatch_blocked(blocked_jobs):
             # Known-unwritable store, re-probed at most once a minute: every advance/claim would
             # fail, so skip them (the skip is recorded) and keep the tick's housekeeping alive.
             _sched._sweep_mcp_orphans()
             return 0
 
-        if verbose:
-            _sched.logger.info("%s - %s job(s) due", _sched._hermes_now().strftime('%H:%M:%S'), len(due_jobs))
-
-        # Advance next_run_at for recurring jobs FIRST, under the lock, before any execution
-        # (at-most-once). Re-advancing running jobs keeps the grace window alive; mark_job_run
-        # overwrites it on completion. Composes with the claim-time advance in claim_job_for_fire.
-        due_jobs = _advance_or_drop_recurring(_sched, due_jobs)
-        if not due_jobs:
-            _sched._sweep_mcp_orphans()
-            return 0
-
-        _max_workers = _sched._resolve_max_parallel_workers()
-        if verbose:
-            _sched.logger.info(
-                "Running %d job(s) in parallel (max_workers=%s)",
-                len(due_jobs),
-                _max_workers if _max_workers else "unbounded")
-
-        def _process_job(job: dict) -> bool:
-            return _sched._process_due_job(job, adapters, loop, verbose)
-
-        # Persistent pool, non-blocking dispatch. Already-running jobs are skipped; mark_job_run
-        # re-arms next_run_at on completion, so no catch-up queue is needed.
-        _results: list = []
-        _all_futures: list = []
-        pool = _sched._get_parallel_pool(_max_workers)
-        for job in due_jobs:
-            fut = _sched._submit_with_guard(job, pool, _process_job)
-            if fut is None:
-                continue
-            _all_futures.append(fut)
-            if not sync:
-                _results.append(True)  # optimistically counted
-
-        if sync:
-            for f in concurrent.futures.as_completed(_all_futures):
-                try:
-                    _results.append(f.result())
-                except Exception as exc:
-                    _sched.logger.error("Cron job future failed: %s", exc)
-                    _results.append(False)
-            _sched._sweep_mcp_orphans()
-            return sum(_results)
-
-        _sched._sweep_mcp_orphans_when_all_done(_all_futures)
-        return sum(_results)
+        return _dispatch_due_and_recovery(
+            _sched, due_jobs, recovery, adapters, loop, verbose, sync, headless)
     finally:
         _sched._release_tick_lock(lock_fd)
+
+
+def _dispatch_due_and_recovery(
+    _sched, due_jobs, recovery, adapters, loop, verbose, sync, headless,
+):
+    """Advance due jobs, then submit them and at most one recovery run on the tick pool."""
+    if due_jobs and verbose:
+        _sched.logger.info("%s - %s job(s) due", _sched._hermes_now().strftime('%H:%M:%S'), len(due_jobs))
+
+    # Advance next_run_at for recurring jobs FIRST, under the lock, before any execution
+    # (at-most-once). Re-advancing running jobs keeps the grace window alive; mark_job_run
+    # overwrites it on completion. Composes with the claim-time advance in claim_job_for_fire.
+    if due_jobs:
+        due_jobs = _advance_or_drop_recurring(_sched, due_jobs)
+        recovery = _select_recovery_job(_sched, headless, due_jobs)
+    if not due_jobs and recovery is None:
+        _sched._sweep_mcp_orphans()
+        return 0
+
+    _max_workers = _sched._resolve_max_parallel_workers()
+    if verbose:
+        _sched.logger.info(
+            "Running %d job(s) in parallel (max_workers=%s)",
+            len(due_jobs) + (1 if recovery else 0),
+            _max_workers if _max_workers else "unbounded")
+
+    def _process_job(job: dict) -> bool:
+        return _sched._process_due_job(job, adapters, loop, verbose)
+
+    # Persistent pool, non-blocking dispatch. Already-running jobs are skipped; mark_job_run
+    # re-arms next_run_at on completion, so no catch-up queue is needed.
+    _results: list = []
+    _all_futures: list = []
+    pool = _sched._get_parallel_pool(_max_workers)
+    for job in due_jobs:
+        fut = _sched._submit_with_guard(job, pool, _process_job)
+        if fut is None:
+            continue
+        _all_futures.append(fut)
+        if not sync:
+            _results.append(True)  # optimistically counted
+
+    if recovery is not None:
+        fut = _submit_recovery_job(_sched, recovery[0], pool, adapters, loop, verbose)
+        if fut is not None:
+            _all_futures.append(fut)
+            if not sync:
+                _results.append(True)
+
+    if sync:
+        for f in concurrent.futures.as_completed(_all_futures):
+            try:
+                _results.append(f.result())
+            except Exception as exc:
+                _sched.logger.error("Cron job future failed: %s", exc, exc_info=True)
+                _results.append(False)
+        _sched._sweep_mcp_orphans()
+        return sum(_results)
+
+    _sched._sweep_mcp_orphans_when_all_done(_all_futures)
+    return sum(_results)
+
+
+def _select_recovery_job(_sched, headless: bool, due_jobs: list):
+    """At most one owed catch-up job, skipped when that job is already due or headless-refused."""
+    selected = maybe_select_recovery_job()
+    if selected is None:
+        return None
+    job, slot = selected
+    due_ids = {row["id"] for row in due_jobs}
+    if job["id"] in due_ids:
+        return None
+    if headless and not job.get("no_agent"):
+        _sched.logger.info(
+            "Catch-up for '%s' waits: headless tick refuses agent jobs",
+            job.get("name", job["id"]))
+        return None
+    return job, slot
+
+
+def _submit_recovery_job(_sched, job, pool, adapters, loop, verbose):
+    """Submit one recovery run through the same pool and guard as a due job."""
+    def _process(claimed: dict) -> bool:
+        try:
+            return process_catch_up_job(claimed, adapters, loop, verbose)
+        finally:
+            set_recovery_in_flight(False)
+
+    _record_recovery_attempt(job)
+    set_recovery_in_flight(True)
+    fut = _sched._submit_with_guard(job, pool, _process)
+    if fut is None:
+        set_recovery_in_flight(False)
+    return fut

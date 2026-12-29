@@ -1,8 +1,7 @@
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
-docs of config.yaml.
-"""
+docs of config.yaml."""
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
@@ -1709,6 +1708,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
     "cron": {
         "catch_up_missed": True,  # False skips recurring misses beyond the local grace window.
+        "catch_up_outage": False,  # Re-run dependency-outage failures; off until per-job catch_up is set.
         # Let cron-spawned agents use the cronjob toolset (the "cron-librarian" pattern). Off by default:
         # policy-denied in cron to prevent unattended scheduling loops (messaging/clarify stay denied).
         "allow_agent_scheduling": False,

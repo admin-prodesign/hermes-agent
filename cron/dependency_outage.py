@@ -12,17 +12,31 @@ and belongs with a unit test that names the new positive.
 
 from __future__ import annotations
 
+import logging
+import re
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
-# DNS / resolver text from libc, curl, Python and Go.
+from cron.jobs import _cron_config_number
+from cron.jobs_error_text import sanitize_persisted_error
+from cron.jobs_time import fires_per_24h
+from cron.missed_runs import job_catches_up
+from cron.occurrences import scheduled_instant
+from hermes_time import now as hermes_now
+
+logger = logging.getLogger("cron.jobs")
+
+# DNS / resolver text from libc, curl, Python and Go. Bare "failed to resolve"
+# is not enough: ordinary code uses that phrase for templates and configs.
 _DNS_NEEDLES = (
     "name or service not known",
     "nodename nor servname",
     "temporary failure in name resolution",
-    "failed to resolve",
+    "failed to resolve host",
     "could not resolve host",
     "getaddrinfo failed",
     "no address associated with hostname",
+    "no such host",
 )
 
 # Network-path failures that are not a resolver miss.
@@ -32,30 +46,36 @@ _NETWORK_NEEDLES = (
     "no route to host",
     "connection reset by peer",
     "connection reset",
+    "dial tcp",
 )
 
 _REFUSED_NEEDLES = (
     "connection refused",
 )
 
-# Connection / read timeouts. A cron *script* timeout is excluded below: that is
-# the job hanging, not the network.
+# Connection / read timeouts that already name the network operation.
+# Bare "timed out" counts only when the same text also names a network context.
 _TIMEOUT_NEEDLES = (
     "connection timed out",
     "connect timeout",
     "read timed out",
     "operation timed out",
     "i/o timeout",
-    "timed out",
+)
+
+_NETWORK_CONTEXT = (
+    "tcp", "udp", "http", "https", "connect", "connection", "socket",
+    "dns", "host", "dial", "network", "resolve", "lookup",
 )
 
 # Named house dependencies from the 2026-12-27/28 outage. A mention alone is
 # not enough: the same line must also say the dependency could not be reached.
+# ``gog`` is a word so "logging" and "goggles" do not match.
 _DEPENDENCY_NAMES = (
-    "gog",
-    "bws",
-    "bitwarden",
-    "mattermost",
+    re.compile(r"\bgog\b"),
+    re.compile(r"\bbws\b"),
+    re.compile(r"\bbitwarden\b"),
+    re.compile(r"\bmattermost\b"),
 )
 _DEPENDENCY_UNREACHABLE = (
     "unreachable",
@@ -69,18 +89,17 @@ _DEPENDENCY_UNREACHABLE = (
     "name or service not known",
     "temporary failure in name resolution",
     "could not resolve",
+    "no such host",
     "network is unreachable",
     "no route to host",
     "connection reset",
+    "dial tcp",
 )
 
-# Ordinary job failures that must never be treated as an outage, even when a
-# timeout word appears (the script watchdog uses "timed out").
+# Ordinary job failures that must never be treated as an outage. The script
+# wrapper lines are stripped before this check so a real network error in
+# stderr still classifies.
 _ORDINARY_NEEDLES = (
-    "script timed out after",
-    "script cancelled:",
-    "script exited with code",
-    "traceback (most recent call last)",
     "permission denied",
     "no such file or directory",
     "filenotfounderror",
@@ -88,6 +107,21 @@ _ORDINARY_NEEDLES = (
     "jsondecodeerror",
     "modulenotfounderror",
 )
+
+# Recovery bounds. A marked slot is retried with backoff, then dropped with a
+# warning. The job is never paused or disabled for giving up.
+MAX_CATCH_UP_ATTEMPTS = 5
+MAX_CATCH_UP_SLOTS = 8
+CATCH_UP_EXPIRE_SECONDS = 24 * 3600
+_BACKOFF_BASE_SECONDS = 180
+_BACKOFF_CAP_SECONDS = 3600
+
+_SCRIPT_EXIT = re.compile(r"^script exited with code\s+-?\d+\s*", re.IGNORECASE)
+
+
+def outage_catch_up_enabled() -> bool:
+    """``cron.catch_up_outage``; default off so per-job policies can be set first."""
+    return bool(_cron_config_number("catch_up_outage", False, lambda raw: raw is True))
 
 
 def _as_text(error: str | BaseException | None) -> str:
@@ -106,23 +140,73 @@ def _contains_any(text: str, needles: tuple[str, ...]) -> bool:
     return any(needle in text for needle in needles)
 
 
+def _unwrap_script_failure(text: str) -> Optional[str]:
+    """Body of a wrapped script failure, or None when the wrapper itself is ordinary.
+
+    ``scheduler_script`` reports ``Script exited with code {n}`` plus optional
+    ``stderr:`` / ``stdout:`` blocks. The wrapper is not the failure: classify
+    the body. A script watchdog timeout or cancel stays ordinary.
+    """
+    stripped = text.strip()
+    lower = stripped.lower()
+    if lower.startswith("script timed out after") or lower.startswith("script cancelled:"):
+        return None
+    if not _SCRIPT_EXIT.match(lower):
+        return stripped
+    parts = []
+    for label in ("stderr:", "stdout:"):
+        idx = lower.find(label)
+        if idx >= 0:
+            parts.append(stripped[idx + len(label):])
+    if not parts:
+        return None
+    return "\n".join(parts)
+
+
+def _timeout_is_network(text: str) -> bool:
+    if _contains_any(text, _TIMEOUT_NEEDLES):
+        return True
+    if "timed out" not in text and "timeout" not in text:
+        return False
+    return _contains_any(text, _NETWORK_CONTEXT)
+
+
+def _dependency_outage_on_same_line(text: str) -> bool:
+    for raw in text.splitlines() or [text]:
+        line = raw.lower()
+        if not any(pattern.search(line) for pattern in _DEPENDENCY_NAMES):
+            continue
+        if _contains_any(line, _DEPENDENCY_UNREACHABLE):
+            return True
+    return False
+
+
+def _network_outage(text: str) -> bool:
+    if _contains_any(text, _DNS_NEEDLES + _NETWORK_NEEDLES + _REFUSED_NEEDLES):
+        return True
+    if _timeout_is_network(text):
+        return True
+    if "connecterror" in text or "connecttimeout" in text or "networkerror" in text:
+        return True
+    return _dependency_outage_on_same_line(text)
+
+
 def is_transient_dependency_failure(error: str | BaseException | None) -> bool:
     """True when *error* is a DNS, network, refused, timeout, or named-dependency outage.
 
     The match is on the failure text (scripts return strings; agent jobs persist
     ``last_error``). Exception type names such as ``ConnectError`` count too.
     """
-    text = _as_text(error).strip().lower()
+    body = _unwrap_script_failure(_as_text(error))
+    if not body:
+        return False
+    text = body.strip().lower()
     if not text:
         return False
-    if _contains_any(text, _ORDINARY_NEEDLES) and not _contains_any(text, _DNS_NEEDLES + _NETWORK_NEEDLES + _REFUSED_NEEDLES):
+    if _network_outage(text):
+        return True
+    if _contains_any(text, _ORDINARY_NEEDLES):
         return False
-    if _contains_any(text, _DNS_NEEDLES + _NETWORK_NEEDLES + _REFUSED_NEEDLES + _TIMEOUT_NEEDLES):
-        return True
-    if "connecterror" in text or "connecttimeout" in text or "networkerror" in text:
-        return True
-    if _contains_any(text, _DEPENDENCY_NAMES) and _contains_any(text, _DEPENDENCY_UNREACHABLE):
-        return True
     return False
 
 
@@ -141,30 +225,63 @@ def catch_up_policy(job: dict[str, Any]) -> str:
         return "skip"
     if value is True or value == "once":
         return "once"
-    from cron.missed_runs import job_catches_up
-
     return "once" if job_catches_up(job) else "skip"
 
 
 def rare_job_must_not_pause(job: dict[str, Any]) -> bool:
     """Andy's rule: a job that fires fewer than twice a day is warn-only, never paused."""
-    from cron.jobs_time import fires_per_24h
-
     fires = fires_per_24h(job.get("schedule"))
     return fires is not None and fires < 2
 
 
+def _pending_dict(job: dict[str, Any]) -> dict[str, Any]:
+    pending = job.get("pending_catch_up")
+    return dict(pending) if isinstance(pending, dict) else {}
+
+
+def _slot_list(pending: dict[str, Any]) -> list[str]:
+    slots = pending.get("slots")
+    if not isinstance(slots, list):
+        return []
+    return [s for s in slots if isinstance(s, str)]
+
+
+def _now_iso(now: Optional[datetime] = None) -> str:
+    if now is not None:
+        return now.isoformat()
+    return hermes_now().isoformat()
+
+
+def _parse_iso(raw: Any) -> Optional[datetime]:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed
+
+
+def backoff_seconds(attempts: int) -> int:
+    """Seconds to wait after *attempts* recovery tries. First try is immediate."""
+    if attempts <= 0:
+        return 0
+    delay = _BACKOFF_BASE_SECONDS * (2 ** (attempts - 1))
+    return min(delay, _BACKOFF_CAP_SECONDS)
+
+
 def mark_pending_catch_up(
     job: dict[str, Any], slot: Optional[str], *, error: Optional[str] = None,
+    now: Optional[datetime] = None,
 ) -> bool:
     """Record a pending catch-up mark. Returns True when a mark was written.
 
     ``skip`` drops the late run. ``once`` coalesces onto a single slot (the
-    latest owed instant). ``queue`` appends each distinct slot. Never pauses
-    the job, including jobs that run less than twice a day.
+    latest owed instant). ``queue`` appends each distinct slot, capped at
+    ``MAX_CATCH_UP_SLOTS``. Never pauses or unpauses the job.
     """
-    from cron.occurrences import scheduled_instant
-
     if catch_up_policy(job) == "skip":
         job.pop("pending_catch_up", None)
         return False
@@ -172,27 +289,88 @@ def mark_pending_catch_up(
     if instant is None:
         return False
     policy = catch_up_policy(job)
-    pending = job.get("pending_catch_up")
-    slots: list[str] = []
-    if isinstance(pending, dict) and isinstance(pending.get("slots"), list):
-        slots = [s for s in pending["slots"] if isinstance(s, str)]
+    pending = _pending_dict(job)
+    slots = _slot_list(pending)
     if policy == "once":
         slots = [instant]
     elif instant not in slots:
         slots.append(instant)
         slots.sort()
-    job["pending_catch_up"] = {
+        if len(slots) > MAX_CATCH_UP_SLOTS:
+            dropped = slots[MAX_CATCH_UP_SLOTS:]
+            slots = slots[:MAX_CATCH_UP_SLOTS]
+            logger.warning(
+                "Job '%s': catch-up queue capped at %d slots; dropped %s",
+                job.get("name", job.get("id")), MAX_CATCH_UP_SLOTS, ", ".join(dropped))
+    stamped = _now_iso(now)
+    pending.update({
         "slots": slots,
         "policy": policy,
-        "reason": "dependency_outage",
-        "error": (error or "")[:500],
-    }
-    # A dependency failure is not a reason to pause. Rare jobs stay warn-only.
-    if job.get("state") == "paused" and rare_job_must_not_pause(job):
-        job["state"] = "scheduled"
-        job["enabled"] = True
-        job.pop("paused_at", None)
-        job.pop("paused_reason", None)
+        "reason": pending.get("reason") or "dependency_outage",
+        "error": sanitize_persisted_error(error or "") or "",
+        "marked_at": pending.get("marked_at") or stamped,
+        "attempts": int(pending.get("attempts") or 0),
+        "next_attempt_at": pending.get("next_attempt_at") or stamped,
+    })
+    job["pending_catch_up"] = pending
+    return True
+
+
+def catch_up_mark_ready(job: dict[str, Any], now: Optional[datetime] = None) -> bool:
+    """True when the mark is still owed and its backoff window has elapsed."""
+    pending = job.get("pending_catch_up")
+    if not isinstance(pending, dict):
+        return False
+    current = now if now is not None else hermes_now()
+    nxt = _parse_iso(pending.get("next_attempt_at"))
+    if nxt is not None and current < nxt:
+        return False
+    return True
+
+
+def expire_or_give_up_catch_up(job: dict[str, Any], now: Optional[datetime] = None) -> bool:
+    """Drop a stale or exhausted mark. Returns True when the mark was cleared.
+
+    Never pauses or disables the job.
+    """
+    pending = job.get("pending_catch_up")
+    if not isinstance(pending, dict):
+        return False
+    current = now if now is not None else hermes_now()
+    attempts = int(pending.get("attempts") or 0)
+    marked = _parse_iso(pending.get("marked_at"))
+    expired = marked is not None and (current - marked).total_seconds() >= CATCH_UP_EXPIRE_SECONDS
+    exhausted = attempts >= MAX_CATCH_UP_ATTEMPTS
+    if not expired and not exhausted:
+        return False
+    reason = "expired" if expired else f"gave up after {attempts} attempts"
+    logger.warning(
+        "Job '%s': pending catch-up %s; leaving the job scheduled",
+        job.get("name", job.get("id")), reason)
+    job.pop("pending_catch_up", None)
+    return True
+
+
+def note_recovery_attempt(job: dict[str, Any], now: Optional[datetime] = None) -> None:
+    """Count one recovery try and set the next backoff window."""
+    pending = _pending_dict(job)
+    if not pending:
+        return
+    current = now if now is not None else hermes_now()
+    attempts = int(pending.get("attempts") or 0) + 1
+    pending["attempts"] = attempts
+    pending["last_attempt_at"] = current.isoformat()
+    pending["next_attempt_at"] = (current + timedelta(seconds=backoff_seconds(attempts))).isoformat()
+    job["pending_catch_up"] = pending
+
+
+def drop_catch_up_if_skipped(job: dict[str, Any]) -> bool:
+    """If the job is now ``skip``, drop its mark. Returns True when a mark was dropped."""
+    if catch_up_policy(job) != "skip":
+        return False
+    if "pending_catch_up" not in job:
+        return False
+    job.pop("pending_catch_up", None)
     return True
 
 
@@ -203,21 +381,17 @@ def settle_pending_catch_up(
     """Update the pending mark after a run. Success consumes the slot; a fresh
     outage re-marks it; an ordinary failure of a recovery run drops that slot
     so a broken script cannot spin. Never pauses the job."""
-    from cron.occurrences import scheduled_instant
-
     instant = scheduled_instant(slot) if slot else None
     pending = job.get("pending_catch_up")
-    slots: list[str] = []
-    if isinstance(pending, dict) and isinstance(pending.get("slots"), list):
-        slots = [s for s in pending["slots"] if isinstance(s, str)]
+    slots = _slot_list(pending) if isinstance(pending, dict) else []
 
     if success or status in {"cancelled", "token_budget_exceeded"}:
         if catch_up_policy(job) == "once" or not instant:
             job.pop("pending_catch_up", None)
             return
         slots = [s for s in slots if s != instant]
-        if slots:
-            pending = dict(pending) if isinstance(pending, dict) else {}
+        if slots and isinstance(pending, dict):
+            pending = dict(pending)
             pending["slots"] = slots
             job["pending_catch_up"] = pending
         else:
@@ -238,3 +412,33 @@ def settle_pending_catch_up(
             job["pending_catch_up"] = pending
         else:
             job.pop("pending_catch_up", None)
+
+
+def note_run_for_catch_up(
+    job: dict[str, Any], claim: dict[str, Any], *, success: bool,
+    error: Optional[str], status: Optional[str] = None,
+) -> bool:
+    """Settle or mark after a run. True when this run was a catch-up fire.
+
+    A catch-up fire must not advance ``next_run_at`` or count another
+    occurrence. A normal fire stamps ``scheduled_instant``; an outage failure
+    of that fire is marked only while ``cron.catch_up_outage`` is on. A run
+    that succeeded and only failed delivery consumes the mark: the job already
+    ran, and the delivery queue retries the send.
+    """
+    owed = claim.get("catch_up_slot") if isinstance(claim, dict) else None
+    if owed:
+        settle_pending_catch_up(job, success=success, error=error, slot=owed, status=status)
+        return True
+    slot = claim.get("scheduled_instant") if isinstance(claim, dict) else None
+    if success or status in {"cancelled", "token_budget_exceeded"}:
+        if catch_up_policy(job) == "once":
+            job.pop("pending_catch_up", None)
+        elif slot:
+            settle_pending_catch_up(
+                job, success=True, error=error, slot=slot, status=status)
+        return False
+    if not outage_catch_up_enabled():
+        return False
+    settle_pending_catch_up(job, success=False, error=error, slot=slot, status=status)
+    return False

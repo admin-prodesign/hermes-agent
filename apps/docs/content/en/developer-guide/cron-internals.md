@@ -212,9 +212,11 @@ dropped silently. The mechanics, in the order the due scan applies them
    (planned downtime). Per-job `catch_up: queue` instead keeps each missed slot
    on `pending_catch_up` and runs them one at a time, passing the slot date or
    week key. One-shots past their 120 s grace are retired with a
-   diagnostic, never resurrected. A run that fails because an outside dependency
-   is unreachable is marked the same way; `recovery_check` re-runs it after DNS,
-   Google, Bitwarden and Mattermost answer again.
+   diagnostic, never resurrected. When `cron.catch_up_outage` is true (default
+   false), a run that fails because an outside dependency is unreachable is
+   marked the same way; `recovery_check` selects one owed slot after DNS,
+   Google, Bitwarden and Mattermost answer again, and the tick submits it
+   through the same pool as a due job. Recovery does not advance `next_run_at`.
 6. **Paused / disabled / terminal jobs never fire**; the due scan drops them
    before any of the above, and pause/resume clears any pending slot. A
    recurring occurrence that came due *while paused* is not lost, though:

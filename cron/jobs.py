@@ -2523,21 +2523,21 @@ def mark_job_run(
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
         claim = job.get("fire_claim") if isinstance(job.get("fire_claim"), dict) else {}
-        catch_up_slot = claim.get("catch_up_slot") or claim.get("scheduled_instant")
         _record_run_outcome(
             job, success, error, delivery_error, status, now,
             silent=silent, token_budget_warning=token_budget_warning)
+        catch_up_run = False
         if not extra:
-            from cron.dependency_outage import settle_pending_catch_up
-            settle_pending_catch_up(
-                job, success=success, error=error, slot=catch_up_slot, status=status)
+            from cron.dependency_outage import note_run_for_catch_up
+            catch_up_run = note_run_for_catch_up(
+                job, claim, success=success, error=error, status=status)
         job.update(held)  # a run-now queued mid-run is its own fire, not this one
         if execution_id is not None:  # retire ids recovery can no longer replay; latest stays last
             from cron.scheduler_authority import replayable_completions as live
             job["canonical_completions"] = [*live(job_id, job.get("canonical_completions")), execution_id]
         if extra:  # a manual run: repeat budget and pending occurrence untouched
             extra_fire.settle(job, now)
-        else:
+        elif not catch_up_run:  # a recovery run keeps next_run_at and the occurrence count
             _advance_after_run(job, now, ladder_rung=ladder_rung)
         from cron import quota_hold
         from cron.unreachable_retry import clear_state, plan_retry
@@ -2760,7 +2760,8 @@ def claim_job_for_fire(
             instant = scheduled_instant(catch_up_slot)
             if instant is None:
                 return False
-            if completed_occurrence(job, instant):
+            if completed_occurrence(job, instant) or redelivered_occurrence_taken(
+                    job, occurrence, instant):
                 return False
             job["fire_claim"] = {
                 "at": now.isoformat(), "by": f"{_machine_id()}:{uuid.uuid4().hex}",
@@ -2780,6 +2781,9 @@ def claim_job_for_fire(
         if (instant is not None
                 and datetime.fromisoformat(instant) - now >= timedelta(seconds=FIRE_CLAIM_SKEW_SECONDS)):
             instant = None
+        pending_slot = job.get("pending_slot")
+        if instant is None and not manual_fire and isinstance(pending_slot, dict):
+            instant = scheduled_instant(pending_slot.get("scheduled_at"))
         if not manual_fire and redelivered_occurrence_taken(job, occurrence, instant):
             return False
         if instant and completed_occurrence(job, instant):

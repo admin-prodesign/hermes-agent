@@ -12,20 +12,32 @@ from datetime import timedelta
 import pytest
 
 from cron import jobs
+from cron import recovery_check
+from cron import scheduler
 from cron.dependency_outage import (
+    MAX_CATCH_UP_ATTEMPTS,
+    MAX_CATCH_UP_SLOTS,
     catch_up_policy,
     is_transient_dependency_failure,
     mark_pending_catch_up,
     rare_job_must_not_pause,
     settle_pending_catch_up,
 )
-from cron.occurrences import pending_catch_up_slots, slot_env_for_job
-from cron.recovery_check import _probe_bitwarden, run_recovery_check
+from cron.executions import (
+    create_execution,
+    finish_execution,
+    list_executions,
+    mark_execution_running,
+)
+from cron.occurrences import completed_occurrence, pending_catch_up_slots, slot_env_for_job
+from cron.recovery_check import _bitwarden_host, _mattermost_url, _probe_bitwarden, run_recovery_check
 
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "config.yaml").write_text("cron:\n  catch_up_outage: true\n", encoding="utf-8")
     with jobs.use_cron_store(tmp_path / "cron"):
         yield tmp_path
 
@@ -46,6 +58,11 @@ def home(tmp_path, monkeypatch):
     "bws: failed to connect to api.bitwarden.com: Connection refused",
     "Mattermost unreachable: connection timed out",
     "bitwarden timeout talking to api",
+    "dial tcp 1.2.3.4:443: connect: connection refused",
+    "lookup mattermost.local: no such host",
+    "Script exited with code 1\nstderr:\nCould not resolve host: mattermost.local",
+    "Script exited with code 1\nstderr:\nTraceback (most recent call last):\n"
+    "  File \"job.py\", line 1, in <module>\nConnection timed out",
 ])
 def test_classifier_counts_dependency_outages(error):
     assert is_transient_dependency_failure(error) is True
@@ -60,6 +77,10 @@ def test_classifier_counts_dependency_outages(error):
     "No such file or directory: config.yaml",
     "JSONDecodeError: Expecting value",
     "ordinary failure",
+    "failed to resolve the template",
+    "the request timed out waiting for the lock",
+    "logging finished",
+    "gog finished the export\nlater the printer timed out",
     "",
     None,
 ])
@@ -215,8 +236,6 @@ def test_recovery_dispatches_one_job_at_a_time(home):
 
 
 def test_ledger_dedupe_skips_a_slot_that_already_completed(home):
-    from cron.executions import create_execution, finish_execution, mark_execution_running
-
     job = jobs.create_job(prompt="brief", schedule="0 9 * * *", deliver="local")
     slot = "2026-12-27T09:00:00+00:00"
     stored = jobs.get_job(job["id"])
@@ -255,8 +274,7 @@ def test_slot_key_is_passed_for_the_owed_instant(home):
 
 
 def test_bitwarden_probe_skips_the_network_when_bws_is_absent(monkeypatch):
-    monkeypatch.setattr(
-        "agent.secret_sources.bitwarden.find_bws", lambda **_kw: None)
+    monkeypatch.setattr(recovery_check, "find_bws", lambda **_kw: None)
 
     def _no_connect(*_a, **_k):
         raise AssertionError("Bitwarden probe opened a socket with no bws install")
@@ -293,3 +311,303 @@ def test_queue_missed_slots_are_recorded_for_later_dispatch(home):
     assert [row["id"] for row in due] == [job["id"]]
     queued = pending_catch_up_slots(jobs.get_job(job["id"]))
     assert len(queued) >= 2
+
+
+def _park_and_claim(job_id: str):
+    parked = (jobs._hermes_now() - timedelta(seconds=5)).isoformat()
+    stored = jobs.load_jobs()
+    next(row for row in stored if row["id"] == job_id)["next_run_at"] = parked
+    jobs.save_jobs(stored)
+    claimed = jobs.claim_job_for_fire(job_id, return_job=True)
+    assert isinstance(claimed, dict)
+    return claimed
+
+
+def test_marking_catch_up_never_unpauses_a_paused_job(home):
+    job = jobs.create_job(prompt="daily", schedule="0 9 * * *", deliver="local")
+    jobs.pause_job(job["id"], reason="operator hold")
+    stored = jobs.get_job(job["id"])
+    assert stored["state"] == "paused"
+    mark_pending_catch_up(stored, "2026-12-27T09:00:00+00:00", error="dns")
+    jobs.update_job(job["id"], {"pending_catch_up": stored["pending_catch_up"]})
+    after = jobs.get_job(job["id"])
+    assert after["state"] == "paused"
+    assert after.get("paused_reason") == "operator hold"
+    assert after.get("enabled", True) is False or after["state"] == "paused"
+
+
+def test_pending_error_is_sanitized(home):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    stored = jobs.get_job(job["id"])
+    secret = "Authorization: Bearer sk-live-secret-token-value"
+    mark_pending_catch_up(stored, "2026-12-27T09:00:00+00:00", error=secret)
+    saved = stored["pending_catch_up"]["error"]
+    assert "sk-live-secret-token-value" not in saved
+
+
+def test_outage_catch_up_stays_off_until_the_config_switch(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with jobs.use_cron_store(tmp_path / "cron"):
+        job = jobs.create_job(prompt="watch", schedule="every 1h", deliver="local")
+        claimed = _park_and_claim(job["id"])
+        assert jobs.mark_job_run(
+            job["id"], False, "Could not resolve host: api.bitwarden.com",
+            expected_fire_owner=claimed["fire_claim"]["by"])
+        assert pending_catch_up_slots(jobs.get_job(job["id"])) == []
+        stored = jobs.get_job(job["id"])
+        mark_pending_catch_up(stored, claimed["_scheduled_instant"], error="dns")
+        jobs.update_job(job["id"], {"pending_catch_up": stored["pending_catch_up"]})
+        dispatched = []
+        ran = run_recovery_check(
+            probes={"dns": _up, "google": _up, "bitwarden": _up, "mattermost": _up},
+            dispatch=lambda j, slot: dispatched.append(slot) or True,
+            force=True,
+        )
+        assert ran == 0
+        assert dispatched == []
+
+
+def test_skip_policy_drops_a_mark_before_recovery(home):
+    job = jobs.create_job(prompt="brief", schedule="0 9 * * *", deliver="local")
+    stored = jobs.get_job(job["id"])
+    mark_pending_catch_up(stored, "2026-12-27T09:00:00+00:00", error="dns")
+    jobs.update_job(job["id"], {"pending_catch_up": stored["pending_catch_up"], "catch_up": "skip"})
+    dispatched = []
+    ran = run_recovery_check(
+        probes={"dns": _up, "google": _up, "bitwarden": _up, "mattermost": _up},
+        dispatch=lambda j, slot: dispatched.append(slot) or True,
+        force=True,
+    )
+    assert ran == 0
+    assert dispatched == []
+    assert pending_catch_up_slots(jobs.get_job(job["id"])) == []
+
+
+def test_recovery_gives_up_after_the_attempt_cap(home):
+    job = jobs.create_job(prompt="brief", schedule="0 9 * * *", deliver="local")
+    stored = jobs.get_job(job["id"])
+    mark_pending_catch_up(stored, "2026-12-27T09:00:00+00:00", error="dns")
+    stored["pending_catch_up"]["attempts"] = MAX_CATCH_UP_ATTEMPTS
+    jobs.update_job(job["id"], {"pending_catch_up": stored["pending_catch_up"]})
+    dispatched = []
+    ran = run_recovery_check(
+        probes={"dns": _up, "google": _up, "bitwarden": _up, "mattermost": _up},
+        dispatch=lambda j, slot: dispatched.append(slot) or True,
+        force=True,
+    )
+    after = jobs.get_job(job["id"])
+    assert ran == 0
+    assert dispatched == []
+    assert pending_catch_up_slots(after) == []
+    assert after["state"] != "paused"
+    assert after.get("enabled", True) is True
+
+
+def test_recovery_expires_a_stale_mark(home):
+    job = jobs.create_job(prompt="brief", schedule="0 9 * * *", deliver="local")
+    stored = jobs.get_job(job["id"])
+    mark_pending_catch_up(stored, "2026-12-27T09:00:00+00:00", error="dns")
+    old = (jobs._hermes_now() - timedelta(hours=25)).isoformat()
+    stored["pending_catch_up"]["marked_at"] = old
+    jobs.update_job(job["id"], {"pending_catch_up": stored["pending_catch_up"]})
+    ran = run_recovery_check(
+        probes={"dns": _up, "google": _up, "bitwarden": _up, "mattermost": _up},
+        dispatch=lambda j, slot: True,
+        force=True,
+    )
+    assert ran == 0
+    assert pending_catch_up_slots(jobs.get_job(job["id"])) == []
+
+
+def test_queue_cap_keeps_the_oldest_slots(home):
+    job = jobs.create_job(prompt="hourly", schedule="every 1h", deliver="local", catch_up="queue")
+    stored = jobs.get_job(job["id"])
+    slots = [f"2026-12-27T{hour:02d}:00:00+00:00" for hour in range(MAX_CATCH_UP_SLOTS + 2)]
+    for slot in slots:
+        mark_pending_catch_up(stored, slot, error="dns")
+    assert pending_catch_up_slots(stored) == slots[:MAX_CATCH_UP_SLOTS]
+
+
+def test_recovery_picks_the_oldest_attempt_first(home):
+    first = jobs.create_job(prompt="a", schedule="0 9 * * *", deliver="local")
+    second = jobs.create_job(prompt="b", schedule="0 10 * * *", deliver="local")
+    for job, slot, marked in (
+        (second, "2026-12-27T10:00:00+00:00", "2026-12-28T12:00:00+00:00"),
+        (first, "2026-12-27T09:00:00+00:00", "2026-12-28T11:00:00+00:00"),
+    ):
+        stored = jobs.get_job(job["id"])
+        mark_pending_catch_up(stored, slot, error="dns")
+        stored["pending_catch_up"]["marked_at"] = marked
+        stored["pending_catch_up"]["next_attempt_at"] = marked
+        jobs.update_job(job["id"], {"pending_catch_up": stored["pending_catch_up"]})
+    dispatched = []
+    run_recovery_check(
+        probes={"dns": _up, "google": _up, "bitwarden": _up, "mattermost": _up},
+        dispatch=lambda j, slot: dispatched.append(j["id"]) or True,
+        force=True,
+    )
+    assert dispatched == [first["id"]]
+
+
+def test_recovery_run_keeps_schedule_and_does_not_count_an_extra_occurrence(home):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    slot = claimed["_scheduled_instant"]
+    assert claimed["fire_claim"]["scheduled_instant"] == slot
+    assert jobs.mark_job_run(
+        job["id"], False, "Network is unreachable",
+        expected_fire_owner=claimed["fire_claim"]["by"])
+    failed = jobs.get_job(job["id"])
+    assert pending_catch_up_slots(failed) == [slot]
+    assert completed_occurrence(failed, slot) is False
+    next_run = failed["next_run_at"]
+    completed = (failed.get("repeat") or {}).get("completed", 0)
+
+    recovered = jobs.claim_job_for_fire(job["id"], return_job=True, catch_up_slot=slot)
+    assert isinstance(recovered, dict)
+    assert jobs.get_job(job["id"])["next_run_at"] == next_run
+    execution = create_execution(job["id"], source="catch_up", scheduled_instant=slot)
+    mark_execution_running(execution["id"])
+    finish_execution(execution["id"], success=True)
+    assert jobs.mark_job_run(
+        job["id"], True, expected_fire_owner=recovered["fire_claim"]["by"],
+        execution_id=execution["id"])
+    after = jobs.get_job(job["id"])
+    assert after["next_run_at"] == next_run
+    assert (after.get("repeat") or {}).get("completed", 0) == completed
+    assert pending_catch_up_slots(after) == []
+    assert completed_occurrence(after, slot) is True
+    assert list_executions(job_id=job["id"])
+
+
+def test_delivery_only_failure_does_not_mark_or_rerun(home):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    assert jobs.mark_job_run(
+        job["id"], True, delivery_error="Mattermost send failed",
+        expected_fire_owner=claimed["fire_claim"]["by"])
+    after = jobs.get_job(job["id"])
+    assert after["last_status"] == "delivery_failed"
+    assert pending_catch_up_slots(after) == []
+
+
+def test_normal_fire_stamps_scheduled_instant(home):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    assert claimed["fire_claim"].get("scheduled_instant")
+    assert claimed.get("_scheduled_instant") == claimed["fire_claim"]["scheduled_instant"]
+
+    parked = claimed["fire_claim"]["scheduled_instant"]
+    jobs.mark_job_run(job["id"], True, expected_fire_owner=claimed["fire_claim"]["by"])
+    stored = jobs.load_jobs()
+    stored[0]["next_run_at"] = parked
+    jobs.save_jobs(stored)
+    due = jobs.get_due_jobs()
+    assert due and due[0]["id"] == job["id"]
+    jobs.advance_next_runs([job["id"]])
+    after_advance = jobs.claim_job_for_fire(job["id"], return_job=True)
+    assert after_advance["fire_claim"]["scheduled_instant"] == parked
+
+
+def test_queued_slots_use_the_job_timezone_and_persist(home):
+    job = jobs.create_job(
+        prompt="hourly", schedule="every 1h", deliver="local",
+        catch_up="queue", timezone="Asia/Tokyo")
+    stored = jobs.load_jobs()
+    stored[0]["next_run_at"] = (jobs._hermes_now() - timedelta(hours=3, seconds=60)).isoformat()
+    jobs.save_jobs(stored)
+    assert jobs.get_due_jobs()
+    persisted = jobs.get_job(job["id"]).get("pending_catch_up")
+    assert isinstance(persisted, dict)
+    assert pending_catch_up_slots(jobs.get_job(job["id"]))
+    first = stored[0]["next_run_at"]
+    assert jobs.compute_next_run(job["schedule"], first, timezone=job) == jobs.compute_next_run(
+        job["schedule"], first, timezone=job["timezone"])
+
+
+def test_mattermost_probe_reads_the_scoped_url(home, monkeypatch):
+    monkeypatch.setattr(
+        recovery_check, "get_scoped_secret",
+        lambda name, default=None, **_kw: "https://mm.example.test" if name == "MATTERMOST_URL" else default)
+    assert _mattermost_url() == "https://mm.example.test"
+
+
+def test_bitwarden_probe_honors_bws_server_url(home, monkeypatch):
+    monkeypatch.setattr(
+        recovery_check, "get_scoped_secret",
+        lambda name, default=None, **_kw: "https://vault.example.test" if name == "BWS_SERVER_URL" else default)
+    host, port = _bitwarden_host()
+    assert host == "vault.example.test"
+    assert port == 443
+
+
+def test_probe_budget_stops_before_a_later_probe(monkeypatch):
+    calls = []
+    clock = {"now": 0.0}
+
+    def _mono():
+        return clock["now"]
+
+    def _slow():
+        calls.append("slow")
+        clock["now"] += 9
+        return True
+
+    def _later():
+        calls.append("later")
+        return True
+
+    monkeypatch.setattr(recovery_check.time, "monotonic", _mono)
+    assert recovery_check.probes_pass({"slow": _slow, "later": _later}, budget=8) is False
+    assert calls == ["slow"]
+
+
+def test_tick_reruns_a_failed_no_agent_script_once_with_the_slot_key(home, monkeypatch):
+    script = home / "scripts" / "catch.py"
+    script.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "home = Path(os.environ['HERMES_HOME'])\n"
+        "log = home / 'runs.txt'\n"
+        "slot = os.environ.get('HERMES_CRON_SLOT_DATE', '')\n"
+        "with log.open('a', encoding='utf-8') as handle:\n"
+        "    handle.write(slot + '\\n')\n"
+        "flag = home / 'fail-once'\n"
+        "if flag.exists():\n"
+        "    flag.unlink()\n"
+        "    sys.stderr.write('Could not resolve host: mattermost.local\\n')\n"
+        "    sys.exit(1)\n"
+        "print('ok')\n",
+        encoding="utf-8")
+    (home / "fail-once").write_text("1", encoding="utf-8")
+    monkeypatch.setattr(scheduler, "_hermes_home", home)
+    monkeypatch.setattr(scheduler, "_sweep_mcp_orphans", lambda: None)
+    monkeypatch.setattr(recovery_check, "probes_pass", lambda *_a, **_k: True)
+    scheduler._running_job_ids.clear()
+
+    job = jobs.create_job(
+        prompt=None, schedule="every 1h", name="script", script="catch.py",
+        no_agent=True, deliver="local")
+    parked = (jobs._hermes_now() - timedelta(seconds=5)).replace(microsecond=0).isoformat()
+    stored = jobs.load_jobs()
+    stored[0]["next_run_at"] = parked
+    jobs.save_jobs(stored)
+
+    assert scheduler.tick(verbose=False, headless=True) == 1
+    failed = jobs.get_job(job["id"])
+    assert failed["last_status"] == "error"
+    owed = pending_catch_up_slots(failed)
+    assert owed
+    next_run = failed["next_run_at"]
+
+    assert scheduler.tick(verbose=False, headless=True) == 1
+    recovered = jobs.get_job(job["id"])
+    assert recovered["last_status"] == "ok"
+    assert pending_catch_up_slots(recovered) == []
+    assert recovered["next_run_at"] == next_run
+    lines = (home / "runs.txt").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert lines[1]
+
+    assert scheduler.tick(verbose=False, headless=True) == 0
+    assert (home / "runs.txt").read_text(encoding="utf-8").splitlines() == lines

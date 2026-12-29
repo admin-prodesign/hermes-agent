@@ -41,7 +41,9 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   dependency (DNS, network, refused, timeout, gog/bws/Mattermost unreachable) records
   `pending_catch_up` (`cron/dependency_outage.py`); `cron/recovery_check.py` probes those
   dependencies every few minutes and dispatches owed slots one at a time through the normal
-  claim and executions ledger. Jobs that fire fewer than twice a day are never paused for this.
+  claim and executions ledger. The feature stays off until `cron.catch_up_outage` is true.
+  Jobs that fire fewer than twice a day are never paused for this, and a paused job is never
+  unpaused. Recovery is bounded (five attempts, 24h expiry, queue cap 8) and never pauses.
 - **A pinned `timezone` owns the whole path, not just the compute.** `compute_next_run` resolves
   *job pin → profile zone*, and every `next_run_at` write site must pass the pin (`cron/jobs.py`
   call sites, `quota_hold.plan_hold`, `unreachable_retry.will_retry`, `extra_fire.settle`); one missed site is a burst

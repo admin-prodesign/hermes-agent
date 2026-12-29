@@ -1432,7 +1432,20 @@ hermes cron edit <job> --catch-up queue                             # run each o
 - `queue`: run each missed or failed slot and pass its slot date (`HERMES_CRON_SLOT_DATE`) or ISO week key (`HERMES_CRON_SLOT_WEEK`) to the job.
 - `skip`: drop late runs and wait for the next slot.
 
-A run that fails because DNS, the network, Google (`gog`), Bitwarden (`bws`) or Mattermost cannot be reached is marked pending instead of being dropped after the alert. A recovery check every few minutes re-runs pending jobs one at a time once those dependencies answer. Ordinary script errors are not marked. Jobs that fire fewer than twice a day are never paused for this.
+Outage catch-up is off until you turn it on, so per-job `catch_up` policies can be set first:
+
+```yaml
+cron:
+  catch_up_outage: true   # default: false
+```
+
+Or run `hermes config set cron.catch_up_outage true`. While it is off, a dependency failure is not marked and recovery does not re-run anything, so enabling it later does not replay a backlog from the off period.
+
+With it on, a run that fails because DNS, the network, Google (`gog`), Bitwarden (`bws`) or Mattermost cannot be reached is marked pending instead of being dropped after the alert. A recovery check every few minutes re-runs pending jobs one at a time once those dependencies answer. Ordinary script errors are not marked. Jobs that fire fewer than twice a day are never paused for this, and a paused job stays paused. Recovery gives up after five attempts or 24 hours, logs a warning, and leaves the job scheduled.
+
+The recovery run sets `HERMES_CRON_SCHEDULED_INSTANT`, `HERMES_CRON_SLOT_DATE` and `HERMES_CRON_SLOT_WEEK` for the owed slot. Existing scripts do not read those variables until they are updated; a script that stamps "today" still uses the wall clock. If a script already posted and then failed on a later network call, the catch-up run can repeat that side effect unless the script's own date or week stamp refuses the duplicate.
+
+If the job itself succeeded and only delivery failed, the job is not re-run. The delivery queue retries the send.
 
 (`cronjob_manage` takes `catch_up: true|false|once|queue|skip`; the Desktop job editor has the same choice as
 **Missed runs**: *Use the default*, *Run once when back*, *Run each owed slot*, *Skip them*.) Without it, recurring jobs
