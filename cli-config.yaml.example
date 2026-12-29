@@ -1189,8 +1189,10 @@ hosted_rooms:
 #         # Scoped turns use Mattermost toolsets unless platform_toolsets.api_server
 #         # is set, keep session_search on that employee's portal sessions, hide
 #         # those portal sessions from unmarked recall, and do not read or write
-#         # profile memory or create cron jobs. Terminal and file tools stay
-#         # bounded only by the profile toolsets.
+#         # profile memory or create cron jobs. Unresolved-row refusal applies
+#         # to api_server turns and bound portal callers; unmarked Mattermost,
+#         # cron, and CLI turns keep normal behavior. Terminal and file tools
+#         # stay bounded only by the profile toolsets.
 #         # pd_one_policy_bridge: true
 #         # pd_one_hermes_policy_root: /home/prodesign/.hermes/profiles/pdone
 #         # pd_one_policy_cache_users: /home/prodesign/.hermes/profiles/pdone/policy-cache/mattermost/users

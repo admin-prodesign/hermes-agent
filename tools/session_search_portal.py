@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from gateway.platforms.api_server_portal_identity import current_caller
+from gateway.session_context import get_session_env
 from hermes_cli.config_backend import ConfigIgnoredError
 from hermes_cli.config_effective import load_user_config_effective
 from hermes_constants import get_hermes_home
@@ -114,13 +115,8 @@ def portal_owner_scope(employee_id: str) -> Iterator[None]:
         _carried_owner.reset(token)
 
 
-def profile_scoping_on() -> bool:
-    """True when this profile requires portal caller identity. Unreadable config is not scoping."""
-    path = Path(get_hermes_home()) / "config.yaml"
-    try:
-        raw = load_user_config_effective(path, fail_closed=True, backup=False)
-    except (OSError, ConfigIgnoredError, ValueError, YAMLError):
-        return False
+def config_scoping_on(raw: Any) -> bool:
+    """True when *raw* requires portal caller identity."""
     if not isinstance(raw, dict):
         return False
     platforms = raw.get("platforms")
@@ -142,6 +138,16 @@ def profile_scoping_on() -> bool:
     return False
 
 
+def profile_scoping_on() -> bool:
+    """True when this profile requires portal caller identity. Unreadable config is not scoping."""
+    path = Path(get_hermes_home()) / "config.yaml"
+    try:
+        raw = load_user_config_effective(path, fail_closed=True, backup=False)
+    except (OSError, ConfigIgnoredError, ValueError, YAMLError):
+        return False
+    return config_scoping_on(raw)
+
+
 def resolve_recall_employee(persistence: Any, session_id: Optional[str]) -> str:
     """Owner for this search: stored marker, remembered child, else the in-process carry."""
     stored = employee_for_session(persistence, session_id) if persistence is not None and session_id else ""
@@ -149,14 +155,21 @@ def resolve_recall_employee(persistence: Any, session_id: Optional[str]) -> str:
 
 
 def recall_must_refuse(persistence: Any, session_id: Optional[str]) -> bool:
-    """Scoped caller or profile, and the current row or store cannot prove the owner."""
+    """Refuse unresolved recall only for an api_server turn or a bound portal caller."""
     if carried_portal_owner() or remembered_session_owner(session_id):
         return False
-    if not (profile_scoping_on() or _bound_caller_present()):
+    if not _unresolved_recall_applies():
         return False
     if persistence is None or session_row_missing(persistence, session_id):
         return True
     return False
+
+
+def _unresolved_recall_applies() -> bool:
+    if _bound_caller_present():
+        return True
+    platform = get_session_env("HERMES_SESSION_PLATFORM").strip().lower()
+    return platform == "api_server" and profile_scoping_on()
 
 
 def _bound_caller_present() -> bool:

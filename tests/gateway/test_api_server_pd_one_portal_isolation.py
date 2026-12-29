@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
@@ -890,3 +891,58 @@ async def test_scoped_missing_row_uses_bound_caller_or_refuses(policy_root, monk
     assert memory_manager is None
     assert "memory" not in toolsets
     assert "cronjob" not in toolsets
+
+
+def _fresh_turn_agent(*, platform_key, user_config, session_id, persistence, enabled_toolsets, monkeypatch):
+    from gateway import session_policy
+    from gateway.platforms.api_server_portal_identity import restore_caller
+    from gateway.session_execution import GatewaySessionAgentMixin
+
+    monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: None)
+    restore_caller(None)
+    turn = GatewaySessionAgentMixin.__new__(GatewaySessionAgentMixin)
+    turn._runner = SimpleNamespace(
+        persistence=persistence, _prefill_messages=None, _refresh_fallback_model=lambda: None)
+    turn._ctx = SimpleNamespace(
+        source=SimpleNamespace(
+            chat_id="chat", user_id="u", user_id_alt=None, user_name=None, chat_name=None,
+            chat_type="dm", thread_id=None),
+        user_config=user_config, enabled_toolsets=list(enabled_toolsets), disabled_toolsets=None,
+        session_id=session_id, session_key="k", AIAgent=lambda **kw: SimpleNamespace(**kw))
+    return turn._build_fresh_agent({"model": "m", "runtime": {}}, platform_key, None, 1, None, {}, False)
+
+
+def test_scoped_mattermost_missing_row_keeps_normal_agent(monkeypatch):
+    (get_hermes_home() / "config.yaml").write_text(
+        "platforms:\n  api_server:\n    require_caller_identity: true\n", encoding="utf-8")
+    config = {
+        "platforms": {"api_server": {"require_caller_identity": True}},
+        "platform_toolsets": {"mattermost": ["terminal", "memory", "cronjob", "session_search"]},
+    }
+    toolsets = ["terminal", "memory", "cronjob", "session_search"]
+    missing = _fresh_turn_agent(
+        platform_key="mattermost", user_config=config, session_id="fresh-mm",
+        persistence=None, enabled_toolsets=toolsets, monkeypatch=monkeypatch)
+    assert missing.enabled_toolsets == toolsets
+    assert missing.skip_memory is False
+
+    from persistence_assembly import open_persistence, profile_scope
+    home = get_hermes_home()
+    with open_persistence(profile_scope(home=home), eager=True) as store:
+        unknown = _fresh_turn_agent(
+            platform_key="mattermost", user_config=config, session_id="missing-mm",
+            persistence=store, enabled_toolsets=toolsets, monkeypatch=monkeypatch)
+    assert unknown.enabled_toolsets == toolsets
+    assert unknown.skip_memory is False
+
+
+def test_scoped_api_server_unresolved_agent_is_refused(monkeypatch):
+    from gateway.platforms.api_server_portal_identity import PortalTurnRefused
+
+    (get_hermes_home() / "config.yaml").write_text(
+        "platforms:\n  api_server:\n    require_caller_identity: true\n", encoding="utf-8")
+    config = {"platforms": {"api_server": {"require_caller_identity": True}}}
+    with pytest.raises(PortalTurnRefused):
+        _fresh_turn_agent(
+            platform_key="api_server", user_config=config, session_id="missing-api",
+            persistence=None, enabled_toolsets=["terminal"], monkeypatch=monkeypatch)

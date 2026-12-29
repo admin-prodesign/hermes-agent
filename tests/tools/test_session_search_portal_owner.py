@@ -225,8 +225,32 @@ def test_cross_profile_read_hides_portal_sessions(tmp_path, monkeypatch):
     assert read_plain.get("success") is not False
 
 
-def test_scoped_missing_row_refuses_recall(db):
+def test_scoped_missing_row_refuses_recall(db, monkeypatch):
     (get_hermes_home() / "config.yaml").write_text(
         "platforms:\n  api_server:\n    require_caller_identity: true\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
     refused = _payload(_search(db, query="quartz", limit=10, current_session_id="missing-child"))
     assert refused.get("success") is False
+
+
+@pytest.mark.parametrize("platform, current", [
+    ("mattermost", None),
+    ("mattermost", "missing-mm"),
+    ("cron", None),
+    ("cron", "missing-cron"),
+])
+def test_scoped_unmarked_search_without_a_row_hides_portal_sessions(db, monkeypatch, platform, current):
+    (get_hermes_home() / "config.yaml").write_text(
+        "platforms:\n  api_server:\n    require_caller_identity: true\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", platform)
+    search = _payload(_search(db, query="quartz", limit=10, current_session_id=current))
+    browse = _payload(_search(db, limit=10, current_session_id=current))
+    found = {row["session_id"] for row in search.get("results", [])}
+    browsed = {row["session_id"] for row in browse.get("results", [])}
+    assert search.get("success") is not False
+    assert browse.get("success") is not False
+    assert "alice-mm" in found
+    assert "alice-portal" not in found
+    assert "bob-portal" not in found
+    assert "alice-portal" not in browsed
+    assert "bob-portal" not in browsed

@@ -31,7 +31,7 @@ from hermes_cli.config import cfg_get
 from hermes_cli.config_effective import load_user_config_effective
 from hermes_cli.mcp_startup import wait_for_boot_mcp_discovery
 from tools.session_search_portal import (
-    carried_portal_owner, employee_for_session, profile_scoping_on, remember_session_owner,
+    carried_portal_owner, config_scoping_on, employee_for_session, remember_session_owner,
     session_row_missing)
 from tools.user_device.descriptor import device_fingerprint, user_device_build_scope
 from utils import is_truthy_value
@@ -229,7 +229,8 @@ class GatewaySessionAgentMixin:
             employee = employee_for_session(persistence, ctx.session_id)
         caller = current_caller()
         unresolved = persistence is None or session_row_missing(persistence, ctx.session_id)
-        if employee or ((profile_scoping_on() or caller is not None) and unresolved):
+        scoped_api = str(platform_key or "").strip().lower() == "api_server" and config_scoping_on(ctx.user_config)
+        if employee or ((scoped_api or caller is not None) and unresolved):
             if not employee and caller is None:
                 raise PortalTurnRefused("portal session owner could not be resolved")
             if not employee and caller is not None:
