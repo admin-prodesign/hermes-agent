@@ -8,10 +8,20 @@ from typing import Any
 
 from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
 from gateway.platforms.api_server_portal_identity import artifact_session_id_for, current_caller
-from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
+from gateway.portal_turn_scope import (
+    PortalScopeMissing, active_portal_scope, current_portal_turn_scope)
 from gateway.session_context import get_session_env
 from persistence_assembly import open_persistence, profile_scope
 from tools.registry import registry
+
+__all__ = [
+    "current_portal_turn_scope",
+    "portal_artifact_edit",
+    "portal_artifact_list",
+    "portal_artifact_read",
+    "portal_artifact_tools_available",
+    "portal_artifact_write",
+]
 
 _ALLOWED_SUFFIXES = frozenset({".md", ".html", ".csv", ".json", ".txt"})
 _MAX_FILE_BYTES = 256 * 1024

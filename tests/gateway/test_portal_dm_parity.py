@@ -258,7 +258,7 @@ def test_parity_confines_browser_vision_and_local_mcp_paths(tmp_path, monkeypatc
         omitted = {}
         assert confine_tool_call(
             "mcp__pdone_safe_ops__pd_one_xlsx_workbook_inspect", omitted) is None
-        assert omitted["input_paths"]
+        assert "input_paths" not in omitted
     finally:
         reset_portal_turn_scope()
         store.close()

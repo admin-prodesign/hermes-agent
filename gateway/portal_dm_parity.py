@@ -25,6 +25,7 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 _EXECUTION_TOOLS = frozenset({
     "terminal", "process", "process_manage", "execute_code",
     "cronjob", "cronjob_manage", "computer_use",
+    "browser_exec", "browser_cdp", "browser_dialog", "browser_vault",
 })
 _BLOCKED_MCP_SERVERS = frozenset({
     "blender", "freecad_spkane", "freecad_neka", "craft-anything",
@@ -123,29 +124,11 @@ def sender_is_admin(user_id: str) -> bool:
     return bool((roles | scopes) & _ADMIN_ROLES)
 
 
-_LOCAL_PATH_MCP = frozenset({
-    "pd_one_local_file_search", "pd_one_legacy_xls_inspect", "pd_one_xlsx_workbook_inspect",
-    "pd_one_office_docprops_inspect", "pd_one_office_visual_qa", "pd_one_doc_extract",
-    "pd_one_office_file_ops", "pd_one_pptx_inspect", "pd_one_artifact_base64_encode",
-    "pd_one_local_artifact_copy", "pd_one_json_artifact_inspect", "pd_one_video_frame_sample",
-    "pd_one_svg_artifact_inspect", "pd_one_svg_embed_image", "pd_one_3mf_slicer_inspect",
-    "pd_one_office_convert_to_pdf", "pd_one_step_geometry_inspect",
-    "pd_one_step_printability_analyze", "pd_one_docx_inspect", "pd_one_docx_body_xml_inspect",
-    "pd_one_docx_table_structure", "pd_one_docx_layout_patch", "pd_one_docx_table_search",
-    "pd_one_doc_detect_format", "pd_one_doc_build_artifact", "pd_one_json_html_artifact_build",
-    "pd_one_office_html_to_docx", "pd_one_pptx", "pd_one_pptx_company_convert",
-    "pd_one_pptx_from_template", "call_function_twin",
-})
 _BLOCKED_TOOLSETS = frozenset({
     "blender", "freecad_spkane", "freecad_neka", "craft-anything", "craft_anything",
     "cad_report", "mcp-blender", "mcp-freecad_spkane", "mcp-freecad_neka",
     "mcp-craft-anything", "mcp-craft_anything", "mcp-cad_report", "memory", "honcho",
 })
-
-
-def local_path_mcp_tool(name: str) -> bool:
-    """True when a company MCP tool reads or writes a local path."""
-    return str(name or "").strip() in _LOCAL_PATH_MCP
 
 
 def parity_toolsets(user_config: dict[str, Any], user_id: str) -> list[str]:
@@ -190,7 +173,7 @@ def parity_tool_refusal(tool_name: str, agent: Any = None) -> Optional[str]:
     if server in _BLOCKED_MCP_SERVERS and not admin:
         return f"{name} is not available to this portal sender"
     tool = bare.split("__")[-1] if bare.startswith("mcp__") else bare
-    if tool in _EXECUTION_TOOLS or bare in _EXECUTION_TOOLS:
+    if tool in _EXECUTION_TOOLS or bare in _EXECUTION_TOOLS or tool.startswith("browser_"):
         if tool in {"cronjob", "cronjob_manage"} or bare in {"cronjob", "cronjob_manage"}:
             return "cron is not available on a portal turn"
         if not admin:

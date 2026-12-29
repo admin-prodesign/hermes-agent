@@ -1,9 +1,10 @@
 """File and URL confinement for a non-admin parity portal turn.
 
 Path parameters come from the tool classification, then from the schema.
-Omitted paths default to the session artifact root. Relative paths resolve
-there. Every list element is checked. Arguments are rewritten to the resolved
-path. URLs must be http or https to a public address after resolution.
+An omitted path is left alone unless the tool's own default searches or writes
+outside the session roots. Relative paths resolve in the artifact root. Every
+list element is checked. A supplied path must also sit under a root that tool
+accepts. URLs must be http or https to a public address after resolution.
 """
 
 from __future__ import annotations
@@ -17,11 +18,12 @@ from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from agent.skill_utils import get_all_skills_dirs
+from hermes_constants import get_hermes_home
 from gateway.portal_dm_parity import sender_is_admin, shared_read_roots
 from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
 from tools.pd_one_safe_ops_class import (
-    BUILTIN_NON_PATHS, BUILTIN_PATHS, CONFINED_PATHS, bare_tool_name, mcp_server_name,
-    safe_ops_class)
+    BUILTIN_NON_PATHS, BUILTIN_PATHS, CONFINED_PATHS, OMITTED_PATH_DEFAULTS,
+    bare_tool_name, mcp_server_name, safe_ops_class, tool_path_roots)
 from tools.portal_mcp_identity import schema_properties
 
 _WRITE_TOOLS = frozenset({"write_file", "patch", "skill_manage"})
@@ -45,18 +47,35 @@ def confine_tool_call(tool_name: str, args: Any, schema: Any = None, agent: Any 
     url_refusal = _urls_refusal(name, payload)
     if url_refusal:
         return url_refusal
+    pattern_refusal = _shared_pattern_refusal(name, payload)
+    if pattern_refusal:
+        return pattern_refusal
     keys = _path_keys(name, schema, payload)
     if not keys:
         return None
     write = name in _WRITE_TOOLS or bare_tool_name(name) in _WRITE_TOOLS
+    bare = bare_tool_name(name)
     for key in keys:
         if key not in payload or payload.get(key) in (None, "", []):
-            root = str(Path(scope.artifact_root).resolve())
-            payload[key] = [root] if key in _LIST_PATH_KEYS else root
-        refusal = _rewrite_value(payload, key, write=write or _write_key(key), scope=scope)
+            supplied = _omitted_default(name, bare, key, scope)
+            if supplied is None:
+                continue
+            payload[key] = supplied
+        refusal = _rewrite_value(
+            payload, key, write=write or _write_key(key), scope=scope, tool=bare)
         if refusal:
             return refusal
     return None
+
+
+def _omitted_default(name: str, bare: str, key: str, scope: Any) -> Any:
+    kind = OMITTED_PATH_DEFAULTS.get((name, key)) or OMITTED_PATH_DEFAULTS.get((bare, key))
+    if kind is None:
+        return None
+    root = str(Path(scope.artifact_root).resolve())
+    if kind == "artifact_dir_list":
+        return [root]
+    return root
 
 
 def path_refusal(raw: str, *, write: bool, scope: Any) -> Optional[str]:
@@ -103,22 +122,28 @@ def public_url_refusal(url: str) -> Optional[str]:
 
 def _path_keys(name: str, schema: Any, payload: dict[str, Any]) -> tuple[str, ...]:
     bare = bare_tool_name(name)
+    declared = schema_properties(schema)
     if bare in CONFINED_PATHS:
-        return CONFINED_PATHS[bare]
-    if name in BUILTIN_PATHS or bare in BUILTIN_PATHS:
-        return BUILTIN_PATHS.get(name) or BUILTIN_PATHS[bare]
-    if mcp_server_name(name) == "pdone_safe_ops" and safe_ops_class(bare) == "open":
-        return ()
+        keys = CONFINED_PATHS[bare]
+    elif name in BUILTIN_PATHS or bare in BUILTIN_PATHS:
+        keys = BUILTIN_PATHS.get(name) or BUILTIN_PATHS[bare]
+    else:
+        keys = ()
     skipped = set(BUILTIN_NON_PATHS.get(name) or BUILTIN_NON_PATHS.get(bare) or ())
-    props = schema_properties(schema)
-    found = []
-    for key in props or payload:
-        lowered = str(key).lower()
-        if str(key) in skipped or lowered in _URL_KEYS:
+    if keys:
+        selected = list(keys if not declared else tuple(
+            key for key in keys if key in declared or key in payload))
+    elif mcp_server_name(name) == "pdone_safe_ops" and safe_ops_class(bare) == "open":
+        return ()
+    else:
+        selected = []
+    for key in list(payload) + list(declared):
+        text = str(key)
+        if text in selected or text in skipped or text.lower() in _URL_KEYS:
             continue
-        if any(hint in lowered for hint in _PATH_NAME_HINTS):
-            found.append(str(key))
-    return tuple(found)
+        if any(hint in text.lower() for hint in _PATH_NAME_HINTS):
+            selected.append(text)
+    return tuple(selected)
 
 
 def _write_key(key: str) -> bool:
@@ -126,7 +151,9 @@ def _write_key(key: str) -> bool:
     return lowered.startswith("output") or lowered in {"output_path", "output_dir", "artifacts_dir", "destination"}
 
 
-def _rewrite_value(payload: dict[str, Any], key: str, *, write: bool, scope: Any) -> Optional[str]:
+def _rewrite_value(
+    payload: dict[str, Any], key: str, *, write: bool, scope: Any, tool: str,
+) -> Optional[str]:
     value = payload.get(key)
     if isinstance(value, list):
         rewritten = []
@@ -134,26 +161,26 @@ def _rewrite_value(payload: dict[str, Any], key: str, *, write: bool, scope: Any
             if isinstance(item, list):
                 nested = []
                 for part in item:
-                    resolved, refusal = _one(part, write=write, scope=scope)
+                    resolved, refusal = _one(part, write=write, scope=scope, tool=tool, key=key)
                     if refusal:
                         return refusal
                     nested.append(resolved)
                 rewritten.append(nested)
                 continue
-            resolved, refusal = _one(item, write=write, scope=scope)
+            resolved, refusal = _one(item, write=write, scope=scope, tool=tool, key=key)
             if refusal:
                 return refusal
             rewritten.append(resolved)
         payload[key] = rewritten
         return None
-    resolved, refusal = _one(value, write=write, scope=scope)
+    resolved, refusal = _one(value, write=write, scope=scope, tool=tool, key=key)
     if refusal:
         return refusal
     payload[key] = resolved
     return None
 
 
-def _one(value: Any, *, write: bool, scope: Any) -> tuple[str, Optional[str]]:
+def _one(value: Any, *, write: bool, scope: Any, tool: str, key: str) -> tuple[str, Optional[str]]:
     text = str(value or "").strip()
     if text.lower().startswith("data:"):
         return text, None
@@ -164,7 +191,31 @@ def _one(value: Any, *, write: bool, scope: Any) -> tuple[str, Optional[str]]:
             refusal = public_url_refusal(text)
             return text, refusal
     resolved, refusal = _resolve_allowed(text, write=write, scope=scope)
-    return (str(resolved) if resolved is not None else text), refusal
+    if refusal or resolved is None:
+        return text, refusal
+    tool_refusal = _tool_root_refusal(resolved, tool, key)
+    if tool_refusal:
+        return text, tool_refusal
+    return str(resolved), None
+
+
+def _tool_root_refusal(path: Path, tool: str, key: str) -> Optional[str]:
+    roots = tool_path_roots(tool, key)
+    if not roots:
+        return None
+    profile = _profile_root()
+    for relative in roots:
+        try:
+            if _inside(path, (profile / relative).resolve()):
+                return None
+        except OSError:
+            continue
+    return "path is not available on this portal turn"
+
+
+def _profile_root() -> Path:
+    """Served home. Session artifacts and scratch live under this directory."""
+    return Path(get_hermes_home())
 
 
 def _resolve_allowed(raw: str, *, write: bool, scope: Any) -> tuple[Optional[Path], Optional[str]]:
@@ -224,6 +275,17 @@ def _admin_isolation_refusal(payload: dict[str, Any], scope: Any, name: str, sch
     return None
 
 
+def _shared_pattern_refusal(name: str, payload: dict[str, Any]) -> Optional[str]:
+    """Pattern search walks shared profile roots even when paths are confined."""
+    if bare_tool_name(name) != "pd_one_local_file_search":
+        return None
+    patterns = payload.get("patterns")
+    values = patterns if isinstance(patterns, list) else [patterns]
+    if any(str(item or "").strip() for item in values):
+        return "shared profile search is not available on this portal turn"
+    return None
+
+
 def _urls_refusal(name: str, payload: dict[str, Any]) -> Optional[str]:
     browser = name.startswith("browser_") or name in {"browser_exec", "browser_cdp", "web_extract", "web_search"}
     for key, value in payload.items():
@@ -235,7 +297,11 @@ def _urls_refusal(name: str, payload: dict[str, Any]) -> Optional[str]:
             lowered = text.lower()
             if lowered.startswith("file:"):
                 return "file URLs are not available on this portal turn"
-            if key in _URL_KEYS or browser and lowered.startswith(("http://", "https://")):
+            if (
+                key in _URL_KEYS
+                or lowered.startswith(("http://", "https://"))
+                or browser and lowered.startswith(("http://", "https://"))
+            ):
                 refusal = public_url_refusal(text)
                 if refusal:
                     return refusal
