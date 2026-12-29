@@ -80,7 +80,6 @@ REFUSED_NON_ADMIN: frozenset[str] = frozenset({
     "pd_one_mattermost_channel_member_add",
     "pd_one_mattermost_thread_move",
     "pd_one_appsheet_hr_employee_patch",
-    "appsheet_record_ops",
     "pd_one_hermes_result_messages_summary",
     "pd_one_local_artifact_copy",
     "pd_one_office_deb_contents",
@@ -141,6 +140,7 @@ OPEN_TOOLS: frozenset[str] = frozenset({
     "pd_one_portal_module_change_authorize",
     "pd_one_work_manual_change_authorize",
     "pd_one_appsheet_row_get",
+    "appsheet_record_ops",
 })
 
 # Caller identity the Hermes process overwrites when the schema declares it.

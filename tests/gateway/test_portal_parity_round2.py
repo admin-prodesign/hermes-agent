@@ -224,7 +224,6 @@ def test_unfiltered_ticket_list_and_shared_writes_are_refused(tmp_path, monkeypa
             "pd_one_item_number_historical_sample_summary",
             "pd_one_dangerous_command_audit",
             "pd_one_appsheet_hr_employee_patch",
-            "appsheet_record_ops",
             "pd_one_appsheet_table_probe",
             "pd_one_appsheet_user_access",
             "pd_one_user_process_snapshot",

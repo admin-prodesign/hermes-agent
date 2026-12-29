@@ -8,10 +8,16 @@ real Mattermost DM. A channel id that is merely an action target is left alone.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, Optional
 
+from gateway.platforms.api_server_portal_identity import (
+    load_portal_settings_from_config, load_user_policy)
 from gateway.portal_pdapp_bridge import ensure_portal_anchor, ticket_belongs_to
 from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
+from hermes_cli.config import load_config
+from hermes_constants import get_hermes_home
 from tools.pd_one_safe_ops_class import (
     CONTEXT_CHANNEL_TOOLS, IDENTITY_PARAMS, ORIGIN_PARAMS, TICKET_PARAMS,
     UNVERIFIED_CLAIM_PARAMS, bare_tool_name, mcp_server_name)
@@ -46,7 +52,11 @@ def bind_mcp_identity(
     if not user_id:
         return args, "portal turn has no Mattermost identity"
     props = schema_properties(schema)
-    rewritten = _identity_fields(dict(args), props, user_id, bare_tool_name(tool_name))
+    bare = bare_tool_name(tool_name)
+    rewritten = _identity_fields(dict(args), props, user_id, bare)
+    refusal = _appsheet_requester_refusal(rewritten, props, bare, user_id)
+    if refusal:
+        return rewritten, refusal
     refusal = _claim_or_ticket_refusal(rewritten, props, user_id)
     if refusal:
         return rewritten, refusal
@@ -62,6 +72,62 @@ def _identity_fields(rewritten: dict[str, Any], props: dict[str, Any], user_id: 
     if bare in _CALLER_USERNAME_TOOLS and "username" in props:
         rewritten.pop("username", None)
     return rewritten
+
+
+def _appsheet_requester_refusal(
+    rewritten: dict[str, Any], props: dict[str, Any], bare: str, user_id: str,
+) -> Optional[str]:
+    """Stamp Case requester fields from the bound policy record."""
+    if bare != "appsheet_record_ops":
+        return None
+    if "requester_person_id" not in props or "requester_email" not in props:
+        return "AppSheet requester mapping is not available on this portal turn"
+    person_id, email = _policy_appsheet_requester(user_id)
+    if not person_id or not email:
+        return "AppSheet requester mapping is not available on this portal turn"
+    rewritten["requester_person_id"] = person_id
+    rewritten["requester_email"] = email
+    return None
+
+
+def _policy_appsheet_requester(user_id: str) -> tuple[str, str]:
+    """PersonID and company email from the bound Mattermost policy record."""
+    try:
+        loaded = load_config()
+        settings = load_portal_settings_from_config(loaded if isinstance(loaded, dict) else {})
+        policy = load_user_policy(settings, user_id)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        policy = {}
+    if not policy.get("found"):
+        policy = _policy_file(user_id)
+    raw_identity = policy.get("identity")
+    identity = raw_identity if isinstance(raw_identity, dict) else {}
+    raw_appsheet = policy.get("appsheet")
+    appsheet = raw_appsheet if isinstance(raw_appsheet, dict) else {}
+    person_id = str(
+        identity.get("appsheetPersonId")
+        or policy.get("appsheetPersonId")
+        or appsheet.get("PersonID")
+        or ""
+    ).strip()
+    email = str(
+        policy.get("mattermostEmail")
+        or policy.get("companyEmail")
+        or appsheet.get("Company Email")
+        or ""
+    ).strip()
+    if "@" not in email:
+        email = ""
+    return person_id, email
+
+
+def _policy_file(user_id: str) -> dict[str, Any]:
+    path = Path(get_hermes_home()) / "policy-cache" / "mattermost" / "users" / f"{user_id}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _claim_or_ticket_refusal(rewritten: dict[str, Any], props: dict[str, Any], user_id: str) -> Optional[str]:

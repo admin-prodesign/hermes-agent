@@ -173,6 +173,8 @@ def parity_tool_refusal(tool_name: str, agent: Any = None) -> Optional[str]:
     if server in _BLOCKED_MCP_SERVERS and not admin:
         return f"{name} is not available to this portal sender"
     tool = bare.split("__")[-1] if bare.startswith("mcp__") else bare
+    if tool.startswith("kanban_") or bare.startswith("kanban_"):
+        return "kanban is not available on a portal turn"
     if tool in _EXECUTION_TOOLS or bare in _EXECUTION_TOOLS or tool.startswith("browser_"):
         if tool in {"cronjob", "cronjob_manage"} or bare in {"cronjob", "cronjob_manage"}:
             return "cron is not available on a portal turn"
@@ -193,8 +195,10 @@ def parity_turn_instruction(artifact_root: Path, scratch_root: Path) -> str:
     return (
         "[PD One portal DM parity]\n"
         "This chat is the employee's Mattermost DM with PD One. "
-        "Write session files under the artifact directory "
-        f"{artifact_root} or the session scratch directory {scratch_root}. "
+        "Write finished files into the artifact directory "
+        f"{artifact_root}. Files left in the session scratch directory "
+        f"{scratch_root} do not appear as artifacts. "
+        "Use scratch only for temporary files. "
         "Do not read another employee's files, secrets, or host config."
     )
 
