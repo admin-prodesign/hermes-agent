@@ -690,7 +690,7 @@ def _select_tool_names(enabled_toolsets: Optional[list[str]], disabled_toolsets:
         _apply_toolset_selection(tools, enabled, quiet_mode, disable=False)
     else:
         for ts_name in get_all_toolsets():
-            if ts_name not in TOOLSET_SESSION_PLATFORMS:
+            if ts_name not in TOOLSET_SESSION_PLATFORMS and ts_name not in _PORTAL_TOOLSETS:
                 tools.update(resolve_toolset(ts_name))
     # Disabled toolsets are always subtracted LAST, so a tool in a disabled
     # toolset is stripped even when a composite (hermes-cli) re-enables it.
@@ -766,7 +766,10 @@ _DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_
 # ``context_engine`` carries the tools of the engine chosen in ``context.engine`` and is on whenever a
 # plugin engine is (see _get_platform_tools); ``discord``/``discord_admin`` serve the Discord adapter's
 # own sessions. ``hermes tools``, the dashboard/Desktop toolset list and enable/disable leave them out.
-UNLISTED_TOOLSETS = frozenset({"context_engine", "discord", "discord_admin"})
+UNLISTED_TOOLSETS = frozenset({
+    "context_engine", "discord", "discord_admin", "portal_artifacts", "portal_company_reads",
+})
+_PORTAL_TOOLSETS = frozenset({"portal_artifacts", "portal_company_reads"})
 
 
 def _xai_credentials_present() -> bool:

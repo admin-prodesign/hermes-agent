@@ -83,3 +83,25 @@ def test_artifact_tools_use_the_marker_artifact_root(tmp_path, monkeypatch):
         clear_portal_allowlist()
 
 
+def test_explicit_narrowing_refuses_dispatch_and_portal_toolsets_stay_unlisted():
+    from tools.toolsets import UNLISTED_TOOLSETS, _get_platform_tools, resolve_toolset
+
+    config = {"platform_toolsets": {"api_server": ["web"]}}
+    activate_portal_allowlist(config)
+    from gateway.portal_turn_scope import narrowed_portal_allowlist
+    from tools.portal_allowlist import _active
+    _active.set(narrowed_portal_allowlist(config))
+    try:
+        refused = json.loads(handle_function_call("portal_artifact_write", {"path": "a.md", "content": "x"}))
+        assert "not available on a scoped portal turn" in str(refused.get("error") or refused)
+        assert "portal_artifact_write" not in narrowed_portal_allowlist(config)
+    finally:
+        clear_portal_allowlist()
+    assert "portal_artifacts" in UNLISTED_TOOLSETS
+    assert "portal_company_reads" in UNLISTED_TOOLSETS
+    mattermost = _get_platform_tools({}, "mattermost")
+    assert "portal_artifacts" not in mattermost
+    assert "portal_artifact_write" not in resolve_toolset("hermes-mattermost")
+    assert "portal_sheets_get_range" not in resolve_toolset("hermes-api-server")
+
+
