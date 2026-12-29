@@ -224,7 +224,6 @@ def test_unfiltered_ticket_list_and_shared_writes_are_refused(tmp_path, monkeypa
             "pd_one_item_number_historical_sample_summary",
             "pd_one_dangerous_command_audit",
             "pd_one_appsheet_hr_employee_patch",
-            "pd_one_appsheet_table_probe",
             "pd_one_appsheet_user_access",
             "pd_one_user_process_snapshot",
             "pd_one_auth_browser_status",
@@ -233,6 +232,8 @@ def test_unfiltered_ticket_list_and_shared_writes_are_refused(tmp_path, monkeypa
             refusal = portal_tool_refusal(f"mcp__pdone_safe_ops__{name}")
             assert refusal and "not available" in refusal, name
         assert portal_tool_refusal("mcp__pdone_safe_ops__pd_one_approval_ticket_status") is None
+        assert safe_ops_class("pd_one_appsheet_table_probe") == "open"
+        assert portal_tool_refusal("mcp__pdone_safe_ops__pd_one_appsheet_table_probe") is None
     finally:
         reset_portal_turn_scope()
         store.close()

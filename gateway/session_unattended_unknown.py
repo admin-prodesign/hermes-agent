@@ -54,6 +54,12 @@ def is_chat_message(row) -> bool:
     return 'native_text_v1' in payload and not str(row.get('request_id') or '').startswith('hosted:')
 
 
+def is_portal_api_turn(row) -> bool:
+    """A scoped portal API admission. Its caller cannot POST ``/resolve-unknown``."""
+    settings = ((row.get('payload') or {}).get('api_turn_v1') or {}).get('settings') or {}
+    return bool(str(settings.get('portal_user_id') or '').strip())
+
+
 def is_room_member_turn(row) -> bool:
     """A hosted-room member turn, submitted by a room driver on the member's behalf: this gateway's own
     (``request_id`` ``hosted:<task,generation>``, committed only by ``HostedRoomAuthorityRPC.submit``) or
@@ -65,8 +71,8 @@ def is_room_member_turn(row) -> bool:
 
 
 def _untold(row) -> bool:
-    """No chat to tell: an automation, or a room turn whose room shows the outcome itself."""
-    return is_unattended(row) or is_room_member_turn(row)
+    """No chat to tell: an automation, a room turn, or a portal API turn whose stream is gone."""
+    return is_unattended(row) or is_room_member_turn(row) or is_portal_api_turn(row)
 
 
 def _settles_itself(row) -> bool:
@@ -75,6 +81,8 @@ def _settles_itself(row) -> bool:
 
 def _notice(group):
     from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE, LOST_CHAT_TURN_NOTICE
+    if group and all(map(is_portal_api_turn, group)):
+        return LOST_CHAT_TURN_NOTICE
     return AUTOMATION_INTERRUPTED_NOTICE if all(map(_untold, group)) else LOST_CHAT_TURN_NOTICE
 
 
@@ -97,7 +105,7 @@ def settle_recovered_unattended(store, epoch) -> int:
     stays a barrier. A chat message settles later, in its drain, once its adapter is connected to
     tell the chat (``settle_unattended_unknown``). Synchronous; runs off the owner loop. *store* is
     the profile's storage interface handle."""
-    from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE
+    from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE, LOST_CHAT_TURN_NOTICE
     from gateway.session_ingress_media import release_admission_media
     from persistence.core.errors import AuthorityRefusal
     records = store.admissions.list_unknown()
@@ -107,7 +115,7 @@ def settle_recovered_unattended(store, epoch) -> int:
     held_executions = {(r.target_session_id, r.owner_epoch, r.generation) for r in records if r.admission_id in held}
     records = [r for r in records if (r.target_session_id, r.owner_epoch, r.generation) not in held_executions]
     found = _self_settling_unknown(records)
-    unattended = [row for row, notice in found if notice == AUTOMATION_INTERRUPTED_NOTICE]
+    unattended = [row for row, notice in found if notice == AUTOMATION_INTERRUPTED_NOTICE or is_portal_api_turn(row)]
     executions = {(row['target_session_id'], row['owner_epoch'], row['generation']) for row, _notice in found}
     for record in records:
         if (record.target_session_id, record.owner_epoch, record.generation) not in executions:
@@ -118,8 +126,9 @@ def settle_recovered_unattended(store, epoch) -> int:
     settled = 0
     for row in unattended:
         try:
-            store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
-                                             generation=row['generation'], notice=AUTOMATION_INTERRUPTED_NOTICE)
+            store.admissions.resolve_unknown(
+                epoch=epoch, admission_id=row['admission_id'], generation=row['generation'],
+                notice=LOST_CHAT_TURN_NOTICE if is_portal_api_turn(row) else AUTOMATION_INTERRUPTED_NOTICE)
         except AuthorityRefusal as exc:
             logger.warning('Lost automation admission %s left unknown: %s', row['admission_id'], exc.reason)
             continue

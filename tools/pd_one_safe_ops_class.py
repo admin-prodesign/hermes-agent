@@ -84,7 +84,6 @@ REFUSED_NON_ADMIN: frozenset[str] = frozenset({
     "pd_one_local_artifact_copy",
     "pd_one_office_deb_contents",
     "pd_one_appsheet_definition_apply_approved",
-    "pd_one_appsheet_table_probe",
     "pd_one_appsheet_user_access",
     "pd_one_user_process_snapshot",
     "pd_one_local_process_listener_inspect",
@@ -140,6 +139,7 @@ OPEN_TOOLS: frozenset[str] = frozenset({
     "pd_one_portal_module_change_authorize",
     "pd_one_work_manual_change_authorize",
     "pd_one_appsheet_row_get",
+    "pd_one_appsheet_table_probe",
     "appsheet_record_ops",
 })
 

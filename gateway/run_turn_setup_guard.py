@@ -24,7 +24,9 @@ from typing import Any, Literal, Optional
 
 from agent.i18n import t
 from agent.stream_diag import turn_trace_begin, turn_trace_mark
-from gateway.turn_setup_io import run_store_setup
+from gateway.portal_turn_scope import bind_portal_turn_scope, read_portal_session
+from gateway.turn_setup_io import run_setup_io, run_store_setup
+from tools.session_search_portal import config_scoping_on
 
 logger = logging.getLogger("gateway.run")
 
@@ -169,13 +171,18 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
             if not isinstance(prepared, runner._PreparedTurn):
                 return None, prepared
             from gateway.platforms.api_server_portal_identity import PortalTurnRefused
-            from gateway.portal_turn_scope import bind_portal_turn_scope
             from gateway.run import _load_gateway_config
             try:
+                user_config = _load_gateway_config()
+                platform = source.platform.value if source.platform else ""
+                scoped_api = str(platform or "").strip().lower() == "api_server" and config_scoping_on(user_config)
+                # SessionDB stays off the owner loop; the scope ContextVar is set on this task.
+                preloaded = await run_setup_io(
+                    runner, read_portal_session, getattr(runner, "persistence", None),
+                    session_entry.session_id, scoped_api)
                 bind_portal_turn_scope(
                     getattr(runner, "persistence", None), session_entry.session_id,
-                    _load_gateway_config(),
-                    platform=source.platform.value if source.platform else "")
+                    user_config, platform=platform, preloaded=preloaded)
             except PortalTurnRefused as exc:
                 runner._clear_session_env(env_tokens)
                 return None, str(exc)

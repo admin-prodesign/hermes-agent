@@ -126,6 +126,7 @@ from agent.interrupt_compat import request_hard_interrupt
 from gateway.readiness import collect_runtime_readiness
 from gateway.parked_route_refusal import ParkedRouteRefused
 from gateway.portal_dm_parity import parity_enabled, parity_withholds_always
+from gateway.portal_stream_controls import enqueue_session_stream_control, portal_stream_completed
 from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret, secrets_match
 from gateway.platforms.plugin import install_plugin_route_dispatcher
 from gateway.platforms.tcp_site import start_tcp_site
@@ -2976,10 +2977,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 status, fields = _api_runs.terminal_run_status(result if is_dict else {})
                 await queue.put(_event_payload("assistant.completed", {
                     "session_id": effective_session_id, "message_id": message_id,
-                    "content": final_response, **fields, "runtime": effective_runtime}))
+                    "content": portal_stream_completed(final_response), **fields, "runtime": effective_runtime}))
                 await queue.put(_event_payload(f"run.{status}", {
                     "session_id": effective_session_id, "message_id": message_id, **fields,
-                    "messages": turn_messages, "usage": usage, "runtime": effective_runtime}))
+                    "messages": turn_messages, "usage": usage, "runtime": effective_runtime,
+                    **({"code": result.get("code"), "message": result.get("error")} if is_dict and result.get("portal_refusal") else {})}))
                 self._set_run_status(
                     run_id, status, session_id=effective_session_id,
                     # The reply text, so a caller whose stream died can still read it from
@@ -3041,9 +3043,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         self._run_approval_sessions[run_id] = run_id
 
         def _approval_notify(approval_data: dict[str, Any]) -> None:
-            event = _approval_request_event(run_id, approval_data, message_id=message_id)
-            self._set_run_status(run_id, "waiting_for_approval", last_event="approval.request", approval=event)
-            events.enqueue("approval.request", event)  # executor thread -> loop hop inside
+            enqueue_session_stream_control(self, run_id, events, message_id, approval_data, _approval_request_event)
         return _approval_notify
 
     async def _drain_session_stream_task_on_disconnect(

@@ -63,7 +63,7 @@ def active_portal_scope(agent: Any = None) -> Optional[PortalTurnScope]:
     if agent is None:
         agent = _DISPATCH_AGENT.get()
     scope = _SCOPE.get()
-    if agent is not None and getattr(agent, "_portal_turn_stamped", False):
+    if agent is not None and getattr(agent, "_portal_turn_stamped", False) is True:
         stamped = getattr(agent, "_portal_turn_scope", None)
         if not isinstance(stamped, PortalTurnScope):
             raise PortalScopeMissing("stamped portal agent has no scope")
@@ -82,7 +82,7 @@ def stamp_portal_agent(agent: Any, parent: Any = None) -> Any:
         stamped = getattr(parent, "_portal_turn_scope", None)
         scope = stamped if isinstance(stamped, PortalTurnScope) else None
     if scope is None:
-        if parent is not None and getattr(parent, "_portal_turn_stamped", False):
+        if parent is not None and getattr(parent, "_portal_turn_stamped", False) is True:
             agent._portal_turn_stamped = True
             agent._portal_turn_scope = None
         return agent
@@ -97,7 +97,7 @@ def note_portal_dispatch_agent(agent: Any) -> None:
     _DISPATCH_AGENT.set(agent)
     if agent is None:
         return
-    if getattr(agent, "_portal_turn_stamped", False) and not isinstance(
+    if getattr(agent, "_portal_turn_stamped", False) is True and not isinstance(
             getattr(agent, "_portal_turn_scope", None), PortalTurnScope):
         return
     stamped = getattr(agent, "_portal_turn_scope", None)
@@ -143,14 +143,37 @@ def portal_scratch_root(employee_id: str, artifact_session_id: str) -> Path:
     return root
 
 
+def read_portal_session(persistence: Any, session_id: Optional[str], scoped_api: bool):
+    """Session row facts for a portal bind. Safe to call off the owner loop.
+
+    Returns ``(row, employee, unresolved, lookup_failed)``. A failed lookup is
+    reported rather than raised so the caller can refuse on the turn task.
+    """
+    sid = str(session_id or "").strip()
+    if persistence is None or not sid:
+        return None, "", bool(scoped_api), False
+    row = None
+    try:
+        row = persistence.sessions.get(sid)
+        employee = employee_for_session(persistence, sid)
+        unresolved = bool(scoped_api and session_row_missing(persistence, sid))
+    except Exception:
+        logger.debug("portal turn scope session lookup failed", exc_info=True)
+        return row, "", False, True
+    return row, employee, unresolved, False
+
+
 def bind_portal_turn_scope(
     persistence: Any, session_id: Optional[str], user_config: Any, *, platform: str = "",
+    preloaded: Any = None,
 ) -> Optional[PortalTurnScope]:
     """Bind owner, Mattermost id, artifact root, and narrowed allowlist.
 
     A marked session, or an api_server turn on a scoped profile that cannot
     prove the row is unmarked, must establish the scope or the turn is refused.
     Unmarked Mattermost, cron, and CLI turns stay unbound.
+    *preloaded* is ``read_portal_session``'s result when the caller already read
+    the store off the owner loop.
     """
     reset_portal_turn_scope()
     platform_name = str(platform or get_session_env("HERMES_SESSION_PLATFORM", "") or "").strip().lower()
@@ -159,16 +182,13 @@ def bind_portal_turn_scope(
     employee = ""
     row = None
     unresolved = False
-    if persistence is not None and sid:
-        try:
-            row = persistence.sessions.get(sid)
-            employee = employee_for_session(persistence, sid)
-            if scoped_api:
-                unresolved = session_row_missing(persistence, sid)
-        except Exception as exc:
+    if preloaded is None and persistence is not None and sid:
+        preloaded = read_portal_session(persistence, sid, scoped_api)
+    if preloaded is not None:
+        row, employee, unresolved, lookup_failed = preloaded
+        if lookup_failed:
             if scoped_api or _marked_hint(row):
-                raise PortalTurnRefused("portal session owner could not be resolved") from exc
-            logger.debug("portal turn scope session lookup failed", exc_info=True)
+                raise PortalTurnRefused("portal session owner could not be resolved")
             return None
     elif scoped_api:
         unresolved = True

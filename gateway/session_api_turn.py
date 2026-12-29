@@ -13,6 +13,7 @@ import uuid
 from typing import Any
 
 from gateway.config import Platform
+from gateway.portal_turn_scope import current_portal_turn_scope
 from gateway.session_api import bind_api_steps, restore_api_session, run_steps, run_steps_off_loop
 from gateway.session_authority import admission_row
 from gateway.session_persistence import authority_persistence
@@ -395,8 +396,24 @@ async def run_api_turn(adapter, *, approval_notify_callback=None, approval_sessi
     # and hand that prompt to the stream's notifier in the event shape it already emits.
     aliases = adapter._run_admission_aliases
     aliases[approval_session_key] = admitted[2]['admission_id']
+    # Settlement is published on the answering request's thread, which does not
+    # carry this turn's ContextVar. Remember parity once the turn scope is bound.
+    parity_controls = False
 
     def sink(event_type, prompt):
+        nonlocal parity_controls
+        scope = current_portal_turn_scope()
+        if scope is not None and scope.parity:
+            parity_controls = True
+        if parity_controls and event_type in _CONTROL_EVENTS:
+            # Parity chat/stream forwards the same prompt Desktop viewers receive.
+            payload = dict(prompt)
+            payload['kind'] = payload.get('kind') or event_type.split('.', 1)[0]
+            payload['request_id'] = payload.get('prompt_id')
+            payload['run_id'] = approval_session_key
+            payload['_portal_control_event'] = event_type
+            approval_notify_callback(payload)
+            return
         if event_type == 'approval.request':
             choices = prompt.get('choices') or ()
             approval_notify_callback({

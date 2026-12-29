@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent.redaction.cut import clean_cut, hidden_head
+from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,14 @@ def live_transcript_root(home: Optional[Path] = None) -> Path:
     whatever profile the process-wide ``HERMES_HOME`` names at that moment
     (#91996).
     """
+    try:
+        scope = active_portal_scope()
+    except PortalScopeMissing:
+        scope = None
+    if scope is not None and scope.parity:
+        root = Path(scope.scratch_root) / "delegation" / "live"
+        root.mkdir(parents=True, exist_ok=True)
+        return root
     from hermes_constants import get_hermes_dir
     return get_hermes_dir("cache/delegation", "delegation_cache", home=home) / "live"
 
