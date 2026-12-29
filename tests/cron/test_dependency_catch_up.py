@@ -457,9 +457,10 @@ def test_queue_cap_keeps_the_oldest_slots(home):
 def test_recovery_picks_the_oldest_attempt_first(home):
     first = jobs.create_job(prompt="a", schedule="0 9 * * *", deliver="local")
     second = jobs.create_job(prompt="b", schedule="0 10 * * *", deliver="local")
+    now = jobs._hermes_now()
     for job, slot, marked in (
-        (second, "2026-12-27T10:00:00+00:00", "2026-12-28T12:00:00+00:00"),
-        (first, "2026-12-27T09:00:00+00:00", "2026-12-28T11:00:00+00:00"),
+        (second, "2026-12-27T10:00:00+00:00", (now - timedelta(hours=1)).isoformat()),
+        (first, "2026-12-27T09:00:00+00:00", (now - timedelta(hours=2)).isoformat()),
     ):
         stored = jobs.get_job(job["id"])
         mark_pending_catch_up(stored, slot, error="dns")
@@ -1099,9 +1100,10 @@ def test_unknown_agent_tool_tally_is_not_marked(home):
 def test_due_recovery_job_yields_to_the_next_pending_job(home, monkeypatch):
     due = jobs.create_job(prompt="due", schedule="every 1h", deliver="local")
     waiting = jobs.create_job(prompt="waiting", schedule="every 1h", deliver="local")
+    now = jobs._hermes_now()
     for job, slot, marked in (
-        (due, "2026-12-27T09:00:00+00:00", "2026-12-28T11:00:00+00:00"),
-        (waiting, "2026-12-27T10:00:00+00:00", "2026-12-28T12:00:00+00:00"),
+        (due, "2026-12-27T09:00:00+00:00", (now - timedelta(hours=2)).isoformat()),
+        (waiting, "2026-12-27T10:00:00+00:00", (now - timedelta(hours=1)).isoformat()),
     ):
         stored = jobs.get_job(job["id"])
         mark_pending_catch_up(stored, slot, error="dns")
