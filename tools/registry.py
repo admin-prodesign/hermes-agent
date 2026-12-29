@@ -1041,6 +1041,12 @@ class ToolRegistry:
         results normalized, every exception returned as ``{"error": ...}``."""
         if refusal := tool_dispatch_refusal(name)[0]:  # hosted scope, then the scoped portal allowlist
             return tool_error(refusal)
+        if isinstance(args, dict):
+            from tools.portal_file_confine import confine_tool_call  # health: allow PLC0415 -- confinement imports the turn scope
+            from tools.portal_mcp_identity import bind_mcp_identity  # health: allow PLC0415 -- identity bind imports the turn scope
+            args = bind_mcp_identity(name, args)
+            if confined := confine_tool_call(name, args):
+                return tool_error(confined)
         entry = self.get_entry(name, scope=scope)
         if not entry:
             return tool_error(f"Unknown tool: {name}")

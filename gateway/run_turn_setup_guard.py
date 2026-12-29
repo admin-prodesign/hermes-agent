@@ -168,6 +168,17 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
             )
             if not isinstance(prepared, runner._PreparedTurn):
                 return None, prepared
+            from gateway.platforms.api_server_portal_identity import PortalTurnRefused
+            from gateway.portal_turn_scope import bind_portal_turn_scope
+            from gateway.run import _load_gateway_config
+            try:
+                bind_portal_turn_scope(
+                    getattr(runner, "persistence", None), session_entry.session_id,
+                    _load_gateway_config(),
+                    platform=source.platform.value if source.platform else "")
+            except PortalTurnRefused as exc:
+                runner._clear_session_env(env_tokens)
+                return None, str(exc)
             hook_ctx = {
                 "platform": source.platform.value if source.platform else "",
                 "user_id": source.user_id,
@@ -177,6 +188,15 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 "session_id": session_entry.session_id,
                 "message": prepared.message_text[:500],
             }
+            from gateway.portal_turn_scope import current_portal_turn_scope
+            scope = current_portal_turn_scope()
+            if scope is not None and scope.parity and scope.mattermost_user_id:
+                hook_ctx.update({
+                    "portal_dm_parity": True,
+                    "user_id": scope.mattermost_user_id,
+                    "chat_type": "dm",
+                    "chat_id": f"portal-dm:{scope.mattermost_user_id}",
+                })
             await runner.hooks.emit("agent:start", hook_ctx)
             from gateway.run_heartbeat_acceptance import heartbeat_owner_is_current
             if not heartbeat_owner_is_current(runner, event, session_key):

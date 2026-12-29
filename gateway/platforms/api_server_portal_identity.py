@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import unquote
 
+from gateway.pd_one_data_access import drive_writer_in_place_edits, summarize_data_access
 from gateway.session_context import set_session_vars
 from persistence.core.identity import SessionId
 
@@ -348,6 +349,9 @@ def scoped_route_allowed(request: Any) -> bool:
     method = str(getattr(request, "method", "") or "").upper()
     path = _request_path(request)
     if path.startswith("/v1/runs/") and path.endswith(_SCOPED_RUN_DENY_SUFFIXES):
+        from gateway.portal_dm_parity import parity_enabled
+        if parity_enabled() and path.endswith(("/approval", "/clarify")):
+            return True
         return False
     if (method, path) in _SCOPED_EXACT:
         return True
@@ -541,7 +545,11 @@ def build_policy_bridge_context(adapter: Any, identity: CallerIdentity) -> Optio
     settings = load_portal_settings(adapter)
     if not settings.policy_bridge:
         return None
-    user_id = identity.mattermost_user_id or identity.employee_id
+    from gateway.portal_dm_parity import parity_enabled
+    parity = parity_enabled()
+    user_id = identity.mattermost_user_id if parity else (identity.mattermost_user_id or identity.employee_id)
+    if parity and not user_id:
+        return None
     workspace = settings.policy_root
     if not workspace:
         from hermes_constants import get_hermes_home
@@ -567,18 +575,32 @@ def build_policy_bridge_context(adapter: Any, identity: CallerIdentity) -> Optio
                     compact[key] = policy.get(key)
         if "identity" in policy:
             compact["identity"] = _compact_identity(policy.get("identity"))
-        if policy.get("dataAccess"):
+        if parity:
+            summary = summarize_data_access(policy.get("dataAccess"))
+            if summary:
+                compact["dataAccessSummary"] = summary
+            drive_writer = drive_writer_in_place_edits(policy.get("dataAccess"))
+            if drive_writer:
+                compact["driveGroupWriterInPlaceEdits"] = drive_writer
+        elif policy.get("dataAccess"):
             compact["dataAccessSummary"] = policy.get("dataAccess")
         if policy.get("channels"):
             compact["channelAccess"] = policy.get("channels")
-    compact.update({
-        "requesterMattermostUserId": user_id,
-        "requesterEmployeeId": identity.employee_id,
-        "currentChannelId": "pd-one-portal",
-        "currentChatType": "dm",
-    })
-    if settings.runtime:
-        compact["pdOneRuntime"] = settings.runtime
+    if parity:
+        compact.update({
+            "requesterMattermostUserId": user_id,
+            "currentChannelId": f"portal-dm:{user_id}",
+            "currentChatType": "dm",
+        })
+    else:
+        compact.update({
+            "requesterMattermostUserId": user_id,
+            "requesterEmployeeId": identity.employee_id,
+            "currentChannelId": "pd-one-portal",
+            "currentChatType": "dm",
+        })
+        if settings.runtime:
+            compact["pdOneRuntime"] = settings.runtime
     payload = json.dumps(compact, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     cache_dir = _cache_users_dir(settings)
     cache_path = f"{cache_dir}/{user_id}.json" if cache_dir is not None else ""
@@ -586,13 +608,23 @@ def build_policy_bridge_context(adapter: Any, identity: CallerIdentity) -> Optio
         "[PD One Hermes permission bridge]\n"
         "Authorize by exact sender id only; never name/fuzzy/prior-session identity. "
         "If found=false, lookup failed, inactive, or not allowed, use setup/lookup-failure response and stop scoped work. "
-        "Portal chat is a DM-equivalent employee surface: apply the same per-employee tool and data permissions as Mattermost DMs. "
-        "Do not treat approval.writes=false or tools.writes=confirm-by-admin as a ban on Google file edits. "
-        "If live Drive ACL plus Google Group membership grants writer/owner on the exact Sheet/Doc, execute non-destructive in-place edits with typed Sheets/Docs tools and do not create a PDAPP ticket. Viewer/commenter stays answer-only. "
-        "Writes/external sends/destructive/gateway/config/policy/source edits/broad history/permission expansion require approved-user authorization plus dry-run where practical.\n"
-        f"Policy sources: {workspace}/policies/mattermost-channels.md; {workspace}/policies/mattermost-users.json; "
-        f"{workspace}/policies/mattermost-roles.json; {cache_path}\n"
-        f"Policy JSON ({mode}): {payload}"
+        + (
+            "Mattermost channel/group replies must be fully bilingual English + Traditional Chinese with 1:1 equivalent substance and detail. "
+            "For multi-part answers, mirror every heading, paragraph, bullet, numbered item, condition, caveat, feedback/recommendation, source/provenance note, question, and promised action in the other language. "
+            "Before sending, compare paired sections; never make one language a summary or omit a section. "
+            if parity else
+            "Portal chat is a DM-equivalent employee surface: apply the same per-employee tool and data permissions as Mattermost DMs. "
+        )
+        + "Do not treat approval.writes=false or tools.writes=confirm-by-admin as a ban on Google file edits. "
+        + "If live Drive ACL plus Google Group membership grants writer/owner on the exact Sheet/Doc, execute non-destructive in-place edits with typed Sheets/Docs tools and do not create a PDAPP ticket. Viewer/commenter stays answer-only. "
+        + "Writes/external sends/destructive/gateway/config/policy/source edits/broad history/permission expansion require approved-user authorization plus dry-run where practical. "
+        + (
+            "Requester-provided current-thread document writing/polishing/formatting/translation is a non-destructive drafting artifact; do not treat it as protected source-system/private-record access merely because the topic is HR/personnel/discipline.\n"
+            if parity else "\n"
+        )
+        + f"Policy sources: {workspace}/policies/mattermost-channels.md; {workspace}/policies/mattermost-users.json; "
+        + f"{workspace}/policies/mattermost-roles.json; {cache_path}\n"
+        + f"Policy JSON ({mode}): {payload}"
     )
 
 
@@ -744,7 +776,14 @@ def apply_turn_context(adapter: Any, ephemeral_system_prompt: Optional[str], ses
     if session_id:
         from gateway.platforms.api_server_artifacts import artifact_root_for_session, artifact_turn_instruction
         root = artifact_root_for_session(adapter, caller.employee_id, session_id)
-        parts.append(artifact_turn_instruction(root))
+        from gateway.portal_dm_parity import parity_enabled, parity_turn_instruction
+        from gateway.portal_turn_scope import current_portal_turn_scope
+        scope = current_portal_turn_scope()
+        if parity_enabled():
+            scratch = scope.scratch_root if scope is not None else root
+            parts.append(parity_turn_instruction(scope.artifact_root if scope is not None else root, scratch))
+        else:
+            parts.append(artifact_turn_instruction(root))
     if ephemeral_system_prompt:
         parts.append(ephemeral_system_prompt)
     _turn_injected.set(token)
@@ -996,6 +1035,11 @@ def portal_agent_limits(adapter: Any, user_config: dict[str, Any], session_id: O
             raise PortalTurnRefused("portal session owner could not be resolved")
         from tools.session_search_portal import remember_session_owner
         remember_session_owner(session_id, employee or portal_session_user_id())
+        from gateway.portal_dm_parity import parity_enabled
+        if parity_enabled(user_config):
+            from gateway.portal_dm_parity import parity_toolsets
+            caller_id = (caller.mattermost_user_id if caller is not None else "") or ""
+            return parity_toolsets(user_config, caller_id), True, None
         return scoped_portal_toolsets(user_config), True, None
     from tools.portal_allowlist import clear_portal_allowlist
     clear_portal_allowlist()

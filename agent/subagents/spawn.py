@@ -388,6 +388,8 @@ def _build_child_agent(
                 )
                 remember_session_owner(
                     getattr(child, "session_id", None) or session_id, portal_owner)
+                from gateway.portal_turn_scope import stamp_portal_agent  # health: allow PLC0415 -- turn scope imports tool modules
+                stamp_portal_agent(child)
             except BaseException:
                 # No child close() will ever run: release the dedicated handle here.
                 if child_session_db is not None:

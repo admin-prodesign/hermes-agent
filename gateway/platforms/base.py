@@ -1084,10 +1084,10 @@ def validate_media_delivery_path(
     ) or _resolve_path(expanded, strict=True)
     if resolved is None or not resolved.is_file():
         return None
-    # Project-local secret env files (.env, .envrc, ...) are read-blocked anywhere on disk by
-    # agent/file_safety.get_read_block_error; mirror that here (the denylist's stated invariant)
-    # before the allowlist, so they are never deliverable in any mode or location. Judged on the
-    # resolved name, so a symlink to a .env is caught; the predicate case-folds.
+    from tools.portal_file_confine import media_path_allowed  # health: allow PLC0415 -- confinement imports the turn scope
+    if not media_path_allowed(str(resolved)):
+        return None
+    # Project-local secret env files stay undeliverable; a symlink to a .env is caught too.
     if is_project_env_basename(resolved.name):
         return None
     # Cache / operator allowlist is trusted unconditionally, regardless of mode.

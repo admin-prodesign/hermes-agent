@@ -1201,6 +1201,10 @@ hosted_rooms:
 #         # pd_one_hermes_policy_root: /home/prodesign/.hermes/profiles/pdone
 #         # pd_one_policy_cache_users: /home/prodesign/.hermes/profiles/pdone/policy-cache/mattermost/users
 #         # pd_one_runtime: portal
+#         # pd_one_portal_dm_parity: false
+#         # When parity is on, a scoped turn matches that employee's Mattermost DM.
+#         # It stays off unless both host gates declare portal coverage.
+#         # pd_one_portal_shared_read_roots: []
 #         model_routes:
 #           # Xiaozhi clients send model="minimax-m2" → routed to MiniMax via OpenRouter
 #           minimax-m2:

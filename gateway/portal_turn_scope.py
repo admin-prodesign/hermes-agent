@@ -40,6 +40,8 @@ class PortalTurnScope:
     artifact_session_id: str
     artifact_root: Path
     allowlist: frozenset[str]
+    parity: bool = False
+    scratch_root: Path = Path(".")
 
 
 def current_portal_turn_scope() -> Optional[PortalTurnScope]:
@@ -116,19 +118,28 @@ def bind_portal_turn_scope(
         return None
     settings = load_portal_settings_from_config(user_config if isinstance(user_config, dict) else {})
     mattermost_id = _resolve_mattermost_id(employee, row, settings)
+    from gateway.portal_dm_parity import parity_enabled, parity_gates_ready
+    parity = parity_enabled(user_config if isinstance(user_config, dict) else {})
+    if parity and not mattermost_id:
+        raise PortalTurnRefused("portal session owner is not authorized")
     if settings.policy_bridge and not mattermost_id:
         raise PortalTurnRefused("portal session owner is not authorized")
+    if parity and not parity_gates_ready():
+        raise PortalTurnRefused("portal parity host gates are not loaded")
     artifact_id = _artifact_id(row, sid)
     try:
         root = ensure_session_artifact_root(employee, artifact_id)
+        scratch = _scratch_root(employee, artifact_id) if parity else root
     except (OSError, ValueError) as exc:
         raise PortalTurnRefused("portal artifact root is unavailable") from exc
-    allowlist = narrowed_portal_allowlist(user_config if isinstance(user_config, dict) else {})
-    if not allowlist:
+    allowlist = frozenset() if parity else narrowed_portal_allowlist(
+        user_config if isinstance(user_config, dict) else {})
+    if not parity and not allowlist:
         raise PortalTurnRefused("portal tool allowlist is empty")
     scope = PortalTurnScope(
         employee_id=employee, mattermost_user_id=mattermost_id,
-        artifact_session_id=artifact_id, artifact_root=root, allowlist=allowlist)
+        artifact_session_id=artifact_id, artifact_root=root, allowlist=allowlist,
+        parity=parity, scratch_root=scratch)
     _bind_scope(scope)
     return scope
 
@@ -163,9 +174,19 @@ def narrowed_portal_allowlist(user_config: dict[str, Any]) -> frozenset[str]:
 def _bind_scope(scope: PortalTurnScope) -> None:
     restore_caller(CallerIdentity(
         employee_id=scope.employee_id, mattermost_user_id=scope.mattermost_user_id))
-    activate_portal_allowlist()
-    _active.set(scope.allowlist)
+    if scope.parity:
+        clear_portal_allowlist()
+    else:
+        activate_portal_allowlist()
+        _active.set(scope.allowlist)
     _SCOPE.set(scope)
+
+
+def _scratch_root(employee_id: str, artifact_session_id: str) -> Path:
+    from hermes_constants import get_hermes_home
+    root = Path(get_hermes_home()) / "portal-scratch" / employee_id / artifact_session_id
+    root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
 def _marked_hint(row: Any) -> bool:

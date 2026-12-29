@@ -24,6 +24,8 @@ _PREVIEW_KIND = {
     ".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image", ".webp": "image",
     ".bmp": "image", ".svg": "image",
 }
+_MAX_LISTED_ARTIFACTS = 200
+_MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _SAFE_MIME = {
     "markdown": "text/markdown; charset=utf-8",
     "html": "text/html; charset=utf-8",
@@ -156,6 +158,8 @@ def list_session_artifacts(employee_id: str, session_id: str) -> list[dict[str, 
         except (ValueError, FileNotFoundError, OSError):
             continue
         descriptors.append(describe_artifact(session_id, root, contained))
+        if len(descriptors) >= _MAX_LISTED_ARTIFACTS:
+            break
     return descriptors
 
 
@@ -254,6 +258,8 @@ async def handle_get_session_artifact(adapter: Any, request: Any):
     try:
         root = session_artifact_root(caller.employee_id, artifact_id)
         path = contained_file(root, request.match_info.get("artifact_path", ""))
+        if path.stat().st_size > _MAX_ARTIFACT_BYTES:
+            return _error_response("Artifact not found", 404, code="artifact_not_found")
     except (FileNotFoundError, ValueError, OSError):
         return _error_response("Artifact not found", 404, code="artifact_not_found")
     kind = preview_kind_for(path)

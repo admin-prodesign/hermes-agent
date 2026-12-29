@@ -187,11 +187,30 @@ def _bound_caller_present() -> bool:
     return current_caller() is not None
 
 
+def _own_mattermost_dm(persistence: Any, session_id: Optional[str]) -> bool:
+    """Parity recall may include this employee's own Mattermost DM sessions."""
+    from gateway.portal_turn_scope import current_portal_turn_scope  # health: allow PLC0415 -- turn scope imports session search
+    scope = current_portal_turn_scope()
+    if scope is None or not scope.parity or not scope.mattermost_user_id or not session_id:
+        return False
+    if employee_for_session(persistence, session_id):
+        return False
+    meta = _session_row(persistence, str(session_id))
+    if meta is None:
+        return False
+    source = str(getattr(meta, "source", "") or "").strip().lower()
+    chat_type = str(getattr(meta, "chat_type", "") or "").strip().lower()
+    user_id = str(getattr(meta, "user_id", "") or "").strip()
+    return source == "mattermost" and chat_type in {"dm", "direct"} and user_id == scope.mattermost_user_id
+
+
 def portal_recall_blocks(persistence: Any, session_id: Optional[str]) -> bool:
     """True when this search must not see *session_id*."""
     employee = current_portal_employee()
     if employee:
-        return not session_allowed_for_employee(persistence, session_id, employee)
+        if session_allowed_for_employee(persistence, session_id, employee):
+            return False
+        return not _own_mattermost_dm(persistence, session_id)
     if not session_id or persistence is None:
         return False
     return bool(employee_for_session(persistence, session_id))

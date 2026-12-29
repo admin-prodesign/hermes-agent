@@ -1417,6 +1417,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # Opt-in (approvals.shared_chat_always: false): a shared chat with request-scoped approvers grants
     # at most this chat's session, so no Always rule lets every later member's identical command through.
     allow_permanent = not one_shot and not ((is_gateway or is_ask) and _shared_chat_withholds_always())
+    from gateway.portal_dm_parity import parity_withholds_always  # health: allow PLC0415 -- approval layer does not import gateway at load
+    allow_permanent = allow_permanent and not parity_withholds_always()
     # Only a prompt smart review actually escalated says so. A plugin or file-write approval in Smart mode
     # never ran the review and is not in Manual mode either: no policy line rather than a false one.
     # A job card (kind != command) asks whatever approvals.mode says, so no mode line fits it either.
@@ -1994,7 +1996,5 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
     )
-
-
 # Load permanent allowlist from config on module import
 load_permanent_allowlist()

@@ -348,6 +348,12 @@ def get_disabled_skill_names(platform: str | None = None) -> set[str]:
         return set()
     from gateway.session_context import get_session_env
     resolved_platform = platform or os.getenv("HERMES_PLATFORM") or get_session_env("HERMES_SESSION_PLATFORM")
+    if not platform:
+        try:
+            from gateway.pd_one_dm_identity import skill_platform  # health: allow PLC0415 -- skill utils stay import-light
+            resolved_platform = skill_platform(resolved_platform or "")
+        except (ImportError, AttributeError, TypeError, ValueError):
+            pass
     disabled = _normalize_string_set(skills_cfg.get("disabled"))
     platform_disabled = cfg_get(skills_cfg, "platform_disabled", resolved_platform) if resolved_platform else None
     if platform_disabled is not None:

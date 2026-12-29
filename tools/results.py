@@ -40,7 +40,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
@@ -451,6 +451,10 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
     try:
         from hermes_constants import get_hermes_home
         spill_dir = get_hermes_home() / subdir
+        from gateway.portal_turn_scope import current_portal_turn_scope  # health: allow PLC0415 -- turn scope imports tool modules
+        scope = current_portal_turn_scope()
+        if scope is not None and scope.parity and subdir == SPILLOVER_SUBDIR:
+            spill_dir = Path(scope.scratch_root) / "spillover"
         spill_dir.mkdir(parents=True, exist_ok=True)
         path = spill_dir / filename
         # Call IDs repeat across sessions. Claim each filename atomically, including

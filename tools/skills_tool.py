@@ -493,6 +493,10 @@ def _is_skill_disabled(*names: str, platform: str | None = None) -> bool:
             with suppress(Exception):
                 from gateway.session_context import get_session_env
                 resolved_platform = get_session_env("HERMES_SESSION_PLATFORM") or ""
+        if platform is None:
+            with suppress(Exception):
+                from gateway.pd_one_dm_identity import skill_platform  # health: allow PLC0415 -- skill disable check stays import-light
+                resolved_platform = skill_platform(resolved_platform or "")
         platform_disabled = None
         if resolved_platform:
             platform_disabled = cfg_get(skills_cfg, "platform_disabled", resolved_platform)

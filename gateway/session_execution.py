@@ -236,7 +236,18 @@ class GatewaySessionAgentMixin:
             if not employee and caller is not None:
                 employee = caller.mattermost_user_id or caller.employee_id
             remember_session_owner(ctx.session_id, employee)
-            enabled_toolsets = scoped_portal_toolsets(ctx.user_config)
+            from gateway.portal_dm_parity import parity_enabled, parity_toolsets
+            if parity_enabled(ctx.user_config):
+                from gateway.portal_turn_scope import bind_portal_turn_scope
+                bind_portal_turn_scope(
+                    persistence, ctx.session_id, ctx.user_config, platform=str(platform_key or ""))
+                scope_id = ""
+                from gateway.portal_turn_scope import current_portal_turn_scope
+                bound = current_portal_turn_scope()
+                scope_id = bound.mattermost_user_id if bound is not None else ""
+                enabled_toolsets = parity_toolsets(ctx.user_config, scope_id)
+            else:
+                enabled_toolsets = scoped_portal_toolsets(ctx.user_config)
             skip_memory = True
             from gateway.portal_turn_scope import bind_portal_turn_scope
             bind_portal_turn_scope(

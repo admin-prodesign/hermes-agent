@@ -83,7 +83,7 @@ _CAPABILITY_ENDPOINTS = (
 def _approval_event_choices(*, smart_denied: bool, allow_session: bool, allow_permanent: bool) -> list[str]:
     if smart_denied or not allow_session:
         return ["once", "deny"]
-    return ["once", "session", "always", "deny"] if allow_permanent else ["once", "session", "deny"]
+    return ["once", "session", "deny"] if (not allow_permanent or parity_enabled()) else ["once", "session", "always", "deny"]
 
 
 def _approval_request_event(run_id: str, approval_data: Optional[dict[str, Any]], **fields: Any) -> dict[str, Any]:
@@ -107,7 +107,6 @@ try:
 except ImportError:
     AIOHTTP_AVAILABLE = False
     web = None  # type: ignore[assignment]
-
 from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
 from gateway.platforms import (
@@ -126,6 +125,7 @@ from agent.redact import redact_sensitive_text
 from agent.interrupt_compat import request_hard_interrupt
 from gateway.readiness import collect_runtime_readiness
 from gateway.parked_route_refusal import ParkedRouteRefused
+from gateway.portal_dm_parity import parity_enabled
 from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret, secrets_match
 from gateway.platforms.plugin import install_plugin_route_dispatcher
 from gateway.platforms.tcp_site import start_tcp_site
@@ -679,7 +679,7 @@ def _resolve_media_to_data_urls(text: str) -> str:
         sentinel_start = _terminal_sentinel_start(text)
         scan = text[:sentinel_start] if sentinel_start >= 0 else text
         resolved = MEDIA_TAG_CLEANUP_RE.sub(_repl, scan)
-        return text if resolved == scan else resolved
+        return __import__("gateway.portal_dm_parity", fromlist=["portal_outbound_text"]).portal_outbound_text(text if resolved == scan else resolved)
     except Exception:
         return text
 
