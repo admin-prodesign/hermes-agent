@@ -37,7 +37,7 @@ def test_turn_counts_attempts_and_real_dispatch(monkeypatch, policy):
 
 
 def test_cron_run_tally_keeps_a_genuine_zero_across_turns_and_export_still_omits_it():
-    agent = SimpleNamespace()
+    agent = SimpleNamespace(_cron_run_tool_attempts=None)
     turn_tool_tally.reset(agent)
     plain = {}
     turn_tool_tally.export(agent, plain)

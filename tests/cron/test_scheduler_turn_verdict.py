@@ -16,7 +16,7 @@ _TERMINAL_GUARD = json.dumps({"output": "", "exit_code": 1, "status": "blocked",
 def _tally(*outcomes):
     """Run each (name, blocked, dispatched, result) through the real middleware tally."""
     from agent import turn_tool_tally
-    agent, result = SimpleNamespace(), {"final_response": "done", "completed": True}
+    agent, result = SimpleNamespace(_cron_run_tool_attempts=None), {"final_response": "done", "completed": True}
     turn_tool_tally.reset(agent)
     for name, blocked, dispatched, body in outcomes:
         turn_tool_tally.track_attempt(lambda _a, **_k: SimpleNamespace(
