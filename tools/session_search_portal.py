@@ -9,6 +9,7 @@ sessions or their descendants. Unmarked sessions otherwise keep today's recall.
 
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -28,6 +29,7 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 _portal_employee: ContextVar[str] = ContextVar("session_search_portal_employee", default="")
 _carried_owner: ContextVar[str] = ContextVar("session_search_portal_carried_owner", default="")
 _session_owners: dict[str, str] = {}
+logger = logging.getLogger(__name__)
 
 
 def marker_employee(meta: Any) -> str:
@@ -40,6 +42,15 @@ def marker_employee(meta: Any) -> str:
     return str(marker.get("employee_id") or "").strip()
 
 
+def _session_row(persistence: Any, session_id: str) -> Any:
+    """``sessions.get``, retrying once so a single transient read does not change recall."""
+    try:
+        return persistence.sessions.get(session_id)
+    except Exception:
+        logger.debug("session_search portal owner read failed once for %s", session_id, exc_info=True)
+        return persistence.sessions.get(session_id)
+
+
 def employee_for_session(persistence: Any, session_id: Optional[str]) -> str:
     """Employee id from this session or the nearest marked ancestor, else ``""``."""
     seen: set[str] = set()
@@ -48,7 +59,7 @@ def employee_for_session(persistence: Any, session_id: Optional[str]) -> str:
         if not current or current in seen:
             return ""
         seen.add(current)
-        meta = persistence.sessions.get(current)
+        meta = _session_row(persistence, current)
         if meta is None:
             return ""
         employee = marker_employee(meta)
@@ -62,7 +73,7 @@ def employee_for_session(persistence: Any, session_id: Optional[str]) -> str:
 def session_row_missing(persistence: Any, session_id: Optional[str]) -> bool:
     if persistence is None or not session_id:
         return True
-    return persistence.sessions.get(str(session_id)) is None
+    return _session_row(persistence, str(session_id)) is None
 
 
 def remember_session_owner(session_id: Optional[str], employee_id: str) -> None:

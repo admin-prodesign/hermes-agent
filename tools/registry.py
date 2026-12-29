@@ -20,7 +20,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
 from home_retirement import per_home
-from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
+from tools.context import ToolNotStarted, hosted_tool_refusal, run_async, tool_dispatch_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,8 @@ _TOOL_MODULES: tuple[str, ...] = (
     "tools.memory_tool",
     "tools.pd_one_safe_ops",
     "tools.pd_one_wiki_tools",
+    "tools.portal_artifact_tools",
+    "tools.portal_company_reads",
     "tools.preview_tool",
     "tools.process_manage_tool",
     "tools.project_tools",
@@ -1037,7 +1039,7 @@ class ToolRegistry:
         _before_handler: Optional[Callable[[], None]] = None, **kwargs) -> str | dict:
         """Execute a tool handler by name: async handlers bridged via ``run_async()``,
         results normalized, every exception returned as ``{"error": ...}``."""
-        if refusal := hosted_tool_refusal(name):  # deny-by-default in a hosted scope, before any handler
+        if refusal := tool_dispatch_refusal(name)[0]:  # hosted scope, then the scoped portal allowlist
             return tool_error(refusal)
         entry = self.get_entry(name, scope=scope)
         if not entry:

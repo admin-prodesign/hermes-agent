@@ -238,6 +238,8 @@ class GatewaySessionAgentMixin:
             remember_session_owner(ctx.session_id, employee)
             enabled_toolsets = scoped_portal_toolsets(ctx.user_config)
             skip_memory = True
+            from tools.portal_allowlist import activate_portal_allowlist
+            activate_portal_allowlist(ctx.user_config)
         agent = ctx.AIAgent(
             model=turn_route["model"], **turn_route["runtime"], **_checkpoint_agent_kwargs(ctx.user_config),
             max_iterations=max_iterations, quiet_mode=not bool(policy and policy.verbose), verbose_logging=False,

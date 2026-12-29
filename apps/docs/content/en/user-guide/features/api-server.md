@@ -910,7 +910,15 @@ gateway:
 
 When the flag is on, every Bearer-authenticated request must also come from loopback and carry a valid `X-PD-Employee-Id`. Missing, empty, or malformed identity fails closed (`401` / `403`). Unknown, ambiguous, inactive, or denied policy callers are refused with `403` before a turn starts. A profile-config read error returns `503` `portal_config_unavailable` rather than turning scoping off. Sessions are bound to a server-set portal ownership marker, not to Mattermost `user_id` alone; another employee receives `404` for the same session, messages, chat, patch, delete, artifacts, and run status. Chat and `/v1/runs` turns inject the Mattermost `pd_one_policy_bridge` policy for the resolved employee, and tools see that employee as `HERMES_SESSION_USER_ID`. `POST /v1/runs` requires a caller-owned `session_id` and rejects `previous_response_id` with `400` `previous_response_id_rejected`. `X-Hermes-Session-Key` is rejected. `POST /api/sessions` never mints the peer Bot Chat while scoping is on. A scoped fork writes its title in the same insert as the row, so a title conflict leaves no fork row and does not end the source. Generated files belong under `<profile_dir>/artifacts/portal-sessions/<employee_id>/<session_id>/`. A symlink on `artifacts/portal-sessions`, the employee directory, or the session directory is rejected. Artifact descriptors keep the fields `rel_path`, `name`, `mime_type`, `size_bytes`, `preview_kind` (`markdown`, `html`, `pdf`, `table`, `text`, `image`, or `binary`), `download_url`, and `updated_at`. Session chat streams emit `artifact` events and a scoped `done` payload with those descriptors. Unlisted routes, including `/v1/chat/completions`, `/v1/responses`, `/api/jobs`, and room-grant routes, return `404` while scoping is on.
 
-On a scoped portal turn, `session_search` returns and reads only sessions that carry that employee's `_pd_portal_owner` marker, in search, browse, read, and scroll, regardless of `group_sessions.recall_scope`. The limit comes from the current session marker, including a delegated child whose own row has no marker. A session without that marker, including a Mattermost turn and a cross-profile read, cannot search or read sessions that carry `_pd_portal_owner` or descend from one. Unmarked sessions otherwise keep the previous recall. If an api_server turn on a scoped profile, or a turn with a bound portal caller, cannot prove the owner because the session store or row is missing, the turn is refused, or the scoped limits are applied from the bound caller. A marked row, or a descendant of one, still gets those scoped limits on any platform. Unmarked Mattermost, cron, and CLI turns keep their normal toolsets, memory, and recall; unmarked recall still hides portal-owned sessions. Profile-wide `MEMORY.md` / `USER.md` and any external memory provider are not read or written on those turns. Unless `platform_toolsets.api_server` is an explicit list, a scoped portal turn uses the same toolsets as that profile's Mattermost turns, then drops the `memory` and `cronjob` toolsets. A cron job created from a portal turn would otherwise run later without that employee's limits or policy. Request options and `/model` cannot widen toolsets or enable tools. Terminal and file tools stay available when those toolsets are enabled; they are bounded only by the profile's toolsets.
+On a scoped portal turn, `session_search` returns and reads only sessions that carry that employee's `_pd_portal_owner` marker, in search, browse, read, and scroll, regardless of `group_sessions.recall_scope`. The limit comes from the current session marker, including a delegated child whose own row has no marker. A session without that marker, including a Mattermost turn and a cross-profile read, cannot search or read sessions that carry `_pd_portal_owner` or descend from one. Unmarked sessions otherwise keep the previous recall. If an api_server turn on a scoped profile, or a turn with a bound portal caller, cannot prove the owner because the session store or row is missing, the turn is refused, or the scoped limits are applied from the bound caller. A marked row, or a descendant of one, still gets those scoped limits on any platform. Unmarked Mattermost, cron, and CLI turns keep their normal toolsets, memory, and recall; unmarked recall still hides portal-owned sessions. Profile-wide `MEMORY.md` / `USER.md` and any external memory provider are not read or written on those turns.
+
+A scoped portal turn does not inherit Mattermost toolsets. It uses a default-deny tool-name allowlist, enforced when tools are advertised and again at dispatch, including deferred `tool_search` / `tool_call` / `tool_describe`, MCP and short `pd_one_*` aliases, parallel calls, and provider-native tools. The default tools are `web_search`, `web_extract`, `todo_list`, `session_search`, and the session artifact tools `portal_artifact_list`, `portal_artifact_read`, `portal_artifact_write`, and `portal_artifact_edit`. An explicit `platform_toolsets.api_server` list may only narrow that set. Terminal, process, generic file tools, code execution, browser, computer use, delegation, cron, kanban, memory, skill writes, approvals, and MCP tools stay unavailable, including for admins. `clarify` is left out because a scoped caller cannot answer `/v1/runs/{id}/clarify`. `vision_analyze` is left out because it can read arbitrary local image paths. `skills_list` and `skill_view` are left out because they expose private skill content. Artifact tools accept only `.md`, `.html`, `.csv`, `.json`, and `.txt` inside that turn's session artifact root, with traversal, symlink, size, and count limits.
+
+`pd_one_portal_company_reads` is a separate opt-in, off by default. When it is on, the only company-data tool is `portal_sheets_get_range`. The read runs in the Hermes process, not through the profile MCP server, because that server may be an older pinned release and the current Sheets MCP wrapper does not pass a requester, so the existing Drive ACL check is skipped when no user id is supplied. The tool fixes the caller to the bound Mattermost id, rejects model-supplied identity, and denies the read when that id is missing or the Drive ACL check does not allow it. Drive search, Docs metadata, AppSheet, Windows shares, Yammer, and every other safe-ops tool stay closed. Mattermost keeps its existing MCP path. Deploying this Hermes release is what enables the in-process Sheets read; the pinned MCP server does not need to change for it.
+
+Portal session titles are unique per owner. Two employees, and a Mattermost session, may share a title such as `New chat`. The same employee cannot reuse a title. A portal title does not rename or block a Mattermost title. Exact-title lookup used by Mattermost ignores portal-owned rows. On a scoped request, a title error does not include another session's id. `/v1/runs/{id}/approval`, `/clarify`, `/steer`, and `/resolve-unknown` return `404` on a scoped profile.
+
+Under multiplex, `/p/<profile>` is served by the default profile's listener. `platforms.api_server.portal_only_profiles` on that default listener is off by default. When it names profiles such as `pdone`, the listener binds loopback only and serves `/p/pdone/...` only while `pdone` has `require_caller_identity` on. The root API, `/p/default`, and every other profile return `404`. `GET /health` and `GET /v1/health` stay available. Plan this listener at `127.0.0.1:8642`. The default profile needs its own `API_SERVER_KEY` so the listener can start. Portal clients send the `pdone` profile's `API_SERVER_KEY`, not the default key. The webhook listener is unchanged.
 
 ```yaml
 platforms:
@@ -933,11 +941,25 @@ Caller-identity headers (portal proxy → `127.0.0.1` only):
 | `X-PD-Employee-Username` | no | same charset as employee id |
 | `X-PD-Employee-Name` | no | display name, max 256, no CR/LF; percent-encoded UTF-8 is accepted |
 
-Hard enforcement on this surface is identity parse, loopback trust, policy refusal for unknown/ambiguous/inactive/denied callers, session and run ownership, the route allowlist, `HERMES_SESSION_USER_ID`, portal-marker `session_search` in both directions, memory off for the turn, and cronjob off for the turn. Terminal and file tools are bounded only by the profile's toolsets. Other tool and data permissions inside an allowed turn remain prompt-injected, matching Mattermost's `pd_one_policy_bridge`. Mattermost itself injects that policy and does not refuse the inbound turn for a deny or inactive decision; approval auto-allow separately requires an active sender.
+Hard enforcement on this surface is identity parse, loopback trust, policy refusal for unknown/ambiguous/inactive/denied callers, session and run ownership, the route allowlist, the portal tool-name allowlist, `HERMES_SESSION_USER_ID`, portal-marker `session_search` in both directions, and memory off for the turn. Other data permissions inside an allowed turn remain limited to the tools on that allowlist. Mattermost itself injects that policy and does not refuse the inbound turn for a deny or inactive decision; approval auto-allow separately requires an active sender.
 
-Under multiplex, the portal calls `http://127.0.0.1:8644/p/pdone/...` with `Authorization: Bearer <pdone API_SERVER_KEY>` plus those headers.
+Under multiplex, the portal calls `http://127.0.0.1:8642/p/pdone/...` with `Authorization: Bearer <pdone API_SERVER_KEY>` plus those headers.
 
-Final `pdone` keys for this surface (do not set `require_caller_identity` on `default`):
+Default listener keys, only when the portal should be the sole API surface on that port:
+
+```yaml
+platforms:
+  api_server:
+    enabled: true
+    host: 127.0.0.1
+    port: 8642
+    portal_only_profiles:
+      - pdone
+```
+
+The default profile `.env` needs `API_SERVER_KEY` so this listener can start. That key is not the portal client key.
+
+Final `pdone` keys (do not set `require_caller_identity` on `default`):
 
 ```yaml
 platforms:
@@ -948,101 +970,12 @@ platforms:
     pd_one_hermes_policy_root: /home/prodesign/.hermes/profiles/pdone
     pd_one_policy_cache_users: /home/prodesign/.hermes/profiles/pdone/policy-cache/mattermost/users
     pd_one_runtime: portal
+    # pd_one_portal_company_reads: true
 ```
 
-`API_SERVER_KEY` stays in the `pdone` profile `.env`. After deploy, verify on the host without printing either key. Replace `<employee-a>` and `<employee-b>` with two distinct active ids from the Mattermost policy cache. The run POST starts a real turn; stop it after the ownership check.
+`API_SERVER_KEY` stays in the `pdone` profile `.env`. Leave `pd_one_portal_company_reads` off until the in-process Sheets read is wanted. After deploy, run `scripts/pd_one_portal_verify.sh` with `BASE_URL=http://127.0.0.1:8642/p/pdone`, `EMP_A`, `EMP_B`, and either `API_SERVER_KEY` or `PDONE_ENV`. The script does not start a model turn.
 
-```bash
-#!/usr/bin/env bash
-# Live verify for the scoped pdone api_server. Keys go to curl on stdin (-K -),
-# never as argv, and are never printed. curl config values escape " and \.
-set -u
-BASE=http://127.0.0.1:8644
-EMP_A="${EMP_A:?set EMP_A to an active employee id}"
-EMP_B="${EMP_B:?set EMP_B to a different active employee id}"
-SID="portal-verify-a-$(date +%s)"
-PDONE_ENV=/home/prodesign/.hermes/profiles/pdone/.env
-DEFAULT_ENV=/home/prodesign/.hermes/.env
-
-read_key() { awk -F= '/^API_SERVER_KEY=/{sub(/^[^=]*=/,""); gsub(/^"|"$/,""); print; exit}' "$1"; }
-PDONE_KEY=$(read_key "$PDONE_ENV")
-DEFAULT_KEY=$(read_key "$DEFAULT_ENV")
-
-curl_escape() {
-  local s=$1
-  s=${s//\\/\\\\}
-  s=${s//\"/\\\"}
-  printf '%s' "$s"
-}
-
-# curl_code METHOD URL KEY [EMP] [JSON]
-curl_code() {
-  local method=$1 url=$2 key=$3 emp=${4:-} data=${5:-}
-  {
-    printf 'silent\nshow-error\n'
-    printf 'request = "%s"\n' "$(curl_escape "$method")"
-    printf 'url = "%s"\n' "$(curl_escape "$url")"
-    printf 'header = "Authorization: Bearer %s"\n' "$(curl_escape "$key")"
-    if [ -n "$emp" ]; then printf 'header = "X-PD-Employee-Id: %s"\n' "$(curl_escape "$emp")"; fi
-    if [ -n "$data" ]; then
-      printf 'header = "Content-Type: application/json"\n'
-      printf 'data = "%s"\n' "$(curl_escape "$data")"
-    fi
-    printf 'output = "/dev/null"\nwrite-out = "%%{http_code}"\n'
-  } | curl -K -
-  printf '\n'
-}
-
-curl_body() {
-  local method=$1 url=$2 key=$3 emp=$4 data=${5:-}
-  {
-    printf 'silent\nshow-error\n'
-    printf 'request = "%s"\n' "$(curl_escape "$method")"
-    printf 'url = "%s"\n' "$(curl_escape "$url")"
-    printf 'header = "Authorization: Bearer %s"\n' "$(curl_escape "$key")"
-    printf 'header = "X-PD-Employee-Id: %s"\n' "$(curl_escape "$emp")"
-    if [ -n "$data" ]; then
-      printf 'header = "Content-Type: application/json"\n'
-      printf 'data = "%s"\n' "$(curl_escape "$data")"
-    fi
-  } | curl -K -
-}
-
-cleanup() {
-  if [ -n "${RUN_ID:-}" ]; then
-    printf 'cleanup stop run: '; curl_code POST "$BASE/p/pdone/v1/runs/${RUN_ID}/stop" "$PDONE_KEY" "$EMP_A"
-  fi
-  printf 'cleanup delete session: '; curl_code DELETE "$BASE/p/pdone/api/sessions/${SID}" "$PDONE_KEY" "$EMP_A"
-}
-trap cleanup EXIT
-
-echo -n 'missing identity (expect 401): '; curl_code GET "$BASE/p/pdone/api/sessions" "$PDONE_KEY"
-echo -n 'unknown employee (expect 403): '; curl_code GET "$BASE/p/pdone/api/sessions" "$PDONE_KEY" emp-nobody
-echo -n 'create session (expect 201): '; curl_code POST "$BASE/p/pdone/api/sessions" "$PDONE_KEY" "$EMP_A" "{\"id\":\"${SID}\"}"
-echo -n 'cross-employee session (expect 404): '; curl_code GET "$BASE/p/pdone/api/sessions/${SID}" "$PDONE_KEY" "$EMP_B"
-
-RUN_JSON=$(curl_body POST "$BASE/p/pdone/v1/runs" "$PDONE_KEY" "$EMP_A" "{\"session_id\":\"${SID}\",\"input\":\"portal isolation verify\"}")
-RUN_ID=$(printf '%s' "$RUN_JSON" | python3 -c 'import json,sys
-try:
-    print(json.load(sys.stdin).get("run_id",""))
-except Exception:
-    print("")')
-if [ -z "$RUN_ID" ]; then
-  echo 'run create failed: no run_id (POST /v1/runs success is 202)'
-else
-  echo "run created: $RUN_ID"
-  echo -n 'cross-employee run (expect 404): '; curl_code GET "$BASE/p/pdone/v1/runs/${RUN_ID}" "$PDONE_KEY" "$EMP_B"
-  echo -n 'owner stop run (expect 200, or 409 if it already finished): '; curl_code POST "$BASE/p/pdone/v1/runs/${RUN_ID}/stop" "$PDONE_KEY" "$EMP_A"
-  RUN_ID=""
-fi
-
-echo -n 'disallowed route (expect 404): '; curl_code POST "$BASE/p/pdone/v1/chat/completions" "$PDONE_KEY" "$EMP_A" '{"messages":[{"role":"user","content":"hi"}]}'
-echo -n 'default unscoped prefix (expect 200): '; curl_code GET "$BASE/p/default/api/sessions" "$DEFAULT_KEY"
-echo -n 'default unscoped root (expect 200): '; curl_code GET "$BASE/api/sessions" "$DEFAULT_KEY"
-```
-
-Expected status codes: missing identity `401`, unknown employee `403`, create `201`, cross-employee session `404`, cross-employee run `404`, disallowed route `404`, and `default` unscoped `200`. The cleanup trap stops the run and deletes the session.
-
+The committed verify script is `scripts/pd_one_portal_verify.sh`.
 ### Concurrent-run cap
 
 The API server limits how many agent runs may execute at once across the endpoints that start one directly: the OpenAI-compatible endpoints, the Runs endpoints, and the session-chat endpoints (`POST /api/sessions/{id}/chat` and its `/stream` variant, which carry cross-machine agent DMs). Cron-triggered runs (`POST /api/jobs/{id}/run`, `POST /api/cron/fire`) go through the cron scheduler and are governed by cron's own limits, not this cap. The cap is read from `gateway.api_server.max_concurrent_runs` (default **10**; `0` disables the limit, negative values clamp to 0). When the cap is reached, new run-starting requests are rejected with **HTTP 429** `Too many concurrent runs (max N)` — clients should back off and retry.

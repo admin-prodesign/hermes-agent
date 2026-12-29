@@ -78,8 +78,9 @@ def next_title_in_lineage(conn, base_title: str) -> str:
     " #N" suffix, then increment the highest existing number."""
     match = _NUMBERED_TITLE_RE.match(base_title)
     base = match.group(1) if match else base_title
+    unmarked = _sql_json_extract("model_config", "$._pd_portal_owner") + " IS NULL"
     rows = conn.execute(
-        "SELECT title FROM sessions WHERE title = ? OR title LIKE ? ESCAPE '\\'",
+        "SELECT title FROM sessions WHERE (title = ? OR title LIKE ? ESCAPE '\\') AND " + unmarked,
         (base, f"{_escape_like(base)} #%")).fetchall()
     if not rows:
         return base
@@ -182,7 +183,17 @@ _SESSION_MODEL_USAGE_V20_SEED_SQL = """INSERT OR IGNORE INTO session_model_usage
                                  + COALESCE(cache_write_tokens, 0)
                                  + COALESCE(reasoning_tokens, 0) > 0"""
 _TITLE_UNIQUE_INDEX_SQL = (
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_title_unique ON sessions(title) WHERE title IS NOT NULL"
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_title_unique ON sessions(title) "
+    "WHERE title IS NOT NULL AND "
+    + _sql_json_extract("model_config", "$._pd_portal_owner")
+    + " IS NULL"
+)
+_PORTAL_TITLE_UNIQUE_INDEX_SQL = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_portal_title_unique ON sessions("
+    + _sql_json_extract("model_config", "$._pd_portal_owner.employee_id")
+    + ", title) WHERE title IS NOT NULL AND "
+    + _sql_json_extract("model_config", "$._pd_portal_owner")
+    + " IS NOT NULL"
 )
 _STALE_KEY_UPSERT_SQL = (
     "INSERT INTO state_meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value"
@@ -1392,7 +1403,10 @@ def _ensure_unique_title_index(holder: StoreHolder, cursor: sqlite3.Cursor) -> N
     only, the newest highest-ranked keeps it; lower-ranked auto titles are cleared. Each change
     is logged. Must never abort opening the DB, so the repair is guarded."""
     try:
+        cursor.execute("DROP INDEX IF EXISTS idx_sessions_title_unique")
         cursor.execute(_TITLE_UNIQUE_INDEX_SQL)
+        cursor.execute("DROP INDEX IF EXISTS idx_sessions_portal_title_unique")
+        cursor.execute(_PORTAL_TITLE_UNIQUE_INDEX_SQL)
     except sqlite3.IntegrityError:
         # Savepoint: a failure part-way must not leave a half-repaired store for
         # _init_schema to commit without the index.
@@ -1400,7 +1414,11 @@ def _ensure_unique_title_index(holder: StoreHolder, cursor: sqlite3.Cursor) -> N
         try:
             rows = cursor.execute(
                 "SELECT rowid, title, title_source, started_at FROM sessions WHERE title IN "
-                "(SELECT title FROM sessions WHERE title IS NOT NULL GROUP BY title HAVING COUNT(*) > 1)"
+                "(SELECT title FROM sessions WHERE title IS NOT NULL AND "
+                + _sql_json_extract("model_config", "$._pd_portal_owner")
+                + " IS NULL GROUP BY title HAVING COUNT(*) > 1) AND "
+                + _sql_json_extract("model_config", "$._pd_portal_owner")
+                + " IS NULL"
             ).fetchall()
             groups: dict[str, list] = {}
             for row in sorted(rows, key=lambda r: (_title_rank(r[2]), r[3], r[0]), reverse=True):
@@ -1420,7 +1438,10 @@ def _ensure_unique_title_index(holder: StoreHolder, cursor: sqlite3.Cursor) -> N
                     if rowid != keep[0] and _title_rank(source) != user_rank:
                         cursor.execute("UPDATE sessions SET title = NULL WHERE rowid = ?", (rowid,))
                         logger.warning("Cleared duplicate %s session title %r", source, title)
+            cursor.execute("DROP INDEX IF EXISTS idx_sessions_title_unique")
             cursor.execute(_TITLE_UNIQUE_INDEX_SQL)
+            cursor.execute("DROP INDEX IF EXISTS idx_sessions_portal_title_unique")
+            cursor.execute(_PORTAL_TITLE_UNIQUE_INDEX_SQL)
             cursor.execute("RELEASE title_repair")
         except sqlite3.Error:
             cursor.execute("ROLLBACK TO title_repair")

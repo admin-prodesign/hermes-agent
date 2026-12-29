@@ -1186,13 +1186,14 @@ hosted_rooms:
 #         # require_caller_identity: true
 #         # When on, unknown/ambiguous/inactive/denied callers are refused and
 #         # only portal session, run, artifact, and metadata routes are served.
-#         # Scoped turns use Mattermost toolsets unless platform_toolsets.api_server
-#         # is set, keep session_search on that employee's portal sessions, hide
-#         # those portal sessions from unmarked recall, and do not read or write
-#         # profile memory or create cron jobs. Unresolved-row refusal applies
-#         # to api_server turns and bound portal callers; unmarked Mattermost,
-#         # cron, and CLI turns keep normal behavior. Terminal and file tools
-#         # stay bounded only by the profile toolsets.
+#         # Scoped turns use a default-deny tool allowlist: web, todo,
+#         # session_search, and session artifact tools. platform_toolsets.api_server
+#         # may only narrow that list. pd_one_portal_company_reads optionally adds
+#         # portal_sheets_get_range. Memory stays off. Unresolved-row refusal
+#         # applies to api_server turns and bound portal callers; unmarked
+#         # Mattermost, cron, and CLI turns keep normal behavior.
+#         # On the default listener, portal_only_profiles: [pdone] serves only
+#         # /p/pdone while that profile requires caller identity, and binds loopback.
 #         # pd_one_policy_bridge: true
 #         # pd_one_hermes_policy_root: /home/prodesign/.hermes/profiles/pdone
 #         # pd_one_policy_cache_users: /home/prodesign/.hermes/profiles/pdone/policy-cache/mattermost/users

@@ -91,8 +91,11 @@ def artifact_root_for_session(adapter: Any, employee_id: str, session_id: str) -
 def artifact_turn_instruction(root: Path) -> str:
     return (
         "[PD One portal session artifacts]\n"
-        f"Write every generated artifact for this employee session under: {root}\n"
-        "Do not write portal session artifacts outside that directory."
+        "Create, read, list, and edit this session's files only with "
+        "portal_artifact_write, portal_artifact_read, portal_artifact_list, and "
+        "portal_artifact_edit. Those tools stay inside this session's artifact "
+        f"directory: {root}\n"
+        "Do not use terminal, file, or code tools, and do not write outside that directory."
     )
 
 

@@ -38,6 +38,18 @@ MARKER_BY_KIND = {
 # A title without provenance ranks as the user's.
 _TITLE_RANK = {None: 2, TitleSource.DERIVED: 0, TitleSource.LLM: 1, TitleSource.USER: 2}
 _NUMBERED_TITLE_RE = re.compile(r"^(.*?) #(\d+)$")
+
+
+def _portal_owned(row: dict[str, Any]) -> bool:
+    return bool(_portal_owner_id(row))
+
+
+def _portal_owner_id(row: dict[str, Any]) -> str:
+    config = row.get("model_config") if isinstance(row, dict) else None
+    marker = config.get("_pd_portal_owner") if isinstance(config, dict) else None
+    if not isinstance(marker, dict):
+        return ""
+    return str(marker.get("employee_id") or "").strip()
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
@@ -118,7 +130,20 @@ class SessionTitlesConfigMixin:
 
     def _resolve_title_conflict(self, scope: ProfileScope, table: dict[str, dict[str, Any]], session_id: str, title: str) -> Optional[str]:
         """Free ``title`` for ``session_id`` or raise :class:`TitleConflict`: a compression ancestor hands it to its continuation, a retired canonical Bot Chat and an ended empty visible ghost yield it. Returns the id whose title was cleared."""
-        holder = next((row for row in table.values() if row["title"] == title and row["session_id"] != session_id), None)
+        current = table.get(session_id) or {}
+        owner = _portal_owner_id(current)
+        if owner:
+            holder = next((
+                row for row in table.values()
+                if row["title"] == title and row["session_id"] != session_id and _portal_owner_id(row) == owner
+            ), None)
+            if holder is not None:
+                raise ValueError("Title is already in use")
+            return None
+        holder = next((
+            row for row in table.values()
+            if row["title"] == title and row["session_id"] != session_id and not _portal_owned(row)
+        ), None)
         if holder is None:
             return None
         holder_id = str(holder["session_id"])
@@ -199,7 +224,10 @@ class SessionTitlesConfigMixin:
 
     def _titled(self, scope: ProfileScope, title: str) -> Optional[dict[str, Any]]:
         """The row holding ``title``; a retired canonical Bot Chat reads as absent."""
-        row = next((row for row in self._table(scope).values() if row["title"] == title), None)
+        row = next((
+            row for row in self._table(scope).values()
+            if row["title"] == title and not _portal_owned(row)
+        ), None)
         if row is not None and title == CANONICAL_BOT_CHAT_TITLE and self._bot_chat_title_released(scope, row):
             return None
         return row
@@ -216,7 +244,10 @@ class SessionTitlesConfigMixin:
         if title == CANONICAL_BOT_CHAT_TITLE:
             return None if exact is None else SessionId(exact["session_id"])
         prefix = ascii_lower(title + " #")
-        numbered = [row for row in self._table(scope).values() if row["title"] is not None and ascii_lower(row["title"]).startswith(prefix)]
+        numbered = [
+            row for row in self._table(scope).values()
+            if row["title"] is not None and not _portal_owned(row) and ascii_lower(row["title"]).startswith(prefix)
+        ]
         if numbered:
             return SessionId(max(numbered, key=lambda row: (row["started_at"], row["session_id"]))["session_id"])
         return None if exact is None else SessionId(exact["session_id"])
@@ -229,7 +260,8 @@ class SessionTitlesConfigMixin:
         titles = [
             row["title"]
             for row in self._table(scope).values()
-            if row["title"] is not None and (row["title"] == base or ascii_lower(row["title"]).startswith(prefix))
+            if row["title"] is not None and not _portal_owned(row) and (
+                row["title"] == base or ascii_lower(row["title"]).startswith(prefix))
         ]
         if not titles:
             return base

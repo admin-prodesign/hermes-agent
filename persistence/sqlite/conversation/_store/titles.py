@@ -2,6 +2,7 @@
 
 
 from __future__ import annotations
+import json
 import re
 from typing import Any, Optional
 from persistence.sqlite._schema import (
@@ -9,7 +10,9 @@ from persistence.sqlite._schema import (
     next_title_in_lineage,
 )
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema_ddl import _COMPRESSION_CHILD_SQL, _non_continuation_child_sql
+from persistence.sqlite._schema_ddl import (
+    _COMPRESSION_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract,
+)
 from persistence.sqlite.conversation._store.compression import _compression_tip_on, get_compression_tip
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, MAX_TITLE_LENGTH, _session_row_dict
 from persistence.sqlite.conversation._store.rules import _sanitize_surrogates
@@ -120,14 +123,44 @@ def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str
     return [*affected, session_id] if changed else affected
 
 
+def _portal_owner_id(conn, session_id: str) -> str:
+    row = conn.execute("SELECT model_config FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    if row is None:
+        return ""
+    raw = row["model_config"] if isinstance(row, dict) or hasattr(row, "keys") else row[0]
+    if not raw:
+        return ""
+    try:
+        config = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return ""
+    marker = config.get("_pd_portal_owner") if isinstance(config, dict) else None
+    if not isinstance(marker, dict):
+        return ""
+    return str(marker.get("employee_id") or "").strip()
+
+
 def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: str) -> Optional[str]:
     """Free ``title`` for ``session_id`` inside the caller's write transaction, or raise
     ValueError when another session legitimately holds it. The one place the uniqueness
     rule lives, shared by renames and the API server's create-with-title. Returns the id
-    whose title was cleared (an affected row for mutation receipts), else None."""
+    whose title was cleared (an affected row for mutation receipts), else None.
+    Portal-owned sessions are unique per owner and do not collide with unmarked
+    titles, so a portal title cannot rename a Mattermost title."""
+    owner = _portal_owner_id(conn, session_id)
+    if owner:
+        owner_sql = _sql_json_extract("model_config", "$._pd_portal_owner.employee_id")
+        conflict = conn.execute(
+            f"SELECT id FROM sessions WHERE title = ? AND id != ? AND {owner_sql} = ?",
+            (title, session_id, owner),
+        ).fetchone()
+        if conflict:
+            raise ValueError("Title is already in use")
+        return None
+    unmarked = _sql_json_extract("model_config", "$._pd_portal_owner") + " IS NULL"
     conflict = conn.execute(
         f"SELECT id, archived, auto_archived, hidden, {_EMPTY_SESSION_WHERE} AS ghost "
-        "FROM sessions WHERE title = ? AND id != ?", (title, session_id),
+        f"FROM sessions WHERE title = ? AND id != ? AND {unmarked}", (title, session_id),
     ).fetchone()
     if not conflict:
         return None
@@ -232,7 +265,9 @@ def get_session_by_title(holder: StoreHolder, title: str) -> Optional[dict[str, 
     row = holder._read_one(
         "SELECT s.*, COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved "
         "FROM sessions s LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash "
-        "WHERE s.title = ?", (title,))
+        "WHERE s.title = ? AND "
+        + _sql_json_extract("s.model_config", "$._pd_portal_owner")
+        + " IS NULL", (title,))
     if not row:
         return None
     session = _session_row_dict(row)
@@ -261,7 +296,9 @@ def resolve_session_by_title(holder: StoreHolder, title: str) -> Optional[str]:
     # Escape LIKE wildcards so "%"/"_" in titles cannot false-match.
     numbered = holder._read_all(
         "SELECT id, title, started_at FROM sessions "
-        "WHERE title LIKE ? ESCAPE '\\' ORDER BY started_at DESC",
+        "WHERE title LIKE ? ESCAPE '\\' AND "
+        + _sql_json_extract("model_config", "$._pd_portal_owner")
+        + " IS NULL ORDER BY started_at DESC",
         (f"{_escape_like(title)} #%",))
     return numbered[0]["id"] if numbered else (exact["id"] if exact else None)
 

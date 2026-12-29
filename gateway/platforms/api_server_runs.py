@@ -1115,6 +1115,9 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
         try:
             from gateway.platforms.api_server_portal_identity import restore_caller
             restore_caller(run.portal_caller)
+            if run.portal_caller is not None:
+                from tools.portal_allowlist import activate_portal_allowlist
+                activate_portal_allowlist()
             # Contextvars, not process env: concurrent runs must not share identity.
             resets.append((set_current_session_key(run.approval_session_key), reset_current_session_key))
             # chat_id carries the raw session id like _run_agent() does; without it

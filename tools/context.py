@@ -269,6 +269,16 @@ def hosted_tool_refusal(tool_name: str) -> Optional[str]:
     return _message(tool_name, "only tools that act solely through the agent's sandbox are enabled")
 
 
+def tool_dispatch_refusal(tool_name: str) -> tuple[Optional[str], str]:
+    """Hosted refusal first, then the scoped portal allowlist. ``(message, error_type)``."""
+    if message := hosted_tool_refusal(tool_name):
+        return message, "hosted_tool_refused"
+    from tools.portal_allowlist import portal_tool_refusal  # health: allow PLC0415 -- allowlist imports gateway identity
+    if message := portal_tool_refusal(tool_name):
+        return message, "portal_tool_refused"
+    return None, "hosted_tool_refused"
+
+
 def _home_elsewhere() -> bool:
     """Whether a plugin runs this process's profile elsewhere (the home a multi-profile host has
     bound for the caller). Kept per home, so asking at every hook event is cheap."""

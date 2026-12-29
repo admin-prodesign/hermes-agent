@@ -4,7 +4,6 @@ Serves /v1/chat/completions, /v1/responses, /v1/models, /v1/capabilities, /api/s
 /health* (full table: ``APIServerAdapter._http_route_table``); any OpenAI-compatible frontend connects at
 http://localhost:8642/v1 with API_SERVER_KEY. Under ``gateway.multiplex_profiles`` secondary profiles live at ``/p/<profile>/...``.
 """
-
 from __future__ import annotations
 
 import asyncio
@@ -2533,7 +2532,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             try:
                 await sessions.set_title(session_id, "" if body["title"] is None else str(body["title"]))
             except ValueError as exc:
-                return _error_response(str(exc), 400, code="invalid_title")
+                from gateway.platforms.api_server_portal_identity import patch_title_error
+                return _error_response(patch_title_error(self, exc), 400, code="invalid_title")
         # Pinned last: set_pinned clears hidden, so a pin in the same request
         # wins over an explicit hidden (same order as the dashboard's _RENAME_FLAG_SETTERS).
         if "archived" in body:
@@ -3682,6 +3682,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     def _api_key_passes_startup_guard(self) -> bool:
         """Return True when API_SERVER_KEY is present and strong enough to start."""
+        from gateway.platforms.api_server_portal_listener import portal_only_bind_refusal
+        if portal_only_bind_refusal(self):
+            logger.error("[%s] Refusing to start: portal-only listener binds loopback only.", self.name)
+            return False
         if not self._api_key:
             logger.error(
                 "[%s] Refusing to start: API_SERVER_KEY is required for the API server, "
@@ -3782,10 +3786,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             install_plugin_route_dispatcher(self._app, self)  # innermost, and there for plugins loaded later
             self._runner = web.AppRunner(self._app)
             await self._runner.setup()
-# Bind directly instead of probing 127.0.0.1 first — the old single-family pre-probe raced the
-            # real bind and reported a TIME_WAIT socket as "in use" (#10297), failing gateway restarts for
-            # up to ~60s. Platform-dependent SO_REUSEADDR and the macOS TIME_WAIT rebind live in
-            # start_tcp_site; the loop below covers a predecessor still holding the port for a moment.
+            # Bind directly; start_tcp_site owns SO_REUSEADDR and the TIME_WAIT rebind.
             try:
                 # aiohttp registers a site with its runner before binding, so a failed start leaves the
                 # site registered: rebuild the runner per attempt rather than reach into its internals.
@@ -3876,5 +3877,4 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return await send_clarify(self, chat_id=chat_id, clarify_id=clarify_id)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
-        """Return basic info about the API server."""
         return {"name": "API Server", "type": "api", "host": self._host, "port": self._port}

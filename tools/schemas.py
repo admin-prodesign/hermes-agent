@@ -22,6 +22,7 @@ from tools import context as tool_context, schema_sanitizer
 from tools.registry import (
     CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, discover_builtin_tools,
     registry)
+from tools.portal_allowlist import filter_advertised_tools, portal_allowlist_fingerprint
 from tools.toolsets import _is_delegated_child_context, _is_dispatcher_owned_worker, _select_tool_names
 
 logger = logging.getLogger(__name__)
@@ -146,6 +147,10 @@ def get_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disabled_
     return list(cached)
 
 
+def _portal_allowlist_fingerprint():
+    return portal_allowlist_fingerprint()
+
+
 def _tool_defs_cache_key(
     enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]], skip_tool_search_assembly: bool,
 ) -> Optional[tuple]:
@@ -172,6 +177,7 @@ def _tool_defs_cache_key(
         bool(os.environ.get("HERMES_KANBAN_TASK")), bool(skip_tool_search_assembly),
         _is_delegated_child_context(), _is_dispatcher_owned_worker(), profile_scope, check_fn_cache_epoch(),
         hosted_scope() is not None,
+        _portal_allowlist_fingerprint(),
     )
 
 
@@ -384,7 +390,8 @@ def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disa
 
     # A hosted scope runs only its allowlist (the tool_search bridge included): advertising the
     # rest would only earn refusals.
-    return [tool for tool in filtered_tools if tool_context.hosted_tool_refusal(tool["function"]["name"]) is None]
+    advertised = [tool for tool in filtered_tools if tool_context.hosted_tool_refusal(tool["function"]["name"]) is None]
+    return filter_advertised_tools(advertised)
 
 
 def get_all_tool_names() -> list[str]:

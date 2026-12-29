@@ -91,6 +91,14 @@ CLIENT_SURFACE_TOOLSETS = frozenset({"project", "desktop_ui", "catalog"})
 TOOLSETS = {
     # Basic toolsets - individual tool categories
     "web": _ts("Web research and content extraction tools", ["web_search", "web_extract"]),
+    "portal_artifacts": _ts(
+        "Portal session artifact files",
+        ["portal_artifact_list", "portal_artifact_read", "portal_artifact_write", "portal_artifact_edit"],
+    ),
+    "portal_company_reads": _ts(
+        "Caller-bound portal company reads",
+        ["portal_sheets_get_range"],
+    ),
     "search": _ts("Web search only (no content extraction/scraping)", ["web_search"]),
     "x_search": _ts(
         "Search X (Twitter) posts and threads via xAI's built-in x_search Responses "

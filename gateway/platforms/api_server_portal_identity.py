@@ -43,6 +43,7 @@ _PORTAL_KEYS = (
     "pd_one_policy_cache_users",
     "pd_one_policy_bridge_mode",
     "pd_one_runtime",
+    "pd_one_portal_company_reads",
 )
 _SCOPED_EXACT = frozenset({
     ("GET", "/health"), ("GET", "/health/detailed"), ("GET", "/v1/health"),
@@ -119,6 +120,9 @@ def bind_api_server_session(
     """
     if portal_caller is not None:
         restore_caller(portal_caller)
+    if current_caller() is not None:
+        from tools.portal_allowlist import activate_portal_allowlist
+        activate_portal_allowlist()
     return set_session_vars(
         platform="api_server", chat_id=chat_id, session_key=session_key, session_id=session_id,
         user_id=portal_session_user_id(), profile=profile, async_delivery=False, cron_session="",
@@ -278,9 +282,31 @@ def _request_path(request: Any) -> str:
     return path or "/"
 
 
+_SCOPED_RUN_DENY_SUFFIXES = ("/approval", "/clarify", "/steer", "/resolve-unknown")
+
+
+def _public_title_error(exc: BaseException) -> str:
+    text = str(exc)
+    if "already in use by session" in text or text == "Title is already in use":
+        return "Title is already in use"
+    return text
+
+
+def patch_title_error(adapter: Any, exc: BaseException) -> str:
+    """Scoped patch errors never include another session's id."""
+    try:
+        if identity_required(adapter):
+            return _public_title_error(exc)
+    except PortalConfigError:
+        return "Title is already in use" if "already in use" in str(exc) else str(exc)
+    return str(exc)
+
+
 def scoped_route_allowed(request: Any) -> bool:
     method = str(getattr(request, "method", "") or "").upper()
     path = _request_path(request)
+    if path.startswith("/v1/runs/") and path.endswith(_SCOPED_RUN_DENY_SUFFIXES):
+        return False
     if (method, path) in _SCOPED_EXACT:
         return True
     return any(path.startswith(prefix) for prefix in _SCOPED_PREFIXES)
@@ -292,6 +318,10 @@ async def portal_scope_middleware(request: Any, handler: Any):
     adapter = request.app.get("api_server_adapter") if getattr(request, "app", None) is not None else None
     if adapter is None:
         return await handler(request)
+    from gateway.platforms.api_server_portal_listener import portal_only_denial
+    denied = portal_only_denial(adapter, request)
+    if denied is not None:
+        return denied
     try:
         required = identity_required(adapter)
     except (PortalConfigError, OSError):
@@ -769,7 +799,7 @@ async def create_owned_session(adapter: Any, *, session_id: str, source: str, mo
         return _error_response(
             f"Session was deleted; its id cannot be reused: {session_id}", 409, code="session_deleted")
     except (TitleConflict, CanonicalTitleLocked, ValueError) as exc:
-        return _error_response(str(exc), 400, code="invalid_title")
+        return _error_response(_public_title_error(exc), 400, code="invalid_title")
     ensure_session_artifact_root(owner["user_id"], session_id)
     session = _session_row(created) if created is not None else {"id": session_id, "user_id": owner["user_id"]}
     return web.json_response(
@@ -845,15 +875,19 @@ def session_portal_employee(adapter: Any, session_id: Optional[str]) -> str:
 
 
 def scoped_portal_toolsets(user_config: dict[str, Any]) -> list[str]:
-    """Mattermost toolsets unless api_server is explicit, minus memory and cronjob."""
+    """Default-deny portal toolsets. An explicit api_server list may only narrow them."""
     from hermes_cli.tools_config import _platform_toolsets_explicitly_saved
+    from tools.portal_allowlist import activate_portal_allowlist, company_reads_enabled
     from tools.toolsets import _get_platform_tools
 
-    platform = "api_server" if _platform_toolsets_explicitly_saved(user_config, "api_server") else "mattermost"
-    toolsets = set(_get_platform_tools(user_config, platform))
-    toolsets.discard("memory")
-    toolsets.discard("cronjob")
-    return sorted(toolsets)
+    activate_portal_allowlist(user_config)
+    allowed = ["web", "todo", "session_search", "portal_artifacts"]
+    if company_reads_enabled(user_config):
+        allowed.append("portal_company_reads")
+    if _platform_toolsets_explicitly_saved(user_config, "api_server"):
+        explicit = set(_get_platform_tools(user_config, "api_server"))
+        allowed = [name for name in allowed if name in explicit]
+    return allowed
 
 
 def _marker_unresolved(adapter: Any, session_id: Optional[str]) -> bool:
@@ -871,9 +905,8 @@ def _marker_unresolved(adapter: Any, session_id: Optional[str]) -> bool:
 def portal_agent_limits(adapter: Any, user_config: dict[str, Any], session_id: Optional[str]) -> tuple[list[str], bool, Any]:
     """``(enabled_toolsets, skip_memory, memory_manager)`` for an api_server agent.
 
-    A portal-marked session uses the profile's Mattermost toolsets unless
-    ``platform_toolsets.api_server`` is an explicit list, and memory and cronjob
-    stay off. If the profile or caller is scoped and the marker cannot be
+    A portal-marked session uses the default-deny portal tool allowlist.
+    ``platform_toolsets.api_server`` may only narrow that list. Memory stays off. If the profile or caller is scoped and the marker cannot be
     resolved, apply those limits from the bound caller or refuse the turn.
     Unmarked sessions on an unscoped profile keep the api_server toolsets and
     the session memory checkout.
@@ -891,6 +924,8 @@ def portal_agent_limits(adapter: Any, user_config: dict[str, Any], session_id: O
         from tools.session_search_portal import remember_session_owner
         remember_session_owner(session_id, employee or portal_session_user_id())
         return scoped_portal_toolsets(user_config), True, None
+    from tools.portal_allowlist import clear_portal_allowlist
+    clear_portal_allowlist()
     return (
         sorted(_get_platform_tools(user_config, "api_server")),
         False,
@@ -952,6 +987,7 @@ async def handle_fork_session(adapter: Any, request: Any) -> Any:
         return _error_response("Portal profile config is unreadable", 503, code="portal_config_unavailable")
 
     title = body.get("title")
+    explicit_title = title is not None
     if title is None:
         base = source.get("title") or "fork"
         title = f"{base} fork"
@@ -962,18 +998,31 @@ async def handle_fork_session(adapter: Any, request: Any) -> Any:
         fields = portal_fork_fields(adapter, source, fork_id)
         config = dict(fields.get("model_config") or {})
         config["_branched_from"] = source_id
-        try:
-            await sessions.create_exclusive(
-                SessionId(fork_id), source="api_server", model=source.get("model"),
-                model_config=config, system_prompt=source.get("system_prompt"),
-                title=str(title), user_id=fields.get("user_id"))
-        except Exception as exc:
-            from gateway.platforms.api_server import CanonicalTitleLocked, SessionExists, TitleConflict
-            if isinstance(exc, SessionExists):
-                return _error_response(f"{exc}: {fork_id}", 409, code=exc.code)
-            if isinstance(exc, (TitleConflict, CanonicalTitleLocked, ValueError)):
-                return _error_response(str(exc), 400, code="invalid_title")
-            raise
+        base = source.get("title") or "fork"
+        attempt = str(title)
+        created = False
+        last_title_error: Optional[BaseException] = None
+        for suffix in range(2, 40):
+            try:
+                await sessions.create_exclusive(
+                    SessionId(fork_id), source="api_server", model=source.get("model"),
+                    model_config=config, system_prompt=source.get("system_prompt"),
+                    title=attempt, user_id=fields.get("user_id"))
+                created = True
+                break
+            except Exception as exc:
+                from gateway.platforms.api_server import CanonicalTitleLocked, SessionExists, TitleConflict
+                if isinstance(exc, SessionExists):
+                    return _error_response(f"{exc}: {fork_id}", 409, code=exc.code)
+                if isinstance(exc, (TitleConflict, CanonicalTitleLocked, ValueError)):
+                    last_title_error = exc
+                    if explicit_title or suffix == 39:
+                        return _error_response(_public_title_error(exc), 400, code="invalid_title")
+                    attempt = f"{base} #{suffix}"
+                    continue
+                raise
+        if not created:
+            return _error_response(_public_title_error(last_title_error or ValueError("Title is already in use")), 400, code="invalid_title")
         await sessions.create(NewSession(
             session_id=SessionId(fork_id), source="api_server", model=source.get("model"),
             system_prompt=source.get("system_prompt"), parent_session_id=SessionId(source_id),
@@ -993,7 +1042,7 @@ async def handle_fork_session(adapter: Any, request: Any) -> Any:
         try:
             await sessions.set_title(fork_id, str(title))
         except ValueError as exc:
-            return _error_response(str(exc), 400, code="invalid_title")
+            return _error_response(_public_title_error(exc), 400, code="invalid_title")
     fork = _session_row(found) if (found := await sessions.get(fork_id)) else {
         "id": fork_id, "parent_session_id": source_id}
     return web.json_response(

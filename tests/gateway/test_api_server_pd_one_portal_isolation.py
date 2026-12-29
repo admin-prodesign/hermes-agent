@@ -726,8 +726,6 @@ async def test_scoped_turn_disables_profile_memory(policy_root, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_scoped_turn_uses_mattermost_toolsets_unless_api_server_is_explicit(policy_root, monkeypatch):
-    from tools.toolsets import _get_platform_tools
-
     adapter = _scoped_adapter(policy_root)
     captured: dict = {}
     _patch_agent_runtime(monkeypatch, captured)
@@ -742,21 +740,20 @@ async def test_scoped_turn_uses_mattermost_toolsets_unless_api_server_is_explici
     adapter._create_agent(
         session_id="sess-tools",
         model_options={"enabled_toolsets": ["memory"], "toolsets": ["memory"], "tools": ["memory"]})
-    expected = sorted(set(_get_platform_tools({}, "mattermost")) - {"memory", "cronjob"})
+    expected = ["web", "todo", "session_search", "portal_artifacts"]
     assert captured.get("enabled_toolsets") == expected
     from tools.toolsets import resolve_toolset
     resolved = {tool for name in expected for tool in resolve_toolset(name)}
-    assert "terminal" in resolved and "read_file" in resolved
+    assert "terminal" not in resolved and "read_file" not in resolved
     assert "memory" not in resolved
-    assert "cronjob" not in expected
+    assert "web_search" in resolved and "portal_artifact_write" in resolved
 
     monkeypatch.setattr(
         "gateway.run._load_gateway_config",
-        lambda: {"platform_toolsets": {"api_server": ["terminal", "file"]}})
+        lambda: {"platform_toolsets": {"api_server": ["terminal", "file", "web"]}})
     captured.clear()
     adapter._create_agent(session_id="sess-tools")
-    assert set(captured.get("enabled_toolsets") or []) == set(_get_platform_tools(
-        {"platform_toolsets": {"api_server": ["terminal", "file"]}}, "api_server")) - {"memory", "cronjob"}
+    assert captured.get("enabled_toolsets") == ["web"]
 
 
 @pytest.mark.asyncio
