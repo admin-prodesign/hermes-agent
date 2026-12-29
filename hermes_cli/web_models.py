@@ -415,8 +415,9 @@ class CronJobCreate(BaseModel):
     # Validated in cron.jobs.create_job (unknown IANA zone / out-of-range grace -> 400).
     timezone: Optional[str] = None
     grace_minutes: Optional[int | str] = None
-    # Missed-run policy: true runs one catch-up, false skips; omitted follows the default.
-    catch_up: Optional[StrictBool] = None
+    # Missed-run policy: true/once runs one catch-up, queue runs each owed slot, false/skip
+    # skips; omitted follows the default. Bools stay accepted for existing clients.
+    catch_up: Optional[StrictBool | Literal["once", "queue", "skip", "on", "off"]] = None
     # Header/footer wrapping: None inherits cron.wrap_response; a bool overrides it per job.
     wrap_response: Optional[StrictBool] = None
 

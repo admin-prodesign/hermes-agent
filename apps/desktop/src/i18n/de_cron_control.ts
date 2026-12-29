@@ -13,6 +13,7 @@ export const deCronControl: CronControlCopy = {
   catchUpChoices: {
     default: 'Standard verwenden',
     run: 'Einmal nachholen',
+    queue: 'Jeden offenen Slot nachholen',
     skip: 'Überspringen'
   }
 }

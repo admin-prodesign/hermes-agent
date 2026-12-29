@@ -166,7 +166,10 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 progress = state['progress_at']
                 await asyncio.to_thread(touch_execution_progress, request_id)
             if state['status'] == 'terminal':
-                job.update(state.get('job_flags') or {})
+                from gateway.session_cron import validated_run_job_flags
+                job.pop('_cron_tool_calls_attempted', None)
+                job.pop('_cron_failed_before_agent', None)
+                job.update(validated_run_job_flags(state.get('job_flags')))
                 # The run's own session holds its answer; delivery names it (see _deliver_result).
                 job['_run_session_id'] = receipt.get('session_id')
                 return tuple(state['result'])
@@ -302,7 +305,12 @@ def reconcile_pending(*, allow_connect=True):
                     atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
                 continue
             success, output, answer, error = state['result']
-            job = dict(state['job'], **(state.get('job_flags') or {}))
+            from gateway.session_cron import bind_fire_slot, validated_run_job_flags
+            job = dict(state['job'])
+            job.pop('_cron_tool_calls_attempted', None)
+            job.pop('_cron_failed_before_agent', None)
+            job.update(validated_run_job_flags(state.get('job_flags')))
+            bind_fire_slot(job)
             job['execution_id'] = params['request_id']
             job['_run_session_id'] = state.get('session_id')
             # The same result verdicts as the ordinary tail: an agent-declared [CRON_FAILURE] and a

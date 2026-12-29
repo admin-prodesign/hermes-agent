@@ -75,6 +75,7 @@ describe('cron editor missed-run policy', () => {
 
     expect(cronEditorUpdates({ ...SAVE }, { scriptOnlyJob: false })).not.toHaveProperty('catch_up')
     expect(cronEditorUpdates({ ...SAVE, catchUp: catchUpValue('run') }, { scriptOnlyJob: false }).catch_up).toBe(true)
+    expect(cronEditorUpdates({ ...SAVE, catchUp: catchUpValue('queue') }, { scriptOnlyJob: false }).catch_up).toBe('queue')
     expect(stored).toBe('skip')
     expect(
       cronEditorUpdates({ ...SAVE, catchUp: catchUpValue('default') }, { scriptOnlyJob: true }).catch_up

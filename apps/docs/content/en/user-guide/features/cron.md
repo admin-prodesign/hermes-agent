@@ -1421,16 +1421,42 @@ This does not change resume behavior or the hosted-provider sweep below.
 **Per job.** A job can override the default with `catch_up`:
 
 ```bash
-hermes cron create "0 7 * * 1-5" "Morning brief" --catch-up off   # a stale brief is useless: skip
-hermes cron edit <job> --catch-up on                                # always run once on return
+hermes cron create "0 7 * * 1-5" "Morning brief" --catch-up skip    # a stale brief is useless: skip
+hermes cron edit <job> --catch-up once                              # always run once on return
+hermes cron edit <job> --catch-up queue                             # run each owed slot
 ```
 
-(`cronjob_manage` takes `catch_up: true|false`; the Desktop job editor has the same choice as
-**Missed runs**: *Use the default*, *Run once when back*, *Skip them*.) Without it, recurring jobs
+`--catch-up on` / `off` remain aliases of `once` / `skip`. Policies:
+
+- `once` (default for recurring jobs): coalesce any number of missed or failed slots into a single run.
+- `queue`: run each missed or failed slot and pass its slot date (`HERMES_CRON_SLOT_DATE`) or ISO week key (`HERMES_CRON_SLOT_WEEK`) to the job.
+- `skip`: drop late runs and wait for the next slot.
+
+Outage catch-up is off until you turn it on, so per-job `catch_up` policies can be set first:
+
+```yaml
+cron:
+  catch_up_outage: true   # default: false
+```
+
+Or run `hermes config set cron.catch_up_outage true`. While it is off, a dependency failure is not marked and recovery does not re-run anything, so enabling it later does not replay a backlog from the off period. Agent prompts also stay unchanged: the `[SCHEDULED SLOT: ...]` line is added only while the switch is on.
+
+With it on, a run that fails because DNS, the network, Google (`gog`), Bitwarden (`bws`) or Mattermost cannot be reached is marked pending instead of being dropped after the alert. The failure text is matched first, including `temporary DNS resolution failure`, `timeout awaiting response headers`, `NameResolutionError`, and `error connecting to` followed by a hostname. A script that only reports an opaque failure, such as a bare non-zero exit, is marked only when the recovery probes confirm an outage: a probe that fails is retried once, and one lost packet that succeeds on retry is not enough. Probe results are cached for 60 seconds per profile, and concurrent failures share one probe round. Probing never runs on a successful run or while the switch is off, and it does not hold the tick lock or the jobs lock. If the probes are healthy, an opaque failure stays unmarked. The mark records whether it came from the failure text or from the probes.
+
+An agent job is marked on either the text path or the probe path only when that failed run provably made no tool attempts. The cron runner starts the count at zero for a run it tracks, adds every attempt across continuations, and keeps the count if an exception escapes. The gateway copies that count, including a genuine zero, back to the firing scheduler; a missing or invalid count stays unknown. A Codex app-server turn counts its own tool items, and a turn that never reports them stays unknown. If a tool ran, or the tally is unknown, the job stays scheduled and the skip is logged. A failure before the agent started can still be marked. `no_agent` script jobs and missed slots that never ran are unchanged.
+
+Operator cancel, a missing script, and invalid config are never marked. A recovery check every few minutes re-runs pending jobs one at a time once those dependencies answer. If the selected recovery job is already due in this tick, the next eligible pending job is selected instead, and no attempt is counted for the skipped selection. Ordinary script errors stay unmarked when the probes are healthy. Jobs that fire fewer than twice a day are never paused for this, and a paused job stays paused. Recovery gives up after five attempts or 24 hours, logs a warning, and leaves the job scheduled. A recovery run that fails opaquely while the probes still confirm the outage keeps those bounded retries.
+
+The recovery run sets `HERMES_CRON_SCHEDULED_INSTANT`, `HERMES_CRON_SLOT_DATE` and `HERMES_CRON_SLOT_WEEK` for the owed slot. Existing scripts do not read those variables until they are updated; a script that stamps "today" still uses the wall clock. If a script already posted and then failed on a later network call, the catch-up run can repeat that side effect unless the script's own date or week stamp refuses the duplicate.
+
+If the job itself succeeded and only delivery failed, the job is not re-run. The delivery queue retries the send.
+
+(`cronjob_manage` takes `catch_up: true|false|once|queue|skip`; the Desktop job editor has the same choice as
+**Missed runs**: *Use the default*, *Run once when back*, *Run each owed slot*, *Skip them*.) Without it, recurring jobs
 skip a miss past an explicit `--grace-minutes` and otherwise follow `cron.catch_up_missed`;
 one-shots keep their 120-second grace: a reminder missed by more than
-that is dropped. A one-shot with `--catch-up on` instead fires once, late, when the scheduler is
-back. `--catch-up on` also beats `--grace-minutes`: the grace sets when a run counts as missed,
+that is dropped. A one-shot with `--catch-up once` instead fires once, late, when the scheduler is
+back. `--catch-up once` also beats `--grace-minutes`: the grace sets when a run counts as missed,
 and the job still runs once for it.
 
 **Missed runs are visible.** Every slot the scheduler passes over is booked as one `missed ×N`

@@ -5,16 +5,55 @@ import json
 import threading
 
 _lock = threading.Lock()
+_CRON_ATTEMPTED = "cron_attempted"
+
+
+def _stored(agent):
+    return getattr(agent, "_turn_tool_tally", None)
+
+
+def _turn_tally(stored):
+    return stored if isinstance(stored, dict) and "attempted" in stored else None
+
+
+def _cron_count(stored):
+    if not isinstance(stored, dict) or _CRON_ATTEMPTED not in stored:
+        return None
+    value = stored[_CRON_ATTEMPTED]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
 
 
 def reset(agent):
     with _lock:
-        agent._turn_tool_tally = {"attempted": 0, "refused": 0, "refused_names": [], "not_started": 0,
-                                  "unsaved_after_run": False}
+        cron = _cron_count(_stored(agent))
+        tally = {"attempted": 0, "refused": 0, "refused_names": [], "not_started": 0,
+                 "unsaved_after_run": False}
+        if cron is not None:
+            tally[_CRON_ATTEMPTED] = cron
+        agent._turn_tool_tally = tally
+
+
+def begin_cron_run(agent) -> None:
+    """Start this cron run's tool count at a genuine zero, including before the first turn reset.
+    A later begin on the same agent replaces a stale count and leaves an in-flight turn tally."""
+    with _lock:
+        stored = _stored(agent)
+        if isinstance(stored, dict):
+            stored[_CRON_ATTEMPTED] = 0
+            return
+        agent._turn_tool_tally = {_CRON_ATTEMPTED: 0}
+
+
+def cron_run_attempts(agent):
+    """This cron run's tool attempts, including a genuine zero. None when no run installed a count."""
+    with _lock:
+        return _cron_count(_stored(agent))
 
 
 def _tally(agent):
-    return getattr(agent, "_turn_tool_tally", None)
+    return _turn_tally(_stored(agent))
 
 
 def _attempted_tally(agent):
@@ -44,7 +83,7 @@ def unsaved_after_run(agent) -> bool:
 
 def count_not_started(tally) -> None:
     """Book one registry call stopped before its handler on ``tally`` (a turn's tally; None outside a turn)."""
-    if tally is not None:
+    if tally is not None and "not_started" in tally:
         with _lock:
             tally["not_started"] += 1
 
@@ -75,11 +114,16 @@ def _guard_refused(name, result):
 def count_attempt(agent):
     """Book one attempt that is not a refusal; returns the turn's tally (None outside a turn).
     A call whose arguments never parsed is answered before execution middleware runs, and it
-    counts here: else one malformed call beside one refused call read as every call refused."""
+    counts here: else one malformed call beside one refused call read as every call refused.
+    A cron run count lives on the same stored tally and still advances outside a turn."""
     with _lock:
-        tally = _tally(agent)
+        stored = _stored(agent)
+        tally = _turn_tally(stored)
         if tally is not None:
             tally["attempted"] += 1
+        cron = _cron_count(stored)
+        if cron is not None:
+            stored[_CRON_ATTEMPTED] = cron + 1
         return tally
 
 

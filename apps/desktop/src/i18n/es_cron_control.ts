@@ -13,6 +13,7 @@ export const esCronControl: CronControlCopy = {
   catchUpChoices: {
     default: 'Usar el valor predeterminado',
     run: 'Ejecutar una vez al volver',
+    queue: 'Ejecutar cada hueco pendiente',
     skip: 'Omitirlas'
   }
 }

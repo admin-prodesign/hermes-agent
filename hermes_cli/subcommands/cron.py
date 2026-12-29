@@ -12,18 +12,25 @@ def _flag(parser, *names, help, **kw):
     parser.add_argument(*names, action="store_true", help=help, **kw)
 
 
-def _catch_up_flag(value: str) -> bool:
-    if value not in ("on", "off"):
-        raise argparse.ArgumentTypeError("use 'on' (run missed runs once) or 'off' (skip them)")
-    return value == "on"
+def _catch_up_flag(value: str):
+    lowered = value.strip().lower()
+    if lowered in ("on", "once"):
+        return True
+    if lowered in ("off", "skip"):
+        return False
+    if lowered == "queue":
+        return "queue"
+    raise argparse.ArgumentTypeError(
+        "use 'on'/'once' (run missed or failed slots once), 'queue' (run each owed slot), "
+        "or 'off'/'skip' (drop late runs)")
 
 
 def _add_catch_up(parser) -> None:
     parser.add_argument(
-        "--catch-up", dest="catch_up", type=_catch_up_flag, metavar="{on,off}",
-        help="Runs missed while the machine was off: 'on' runs once on return, 'off' skips "
-             "them (each is booked as a 'missed' row in `hermes cron runs`). Default: "
-             "cron.catch_up_missed for recurring jobs; one-shots skip.")
+        "--catch-up", dest="catch_up", type=_catch_up_flag, metavar="{on,off,once,queue,skip}",
+        help="Missed or failed slots: 'once'/'on' runs once on return, 'queue' runs each "
+             "owed slot and passes its date or week key, 'skip'/'off' drops late runs. "
+             "Default: once for recurring jobs (cron.catch_up_missed); one-shots skip.")
 
 
 def _add_wrap_response(parser, *, allow_inherit: bool = False) -> None:

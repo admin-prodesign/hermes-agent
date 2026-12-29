@@ -1,8 +1,10 @@
 """Cron refusal evidence comes from real turns; a middleware short-circuit is not a refusal (#135544)."""
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from agent import turn_tool_tally
 from tests.agent.test_run_agent import _mock_response, _mock_tool_call
 from tests.agent.test_turn_user_intervened import _PROBE, _loop_agent, _run
 
@@ -32,6 +34,40 @@ def test_turn_counts_attempts_and_real_dispatch(monkeypatch, policy):
     # Cached agents start each turn clean, including a text-only turn after a refusal.
     next_result = _run(agent, lambda _: _mock_response(content="hello"))
     assert not any(key.startswith("tool_calls_") for key in next_result)
+
+
+def test_cron_run_tally_keeps_a_genuine_zero_across_turns_and_export_still_omits_it():
+    agent = SimpleNamespace()
+    turn_tool_tally.reset(agent)
+    plain = {}
+    turn_tool_tally.export(agent, plain)
+    assert "tool_calls_attempted" not in plain
+    assert turn_tool_tally.cron_run_attempts(agent) is None
+
+    fresh = SimpleNamespace()
+    turn_tool_tally.begin_cron_run(fresh)
+    assert turn_tool_tally.count_attempt(fresh) is None
+    assert turn_tool_tally.cron_run_attempts(fresh) == 1
+    turn_tool_tally.reset(fresh)
+    assert turn_tool_tally.cron_run_attempts(fresh) == 1
+
+    turn_tool_tally.begin_cron_run(agent)
+    turn_tool_tally.reset(agent)
+    assert turn_tool_tally.cron_run_attempts(agent) == 0
+    turn_tool_tally.count_attempt(agent)
+    turn_tool_tally.reset(agent)
+    assert turn_tool_tally.cron_run_attempts(agent) == 1
+    exported = {}
+    turn_tool_tally.export(agent, exported)
+    assert "tool_calls_attempted" not in exported
+
+    turn_tool_tally.begin_cron_run(agent)
+    assert turn_tool_tally.cron_run_attempts(agent) == 0
+    turn_tool_tally.reset(agent)
+    exported = {}
+    turn_tool_tally.export(agent, exported)
+    assert "tool_calls_attempted" not in exported
+    assert turn_tool_tally.cron_run_attempts(agent) == 0
 
 
 @pytest.mark.parametrize("segment", ["sequential", "parallel"])

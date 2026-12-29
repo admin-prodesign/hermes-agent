@@ -80,14 +80,30 @@ export function jobLastCancelReason(job: Pick<CronJob, 'latest_execution'>): nul
 
 // The editor's missed-run choice. `default` stores nothing, so the job follows
 // `cron.catch_up_missed` (recurring) or skips (one-shot), exactly as before the field existed.
-export type CatchUpChoice = 'default' | 'run' | 'skip'
+export type CatchUpChoice = 'default' | 'run' | 'queue' | 'skip'
 
-export const CATCH_UP_CHOICES: readonly CatchUpChoice[] = ['default', 'run', 'skip']
+export const CATCH_UP_CHOICES: readonly CatchUpChoice[] = ['default', 'run', 'queue', 'skip']
 
-export function catchUpChoice(value: boolean | null | undefined): CatchUpChoice {
-  return value === true ? 'run' : value === false ? 'skip' : 'default'
+export function catchUpChoice(value: boolean | 'once' | 'queue' | 'skip' | null | undefined): CatchUpChoice {
+  if (value === true || value === 'once') {
+    return 'run'
+  }
+
+  if (value === 'queue') {
+    return 'queue'
+  }
+
+  return value === false || value === 'skip' ? 'skip' : 'default'
 }
 
-export function catchUpValue(choice: CatchUpChoice): boolean | null {
-  return choice === 'run' ? true : choice === 'skip' ? false : null
+export function catchUpValue(choice: CatchUpChoice): boolean | 'queue' | null {
+  if (choice === 'run') {
+    return true
+  }
+
+  if (choice === 'queue') {
+    return 'queue'
+  }
+
+  return choice === 'skip' ? false : null
 }

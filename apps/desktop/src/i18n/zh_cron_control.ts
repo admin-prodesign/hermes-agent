@@ -13,6 +13,7 @@ export const zhCronControl: CronControlCopy = {
   catchUpChoices: {
     default: '使用默认设置',
     run: '恢复后补跑一次',
+    queue: '逐个补跑错过的时段',
     skip: '跳过'
   }
 }

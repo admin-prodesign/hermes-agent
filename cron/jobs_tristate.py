@@ -6,11 +6,23 @@
 from typing import Any, Optional
 
 
-def normalize_catch_up(value: Any) -> Optional[bool]:
-    """``catch_up``: True runs one catch-up for missed slots, False skips them, None = default."""
+def normalize_catch_up(value: Any) -> Optional[bool | str]:
+    """``catch_up``: True/``once`` runs one catch-up, False/``skip`` skips, ``queue`` runs each
+    owed slot, None = default. Bools stay bools so existing jobs.json records keep their shape."""
     if value is None or isinstance(value, bool):
         return value
-    raise ValueError("catch_up must be true, false, or null (use the default).")
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"once", "on", "true"}:
+            return True
+        if lowered in {"skip", "off", "false"}:
+            return False
+        if lowered == "queue":
+            return "queue"
+        if lowered in {"", "default", "null"}:
+            return None
+    raise ValueError(
+        "catch_up must be true, false, once, queue, skip, or null (use the default).")
 
 
 def normalize_wrap_response(value: Any) -> Optional[bool]:

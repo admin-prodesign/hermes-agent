@@ -223,3 +223,61 @@ def record_catch_up_occurrence() -> None:
     from cron.jobs import _write_marker
 
     _write_marker("catch_up_occurrences", str(get_catch_up_occurrence_count() + 1), ".count_")
+
+
+# --- Pending catch-up: a slot that fired, failed on an outside dependency, and is owed a re-run ---
+#
+# Distinct from ``pending_slot`` (dispatch crashed before the fire claim). The failed run already
+# advanced ``next_run_at``; the owed instant lives on ``pending_catch_up.slots`` until recovery
+# runs it through the normal claim + ledger path.
+
+
+def pending_catch_up_slots(job) -> list:
+    """Owed slot instants still waiting for catch-up, oldest first."""
+    pending = job.get("pending_catch_up") if isinstance(job, dict) else None
+    if not isinstance(pending, dict) or not isinstance(pending.get("slots"), list):
+        return []
+    slots = []
+    for raw in pending["slots"]:
+        instant = scheduled_instant(raw) if isinstance(raw, str) else None
+        if instant and instant not in slots:
+            slots.append(instant)
+    slots.sort()
+    return slots
+
+
+def slot_date_and_week(instant: str, job=None) -> tuple:
+    """``(YYYY-MM-DD, YYYY-Www)`` for *instant* in the job's zone (profile zone if unpinned).
+
+    Scripts that stamp a date or ISO week read these keys so a late catch-up posts for the
+    original slot, not the wall-clock day the recovery happened to run."""
+    from datetime import datetime
+
+    from cron.jobs_time import zone_for_job
+
+    canonical = scheduled_instant(instant)
+    if canonical is None:
+        return None, None
+    when = datetime.fromisoformat(canonical)
+    zone = zone_for_job(job or {})
+    if zone is not None:
+        when = when.astimezone(zone)
+    iso = when.isocalendar()
+    return when.strftime("%Y-%m-%d"), f"{iso.year}-W{iso.week:02d}"
+
+
+def slot_env_for_job(job) -> dict:
+    """Environment a cron script sees for this fire's slot identity. Empty when the run has
+    no scheduled instant (a manual extra fire)."""
+    instant = None
+    if isinstance(job, dict):
+        instant = scheduled_instant(job.get("_scheduled_instant") or job.get("_catch_up_slot"))
+    if instant is None:
+        return {}
+    date_key, week_key = slot_date_and_week(instant, job)
+    env = {"HERMES_CRON_SCHEDULED_INSTANT": instant}
+    if date_key:
+        env["HERMES_CRON_SLOT_DATE"] = date_key
+    if week_key:
+        env["HERMES_CRON_SLOT_WEEK"] = week_key
+    return env

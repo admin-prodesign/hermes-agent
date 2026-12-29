@@ -13,6 +13,7 @@ export const ruCronControl: CronControlCopy = {
   catchUpChoices: {
     default: 'По умолчанию',
     run: 'Запустить один раз после возврата',
+    queue: 'Запустить каждый пропущенный слот',
     skip: 'Пропустить'
   }
 }

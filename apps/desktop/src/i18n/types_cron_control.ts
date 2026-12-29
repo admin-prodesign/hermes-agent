@@ -16,5 +16,5 @@ export interface CronControlCopy {
   /** Editor field: what to do with runs missed while Hermes was not running. */
   catchUpLabel: string
   catchUpHint: string
-  catchUpChoices: { default: string; run: string; skip: string }
+  catchUpChoices: { default: string; run: string; queue: string; skip: string }
 }

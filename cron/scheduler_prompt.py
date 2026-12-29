@@ -17,6 +17,7 @@ from typing import Optional
 
 from agent.hook_output_spill import spill_injected
 from cron import prompt_scan
+from cron.dependency_outage import outage_catch_up_enabled
 from cron.scheduler_failure_copy import script_failure_summary
 from terminal_backends.terminal_scope import terminal_env
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
@@ -344,7 +345,23 @@ def _run_time_line(job: Optional[dict] = None) -> str:
         now = now.astimezone(pinned)
     offset = now.strftime("%z")
     zone = f" (UTC{offset[:3]}:{offset[3:]})" if offset else ""
-    return f"[CURRENT RUN TIME: {safe_strftime(now, '%A, %Y-%m-%d %H:%M %Z').strip()}{zone}]\n\n"
+    slot_line = ""
+    if job:
+        from cron.occurrences import slot_date_and_week, slot_env_for_job
+
+        keys = slot_env_for_job(job)
+        instant = keys.get("HERMES_CRON_SCHEDULED_INSTANT")
+        if instant and outage_catch_up_enabled():
+            date_key, week_key = slot_date_and_week(instant, job)
+            slot_line = (
+                f"[SCHEDULED SLOT: {instant}"
+                f"{f' DATE {date_key}' if date_key else ''}"
+                f"{f' WEEK {week_key}' if week_key else ''}]\n"
+            )
+    return (
+        f"[CURRENT RUN TIME: {safe_strftime(now, '%A, %Y-%m-%d %H:%M %Z').strip()}{zone}]\n"
+        f"{slot_line}\n"
+    )
 
 
 def _build_job_prompt(
@@ -378,7 +395,7 @@ def _build_job_prompt(
             prerun_script if prerun_script is not None
             else _script._run_job_script(
                 script_path, workdir=_sched._resolve_job_workdir(job, str(job.get("id") or "")),
-                interpreter=job.get("interpreter")))
+                interpreter=job.get("interpreter"), job=job))
         if success and not script_output:
             return None  # no output → nothing to report, skip the AI call
         if success:

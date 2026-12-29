@@ -42,8 +42,8 @@ export function validateCronEditor(input: CronEditorValidationInput): CronEditor
 }
 
 export interface CronEditorSaveValues {
-  /** Missed-run policy (true run once, false skip, null default); undefined = unchanged, not sent. */
-  catchUp?: boolean | null
+  /** Missed-run policy (true/once run once, queue each slot, false skip, null default); undefined = unchanged, not sent. */
+  catchUp?: boolean | 'queue' | null
   deliver: string
   /** Per-job model override ('' = follow the global default at fire time). */
   model: string

@@ -54,6 +54,7 @@ from agent.delegation_context import (
 from agent.memory_provider import ctx_bound
 from agent.session_activity import AwakeIdleMeter
 from agent.turn_failure_copy import is_max_iteration_handoff
+from agent import turn_tool_tally
 from hermes_cli._startup_fast import project_root_str
 
 logger = logging.getLogger(__name__)
@@ -2408,6 +2409,10 @@ def run_job(
         return pregate_and_submit(job, extra_prompt=extra_prompt, cancel_event=cancel_event, execution_id=execution_id)
     job_id = job["id"]
     job_name = str(job.get("name") or job.get("prompt") or job_id or "cron job")
+    job.pop("_cron_tool_calls_attempted", None)
+    job.pop("_cron_failed_before_agent", None)
+    from gateway.session_cron import bind_fire_slot
+    bind_fire_slot(job)
 
     _cron_session_id = (owner_execution[1] if owner_execution is not None else
                         f"cron_{job_id}_{_hermes_now().strftime('%Y%m%d_%H%M%S')}")
@@ -2445,12 +2450,17 @@ def run_job(
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
+        turn_tool_tally.begin_cron_run(agent)
+        agent._cron_codex_turn_started = False
+        agent._cron_codex_tool_attempts = None
         arm_cron_token_budget(agent, job)
         _audit = _FireAudit(job, job_id, model)
 
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
+        if isinstance(result, dict) and "tool_calls_attempted" in result:
+            job["_cron_tool_calls_attempted"] = result.get("tool_calls_attempted")
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
         if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
                 and _cron_failure_marker_error(final_response) is None):
@@ -2484,6 +2494,8 @@ def run_job(
         # Bounded automatic re-runs (cron/unreachable_retry.py): flag failures proven
         # side-effect-free (model never reached, or session storage locked before any
         # tool ran) so bookkeeping can re-run instead of waiting a full period.
+        if isinstance(result, dict) and "tool_calls_attempted" in result:
+            job["_cron_tool_calls_attempted"] = result.get("tool_calls_attempted")
         try:
             from cron.unreachable_retry import flag_transient_retry_failure
             flag_transient_retry_failure(job, e, agent, result)
@@ -2506,9 +2518,29 @@ def run_job(
         return False, output, "", error_msg
 
     finally:
+        _stamp_cron_tool_evidence(job, agent)
         from cron.scheduler_session_cleanup import finish_cron_run
         finish_cron_run(job, job_name, _cron_session_id, owner_execution, scope, _session_db,
                         agent, _worker_state.get("future"), defer_agent_teardown)
+
+
+def _stamp_cron_tool_evidence(job: dict, agent) -> None:
+    """Record this run's tool count, including a genuine zero, before bookkeeping."""
+    if job.get("no_agent"):
+        return
+    if agent is None:
+        job["_cron_failed_before_agent"] = True
+        return
+    if getattr(agent, "_cron_codex_turn_started", False):
+        observed = getattr(agent, "_cron_codex_tool_attempts", None)
+        if isinstance(observed, bool) or not isinstance(observed, int) or observed < 0:
+            return
+        extra = turn_tool_tally.cron_run_attempts(agent)
+        job["_cron_tool_calls_attempted"] = observed + (extra or 0)
+        return
+    attempts = turn_tool_tally.cron_run_attempts(agent)
+    if attempts is not None:
+        job["_cron_tool_calls_attempted"] = attempts
 
 
 def _teardown_cron_agent(
@@ -3291,7 +3323,11 @@ def _run_one_job_body(
                 if is_retry_run(job):
                     # A crashed ladder re-run: its occurrence already counted toward repeat.
                     mark_kwargs["ladder_rung"] = True
+                from cron.scheduler_bookkeeping import publish_run_tool_evidence
+                publish_run_tool_evidence(job)
                 mark_job_run(job["id"], False, _err_text, **mark_kwargs)
+                from cron.scheduler_bookkeeping import schedule_catch_up_confirm_if_candidate
+                schedule_catch_up_confirm_if_candidate()
         except Exception as record_err:
             # Never let bookkeeping mask the original interruption.
             logger.error("Failed to record interrupted run for job %s: %s", job["id"], record_err)
