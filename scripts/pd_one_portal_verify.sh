@@ -11,7 +11,17 @@ EMP_A="${EMP_A:?set EMP_A to an active employee id}"
 EMP_B="${EMP_B:?set EMP_B to a different active employee id}"
 SID="portal-verify-a-$(date +%s)-$$"
 CREATED=0
+RUN_ID=""
+CURL_TIMEOUT="${PORTAL_VERIFY_TIMEOUT:-20}"
 ROOT_URL="${BASE_URL%/p/*}"
+
+case "$BASE_URL" in
+  */p/?*) ;;
+  *)
+    echo "BASE_URL must end with /p/<profile>" >&2
+    exit 2
+    ;;
+esac
 
 read_key_from_file() {
   awk -F= '/^API_SERVER_KEY=/{sub(/^[^=]*=/,""); gsub(/^"|"$/,""); print; exit}' "$1"
@@ -41,6 +51,7 @@ curl_code() {
   local method=$1 url=$2 key=$3 emp=${4:-} data=${5:-}
   {
     printf 'silent\nshow-error\n'
+    printf 'max-time = %s\n' "$(curl_escape "$CURL_TIMEOUT")"
     printf 'request = "%s"\n' "$(curl_escape "$method")"
     printf 'url = "%s"\n' "$(curl_escape "$url")"
     if [ -n "$key" ]; then
@@ -52,6 +63,24 @@ curl_code() {
       printf 'data = "%s"\n' "$(curl_escape "$data")"
     fi
     printf 'output = "/dev/null"\nwrite-out = "%%{http_code}"\n'
+  } | curl -K -
+}
+
+curl_body() {
+  local method=$1 url=$2 key=$3 emp=${4:-} data=${5:-}
+  {
+    printf 'silent\nshow-error\n'
+    printf 'max-time = %s\n' "$(curl_escape "$CURL_TIMEOUT")"
+    printf 'request = "%s"\n' "$(curl_escape "$method")"
+    printf 'url = "%s"\n' "$(curl_escape "$url")"
+    if [ -n "$key" ]; then
+      printf 'header = "Authorization: Bearer %s"\n' "$(curl_escape "$key")"
+    fi
+    if [ -n "$emp" ]; then printf 'header = "X-PD-Employee-Id: %s"\n' "$(curl_escape "$emp")"; fi
+    if [ -n "$data" ]; then
+      printf 'header = "Content-Type: application/json"\n'
+      printf 'data = "%s"\n' "$(curl_escape "$data")"
+    fi
   } | curl -K -
 }
 
@@ -68,8 +97,24 @@ expect() {
 }
 
 cleanup() {
+  local failed=0
+  if [ -n "$RUN_ID" ]; then
+    local stopped
+    stopped="$(curl_code POST "$BASE_URL/v1/runs/${RUN_ID}/stop" "$KEY" "$EMP_A" || true)"
+    if [ "$stopped" != 200 ]; then
+      failed=1
+    fi
+  fi
   if [ "$CREATED" = 1 ]; then
-    curl_code DELETE "$BASE_URL/api/sessions/${SID}" "$KEY" "$EMP_A" >/dev/null || true
+    local deleted
+    deleted="$(curl_code DELETE "$BASE_URL/api/sessions/${SID}" "$KEY" "$EMP_A" || true)"
+    if [ "$deleted" != 200 ] && [ "$deleted" != 204 ] && [ "$deleted" != 404 ]; then
+      failed=1
+    fi
+  fi
+  if [ "$failed" = 1 ]; then
+    echo "cleanup failed" >&2
+    exit 1
   fi
 }
 trap cleanup EXIT
@@ -84,8 +129,19 @@ CREATED=1
 expect "cross-employee session" 404 GET "$BASE_URL/api/sessions/${SID}" "$KEY" "$EMP_B"
 expect "missing run" 404 GET "$BASE_URL/v1/runs/portal-verify-missing" "$KEY" "$EMP_A"
 expect "approval refused" 404 POST "$BASE_URL/v1/runs/portal-verify-missing/approval" "$KEY" "$EMP_A" '{"choice":"once"}'
-expect "disallowed route" 404 POST "$BASE_URL/v1/chat/completions" "$KEY" "$EMP_A" '{"messages":[{"role":"user","content":"hi"}]}'
+expect "disallowed route" 404 GET "$BASE_URL/api/jobs" "$KEY" "$EMP_A"
 
 if [ "${PORTAL_VERIFY_REAL_TURN:-}" = 1 ]; then
-  expect "opt-in real turn" 202 POST "$BASE_URL/v1/runs" "$KEY" "$EMP_A" "{\"session_id\":\"${SID}\",\"input\":\"portal isolation verify\"}"
+  body="$(curl_body POST "$BASE_URL/v1/runs" "$KEY" "$EMP_A" "{\"session_id\":\"${SID}\",\"input\":\"portal isolation verify\"}")"
+  RUN_ID="$(printf '%s' "$body" | awk -F'"' '/"run_id"/ {for (i=1;i<=NF;i++) if ($i=="run_id") {print $(i+2); exit}}')"
+  if [ -z "$RUN_ID" ]; then
+    echo "mismatch: opt-in real turn did not return a run id" >&2
+    exit 1
+  fi
+  printf 'opt-in real turn: %s\n' "$RUN_ID"
+  expect "cross-employee run" 404 GET "$BASE_URL/v1/runs/${RUN_ID}" "$KEY" "$EMP_B"
+  expect "stop run" 200 POST "$BASE_URL/v1/runs/${RUN_ID}/stop" "$KEY" "$EMP_A"
+  RUN_ID=""
+  expect "delete session" 200 DELETE "$BASE_URL/api/sessions/${SID}" "$KEY" "$EMP_A"
+  CREATED=0
 fi

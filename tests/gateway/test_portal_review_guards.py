@@ -227,3 +227,29 @@ def test_sheets_subprocess_env_keeps_path_keyring_and_profile_home(monkeypatch):
     assert env["HERMES_HOME"]
 
 
+def test_verify_script_requires_profile_suffix_and_timeout():
+    import subprocess
+    import time
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "pd_one_portal_verify.sh"
+    env = os.environ.copy()
+    env.update(EMP_A="emp-alice", EMP_B="emp-bob", API_SERVER_KEY="verify-key")
+    missing = subprocess.run(
+        ["bash", str(script)],
+        env={**env, "BASE_URL": "http://127.0.0.1:8642"},
+        capture_output=True, text=True, timeout=5, check=False)
+    assert missing.returncode == 2
+    assert "/p/<profile>" in missing.stderr
+    started = time.monotonic()
+    timed = subprocess.run(
+        ["bash", str(script)],
+        env={
+            **env,
+            "BASE_URL": "http://192.0.2.1:9/p/pdone",
+            "PORTAL_VERIFY_TIMEOUT": "1",
+        },
+        capture_output=True, text=True, timeout=8, check=False)
+    assert time.monotonic() - started < 6
+    assert timed.returncode != 0
+
+
