@@ -227,12 +227,71 @@ def escape_literal_hash_prefixes(text: str) -> str:
 
 # Rich-message regions whose internal newlines must stay bare (Telegram renders them natively):
 # fenced code blocks OR GFM pipe-table blocks (header row, delimiter row, data rows).
-_RICH_PROTECTED_REGION_RE = re.compile(
-    r'(?:```[^\n]*\n[\s\S]*?```)'                       # fenced code block
-    r'|(?:^[^\n]*\|[^\n]*\n'                            # table header row (has a pipe)
-    r'[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*'  # delimiter
-    r'(?:\n[^\n]*\|[^\n]*)*)',                          # data rows (newline-led, trailing \n left for prose)
-    re.MULTILINE)
+# A fence is ``` through the next ``` after the opener line. A table is a pipe header, a
+# delimiter prefix (the delimiter need not consume the rest of its line), then following pipe
+# rows; a trailing newline after the last row stays prose. The old fence regex
+# `` ```[^\n]*\n[\s\S]*?``` `` rescanned the rest of a long line from every ```, so a 32 KB
+# draft of unclosed backtick runs took ~0.5 s here and missed the 1 s payload budget on CI.
+_RICH_TABLE_DELIM_RE = re.compile(
+    r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*")
+
+
+def _rich_fence_region_end(text: str, start: int) -> int | None:
+    """End of a ``` fence opening at *start*, or ``None`` when that fence never closes."""
+    if not text.startswith("```", start):
+        return None
+    newline = text.find("\n", start + 3)
+    if newline < 0:
+        return None
+    close = text.find("```", newline + 1)
+    return None if close < 0 else close + 3
+
+
+def _rich_table_region_end(text: str, start: int) -> int | None:
+    """End of a GFM pipe table opening at line start *start*, or ``None``."""
+    if start and text[start - 1] != "\n":
+        return None
+    newline = text.find("\n", start)
+    if newline < 0 or "|" not in text[start:newline]:
+        return None
+    delim = _RICH_TABLE_DELIM_RE.match(text, newline + 1)
+    if delim is None:
+        return None
+    pos = delim.end()
+    while pos < len(text) and text[pos] == "\n":
+        row_start = pos + 1
+        row_nl = text.find("\n", row_start)
+        row_end = len(text) if row_nl < 0 else row_nl
+        if "|" not in text[row_start:row_end]:
+            break
+        pos = row_end
+    return pos
+
+
+def _next_rich_protected_region(text: str, pos: int) -> tuple[int, int] | None:
+    """Leftmost fence or table at or after *pos*; a fence wins when both start together."""
+    size = len(text)
+    tick = text.find("```", pos)
+    if pos == 0 or (pos > 0 and text[pos - 1] == "\n"):
+        line = pos
+    else:
+        newline = text.find("\n", pos)
+        line = size if newline < 0 else newline + 1
+    while True:
+        starts = [index for index in (tick, line) if 0 <= index < size]
+        if not starts:
+            return None
+        start = min(starts)
+        end = _rich_fence_region_end(text, start)
+        if end is None:
+            end = _rich_table_region_end(text, start)
+        if end is not None:
+            return start, end
+        if tick == start:
+            tick = text.find("```", start + 1)
+        if line == start:
+            newline = text.find("\n", start)
+            line = size if newline < 0 else newline + 1
 
 
 # CommonMark lets an ordered list interrupt a paragraph only when it starts at 1, so a numbered
@@ -290,9 +349,10 @@ def rich_normalize_linebreaks(text: str) -> str:
         return text
     out: list[str] = []
     pos = 0
-    for m in _RICH_PROTECTED_REGION_RE.finditer(text):
-        out.append(re.sub(r'(?<!\n)\n(?!\n)', '  \n', _rich_separate_ordered_lists(text[pos:m.start()])))
-        out.append(m.group(0))  # protected region kept verbatim
-        pos = m.end()
+    while (region := _next_rich_protected_region(text, pos)) is not None:
+        start, end = region
+        out.append(re.sub(r'(?<!\n)\n(?!\n)', '  \n', _rich_separate_ordered_lists(text[pos:start])))
+        out.append(text[start:end])  # protected region kept verbatim
+        pos = end
     out.append(re.sub(r'(?<!\n)\n(?!\n)', '  \n', _rich_separate_ordered_lists(text[pos:])))
     return ''.join(out)

@@ -1187,9 +1187,9 @@ class ErrorKind(str, Enum):
     AUTH_EXPIRED = 'auth_expired'
     REF_INVALID = 'ref_invalid'
     NETWORK = 'network'
+    RATE_LIMITED = 'rate_limited'
     EMPTY_VALUE = 'empty_value'
     TIMEOUT = 'timeout'
-    RATE_LIMITED = 'rate_limited'
     INTERNAL = 'internal'
 ```
 
