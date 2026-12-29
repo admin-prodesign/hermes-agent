@@ -1,8 +1,19 @@
 """Regression tests for Claude Code owner-adoption & refusal-propagation findings (#175091)."""
 
 import time
+from pathlib import Path
+
+import pytest
 
 from agent import anthropic_credentials as ac
+
+
+@pytest.fixture(autouse=True)
+def _isolate_claude_home(monkeypatch, tmp_path):
+    """Keep Claude Code singleton and spent-rotation paths off the runner's real ~/.claude."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
 
 
 def _enable_claude_code(monkeypatch, tmp_path):

@@ -77,6 +77,12 @@ class TestRichMessageTableProtection:
         assert "  \n" not in md
         assert md == content
 
+    def test_fenced_code_keeps_bare_newlines(self, adapter):
+        """Fence newlines must stay bare so a hard break is not injected into the code."""
+        content = "```python\nprint(1)\nprint(2)\n```"
+        md = adapter._rich_message_payload(content)["markdown"]
+        assert md == content
+
 
 class TestRichOrderedListAfterProse:
     """CommonMark lets an ordered list interrupt a paragraph only when it starts at 1, so
