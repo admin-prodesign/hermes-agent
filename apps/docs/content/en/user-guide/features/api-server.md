@@ -776,6 +776,8 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 | `POST` | `/api/sessions/{id}/fork` | Branch the session via the session store's lineage (matches CLI `/branch` semantics) |
 | `POST` | `/api/sessions/{id}/chat` | Run one synchronous agent turn |
 | `POST` | `/api/sessions/{id}/chat/stream` | SSE wrapper over a single turn — emits `assistant.delta`, `assistant.commentary` (mid-turn commentary: `message_id`, `text`, `already_streamed`; never folded into `assistant.completed`), `tool.started`, `tool.completed`, `tool.failed` (a tool that finished with an error; the three tool events carry `tool_call_id` when the runtime supplies one, so pair a completion with its start by that id: parallel calls of one tool finish in any order), then a terminal `run.completed` / `run.failed` / `run.cancelled` event that matches how the turn ended (see [Terminal run status](../../developer-guide/programmatic-integration.md#terminal-run-status)) |
+| `GET` | `/api/sessions/{id}/artifacts` | List session-scoped portal artifacts when `require_caller_identity` is on; `404` otherwise |
+| `GET` | `/api/sessions/{id}/artifacts/{path}` | Stream one scoped artifact (`X-Content-Type-Options: nosniff`) when caller-identity scoping is on |
 
 `/v1/capabilities` advertises the full surface via `session_*` feature flags and `endpoints.session_*` entries so external UIs can detect support and fall back safely. Inline images are supported in `chat` and `chat/stream` payloads (multimodal-aware path).
 
@@ -901,6 +903,35 @@ gateway:
 ```
 
 `port`, `key`, `host`, `cors_origins`, and `model_name` are automatically bridged into the platform's `extra` settings, so they behave exactly like their `API_SERVER_*` environment-variable counterparts. Environment variables take precedence over `config.yaml` values. The block is also accepted under `gateway.platforms.api_server:` or a top-level `platforms.api_server:` section.
+
+### PD One Portal caller identity (opt-in)
+
+`platforms.api_server.require_caller_identity` is off by default. Leave it unset on `default` / PD Neo so existing API-server clients keep working. Enable it only on a profile whose localhost portal proxy (`pd-one-public-static`) terminates employee login and forwards to the multiplexed listener.
+
+When the flag is on, every Bearer-authenticated request must also come from loopback and carry a valid `X-PD-Employee-Id`. Missing, empty, or malformed identity fails closed (`401` / `403`). Sessions are bound to that employee id; another employee receives `404` for the same session, messages, chat, patch, delete, artifacts, and run status. Chat turns inject the Mattermost `pd_one_policy_bridge` policy for the resolved employee (exact cache match on Mattermost user id, `appsheetPersonId`, email, or username). Generated files belong under `<profile_dir>/artifacts/portal-sessions/<employee_id>/<session_id>/`.
+
+```yaml
+platforms:
+  api_server:
+    require_caller_identity: true
+    pd_one_policy_bridge: true
+    pd_one_hermes_policy_root: /home/prodesign/.hermes/profiles/pdone
+    pd_one_policy_cache_users: /home/prodesign/.hermes/profiles/pdone/policy-cache/mattermost/users
+    pd_one_runtime: portal
+```
+
+`pd_one_*` keys omitted on `api_server` fall back to the same profile's Mattermost `pd_one_*` settings. Secrets stay in `.env` (`API_SERVER_KEY`); these flags are config, not environment variables.
+
+Caller-identity headers (portal proxy → `127.0.0.1` only):
+
+| Header | Required | Format |
+|--------|----------|--------|
+| `X-PD-Employee-Id` | yes | `^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$` — HR `person_id` or Mattermost user id |
+| `X-PD-Employee-Email` | no | email |
+| `X-PD-Employee-Username` | no | same charset as employee id |
+| `X-PD-Employee-Name` | no | display name, max 256, no CR/LF |
+
+Under multiplex, the portal calls `http://127.0.0.1:8644/p/pdone/...` with `Authorization: Bearer <pdone API_SERVER_KEY>` plus those headers.
 
 ### Concurrent-run cap
 

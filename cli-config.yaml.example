@@ -1180,6 +1180,14 @@ hosted_rooms:
 #       enabled: true
 #       extra:
 #         key: "your-api-server-secret"
+#         # PD One Portal only (default off). The localhost portal proxy must send
+#         # X-PD-Employee-Id after employee login. pd_one_* keys may be omitted
+#         # here to reuse the same profile's Mattermost policy-bridge settings.
+#         # require_caller_identity: true
+#         # pd_one_policy_bridge: true
+#         # pd_one_hermes_policy_root: /home/prodesign/.hermes/profiles/pdone
+#         # pd_one_policy_cache_users: /home/prodesign/.hermes/profiles/pdone/policy-cache/mattermost/users
+#         # pd_one_runtime: portal
 #         model_routes:
 #           # Xiaozhi clients send model="minimax-m2" → routed to MiniMax via OpenRouter
 #           minimax-m2:
