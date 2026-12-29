@@ -159,3 +159,71 @@ def test_portal_titles_are_not_unique(tmp_path):
         conn.close()
 
 
+def test_sheets_reject_bad_ids_and_use_real_authorize_shape(monkeypatch):
+    from datetime import UTC, datetime
+    from tools.pd_one_ops.drive_acl_authorize import authorize, public_view
+    from tools.pd_one_ops.drive_acl_common import GROUP_V1_SCHEMA, IDENTITY_SCHEMA
+
+    monkeypatch.setattr("tools.portal_company_reads.portal_company_reads_available", lambda: True)
+    now = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    identity = {
+        "schema": IDENTITY_SCHEMA, "complete": True, "generatedAtUtc": now, "max_age_seconds": 1800,
+        "users": {MM_A: {"mattermostUserId": MM_A, "companyEmails": ["alice@example.test"]}},
+    }
+    groups = {
+        "schema": GROUP_V1_SCHEMA, "complete": True, "generatedAtUtc": now, "max_age_seconds": 1800,
+        "groups": {},
+    }
+    receipt = public_view(authorize(
+        SHEET, mattermost_user_id=MM_A, identity_cache=identity, group_cache=groups,
+        permissions=[{"type": "user", "emailAddress": "alice@example.test", "role": "reader"}],
+        file_name="Schedule",
+    ), redact=True)
+    assert receipt["canRead"] is True
+    assert "reason" in receipt
+
+    def authorize_backend(file_id, *, mattermost_user_id=""):
+        return receipt
+
+    def sheets(spreadsheet_id, cell_range):
+        return {"values": [["a", "b"], ["c"]], "secret": "nope"}
+
+    set_portal_company_read_backends(authorize=authorize_backend, sheets=sheets)
+    restore_caller(CallerIdentity(employee_id=EMP_A, mattermost_user_id=MM_A))
+    activate_portal_allowlist({"platforms": {"api_server": {"pd_one_portal_company_reads": True}}})
+    try:
+        bad = json.loads(portal_sheets_get_range("../etc/passwd", "A1:B2", {}))
+        assert bad["success"] is False
+        flagged = json.loads(portal_sheets_get_range(SHEET, "-A1:B2", {}))
+        assert flagged["success"] is False
+        ok = json.loads(portal_sheets_get_range(SHEET, "A1:B2", {}))
+        assert ok["success"] is True
+        assert ok["values"] == [["a", "b"], ["c"]]
+        assert ok["row_count"] == 2 and ok["cell_count"] == 3
+        assert "secret" not in ok and "data" not in ok
+        denied_receipt = public_view(authorize(
+            SHEET, mattermost_user_id=MM_A, identity_cache=identity, group_cache=groups,
+            permissions=[], file_name="payroll",
+        ), redact=True)
+        set_portal_company_read_backends(
+            authorize=lambda file_id, mattermost_user_id="": denied_receipt, sheets=sheets)
+        denied = json.loads(portal_sheets_get_range(SHEET, "A1:B2", {}))
+        assert denied["error"] == "drive ACL denied read"
+        assert "sensitive" not in denied["error"] and "no_matching" not in denied["error"]
+    finally:
+        restore_caller(None)
+        clear_portal_allowlist()
+        set_portal_company_read_backends()
+
+
+def test_sheets_subprocess_env_keeps_path_keyring_and_profile_home(monkeypatch):
+    from tools.portal_company_reads import sheets_subprocess_env
+
+    monkeypatch.setenv("GOG_KEYRING_PASSWORD", "keyring-secret")
+    monkeypatch.setenv("PATH", "/opt/gog/bin")
+    env = sheets_subprocess_env()
+    assert "/opt/gog/bin" in env["PATH"]
+    assert env["GOG_KEYRING_PASSWORD"] == "keyring-secret"
+    assert env["HERMES_HOME"]
+
+
