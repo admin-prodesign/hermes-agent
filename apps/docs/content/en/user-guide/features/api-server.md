@@ -908,7 +908,9 @@ gateway:
 
 `platforms.api_server.require_caller_identity` is off by default. Leave it unset on `default` / PD Neo so existing API-server clients keep working. Enable it only on a profile whose localhost portal proxy (`pd-one-public-static`) terminates employee login and forwards to the multiplexed listener.
 
-When the flag is on, every Bearer-authenticated request must also come from loopback and carry a valid `X-PD-Employee-Id`. Missing, empty, or malformed identity fails closed (`401` / `403`). Unknown, ambiguous, inactive, or denied policy callers are refused with `403` before a turn starts. A profile-config read error returns `503` `portal_config_unavailable` rather than turning scoping off. Sessions are bound to a server-set portal ownership marker, not to Mattermost `user_id` alone; another employee receives `404` for the same session, messages, chat, patch, delete, artifacts, and run status. Chat and `/v1/runs` turns inject the Mattermost `pd_one_policy_bridge` policy for the resolved employee, and tools see that employee as `HERMES_SESSION_USER_ID`. `POST /v1/runs` requires a caller-owned `session_id`. `X-Hermes-Session-Key` is rejected. Generated files belong under `<profile_dir>/artifacts/portal-sessions/<employee_id>/<session_id>/`. Artifact descriptors keep the fields `rel_path`, `name`, `mime_type`, `size_bytes`, `preview_kind` (`markdown`, `html`, `pdf`, `table`, `text`, `image`, or `binary`), `download_url`, and `updated_at`. Session chat streams emit `artifact` events and a scoped `done` payload with those descriptors. Unlisted routes, including `/v1/chat/completions`, `/v1/responses`, `/api/jobs`, and room-grant routes, return `404` while scoping is on.
+When the flag is on, every Bearer-authenticated request must also come from loopback and carry a valid `X-PD-Employee-Id`. Missing, empty, or malformed identity fails closed (`401` / `403`). Unknown, ambiguous, inactive, or denied policy callers are refused with `403` before a turn starts. A profile-config read error returns `503` `portal_config_unavailable` rather than turning scoping off. Sessions are bound to a server-set portal ownership marker, not to Mattermost `user_id` alone; another employee receives `404` for the same session, messages, chat, patch, delete, artifacts, and run status. Chat and `/v1/runs` turns inject the Mattermost `pd_one_policy_bridge` policy for the resolved employee, and tools see that employee as `HERMES_SESSION_USER_ID`. `POST /v1/runs` requires a caller-owned `session_id` and rejects `previous_response_id` with `400` `previous_response_id_rejected`. `X-Hermes-Session-Key` is rejected. `POST /api/sessions` never mints the peer Bot Chat while scoping is on. A scoped fork writes its title in the same insert as the row, so a title conflict leaves no fork row and does not end the source. Generated files belong under `<profile_dir>/artifacts/portal-sessions/<employee_id>/<session_id>/`. A symlink on `artifacts/portal-sessions`, the employee directory, or the session directory is rejected. Artifact descriptors keep the fields `rel_path`, `name`, `mime_type`, `size_bytes`, `preview_kind` (`markdown`, `html`, `pdf`, `table`, `text`, `image`, or `binary`), `download_url`, and `updated_at`. Session chat streams emit `artifact` events and a scoped `done` payload with those descriptors. Unlisted routes, including `/v1/chat/completions`, `/v1/responses`, `/api/jobs`, and room-grant routes, return `404` while scoping is on.
+
+On a scoped portal turn, `session_search` returns and reads only sessions that carry that employee's `_pd_portal_owner` marker, in search, browse, read, and scroll, regardless of `group_sessions.recall_scope`. The limit comes from the current session marker, including a delegated child whose own row has no marker. Profile-wide `MEMORY.md` / `USER.md` and any external memory provider are not read or written on those turns. Unless `platform_toolsets.api_server` is an explicit list, a scoped portal turn uses the same toolsets as that profile's Mattermost turns, then drops the `memory` toolset. Request options and `/model` cannot widen toolsets or enable tools. Terminal and file tools stay available when those toolsets are enabled; they are bounded only by the profile's toolsets.
 
 ```yaml
 platforms:
@@ -931,7 +933,7 @@ Caller-identity headers (portal proxy → `127.0.0.1` only):
 | `X-PD-Employee-Username` | no | same charset as employee id |
 | `X-PD-Employee-Name` | no | display name, max 256, no CR/LF; percent-encoded UTF-8 is accepted |
 
-Hard enforcement on this surface is identity parse, loopback trust, policy refusal for unknown/ambiguous/inactive/denied callers, session and run ownership, the route allowlist, and `HERMES_SESSION_USER_ID`. Tool and data permissions inside an allowed turn remain prompt-injected, matching Mattermost's `pd_one_policy_bridge`. Mattermost itself injects that policy and does not refuse the inbound turn for a deny or inactive decision; approval auto-allow separately requires an active sender.
+Hard enforcement on this surface is identity parse, loopback trust, policy refusal for unknown/ambiguous/inactive/denied callers, session and run ownership, the route allowlist, `HERMES_SESSION_USER_ID`, portal-marker `session_search`, and memory off for the turn. Terminal and file tools are bounded only by the profile's toolsets. Other tool and data permissions inside an allowed turn remain prompt-injected, matching Mattermost's `pd_one_policy_bridge`. Mattermost itself injects that policy and does not refuse the inbound turn for a deny or inactive decision; approval auto-allow separately requires an active sender.
 
 Under multiplex, the portal calls `http://127.0.0.1:8644/p/pdone/...` with `Authorization: Bearer <pdone API_SERVER_KEY>` plus those headers.
 
@@ -951,67 +953,95 @@ platforms:
 `API_SERVER_KEY` stays in the `pdone` profile `.env`. After deploy, verify on the host without printing either key. Replace `<employee-a>` and `<employee-b>` with two distinct active ids from the Mattermost policy cache. The run POST starts a real turn; stop it after the ownership check.
 
 ```bash
-# Load keys into the shell. Do not echo them, and do not pass them on a printed command line.
-PDONE_KEY=$(awk -F= '/^API_SERVER_KEY=/{sub(/^[^=]*=/,""); print; exit}' /home/prodesign/.hermes/profiles/pdone/.env)
-DEFAULT_KEY=$(awk -F= '/^API_SERVER_KEY=/{sub(/^[^=]*=/,""); print; exit}' /home/prodesign/.hermes/.env)
-AUTH_PDONE="Authorization: Bearer ${PDONE_KEY}"
-AUTH_DEFAULT="Authorization: Bearer ${DEFAULT_KEY}"
+#!/usr/bin/env bash
+# Live verify for the scoped pdone api_server. Keys go to curl on stdin (-K -),
+# never as argv, and are never printed. curl config values escape " and \.
+set -u
 BASE=http://127.0.0.1:8644
-EMP_A='<employee-a>'
-EMP_B='<employee-b>'
-SID=portal-verify-a
+EMP_A="${EMP_A:?set EMP_A to an active employee id}"
+EMP_B="${EMP_B:?set EMP_B to a different active employee id}"
+SID="portal-verify-a-$(date +%s)"
+PDONE_ENV=/home/prodesign/.hermes/profiles/pdone/.env
+DEFAULT_ENV=/home/prodesign/.hermes/.env
 
-# Missing identity on the scoped profile: 401
-curl -sS -o /dev/null -w 'missing identity %{http_code}\n' \
-  -H "$AUTH_PDONE" "$BASE/p/pdone/api/sessions"
+read_key() { awk -F= '/^API_SERVER_KEY=/{sub(/^[^=]*=/,""); gsub(/^"|"$/,""); print; exit}' "$1"; }
+PDONE_KEY=$(read_key "$PDONE_ENV")
+DEFAULT_KEY=$(read_key "$DEFAULT_ENV")
 
-# Unknown employee: 403
-curl -sS -o /dev/null -w 'unknown employee %{http_code}\n' \
-  -H "$AUTH_PDONE" -H 'X-PD-Employee-Id: emp-nobody' \
-  "$BASE/p/pdone/api/sessions"
+curl_escape() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  printf '%s' "$s"
+}
 
-# Employee A creates a session: 201
-curl -sS -o /dev/null -w 'create session %{http_code}\n' \
-  -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_A}" \
-  -H 'Content-Type: application/json' -d "{\"id\":\"${SID}\"}" \
-  "$BASE/p/pdone/api/sessions"
+# curl_code METHOD URL KEY [EMP] [JSON]
+curl_code() {
+  local method=$1 url=$2 key=$3 emp=${4:-} data=${5:-}
+  {
+    printf 'silent\nshow-error\n'
+    printf 'request = "%s"\n' "$(curl_escape "$method")"
+    printf 'url = "%s"\n' "$(curl_escape "$url")"
+    printf 'header = "Authorization: Bearer %s"\n' "$(curl_escape "$key")"
+    if [ -n "$emp" ]; then printf 'header = "X-PD-Employee-Id: %s"\n' "$(curl_escape "$emp")"; fi
+    if [ -n "$data" ]; then
+      printf 'header = "Content-Type: application/json"\n'
+      printf 'data = "%s"\n' "$(curl_escape "$data")"
+    fi
+    printf 'output = "/dev/null"\nwrite-out = "%%{http_code}"\n'
+  } | curl -K -
+  printf '\n'
+}
 
-# Employee B reads employee A's session: 404
-curl -sS -o /dev/null -w 'cross-employee session %{http_code}\n' \
-  -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_B}" \
-  "$BASE/p/pdone/api/sessions/${SID}"
+curl_body() {
+  local method=$1 url=$2 key=$3 emp=$4 data=${5:-}
+  {
+    printf 'silent\nshow-error\n'
+    printf 'request = "%s"\n' "$(curl_escape "$method")"
+    printf 'url = "%s"\n' "$(curl_escape "$url")"
+    printf 'header = "Authorization: Bearer %s"\n' "$(curl_escape "$key")"
+    printf 'header = "X-PD-Employee-Id: %s"\n' "$(curl_escape "$emp")"
+    if [ -n "$data" ]; then
+      printf 'header = "Content-Type: application/json"\n'
+      printf 'data = "%s"\n' "$(curl_escape "$data")"
+    fi
+  } | curl -K -
+}
 
-# Employee A starts a run on that session. Capture only the run id.
-RUN_ID=$(curl -sS -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_A}" \
-  -H 'Content-Type: application/json' \
-  -d "{\"session_id\":\"${SID}\",\"input\":\"portal isolation verify\"}" \
-  "$BASE/p/pdone/v1/runs" | python3 -c 'import json,sys; print(json.load(sys.stdin)["run_id"])')
+cleanup() {
+  if [ -n "${RUN_ID:-}" ]; then
+    printf 'cleanup stop run: '; curl_code POST "$BASE/p/pdone/v1/runs/${RUN_ID}/stop" "$PDONE_KEY" "$EMP_A"
+  fi
+  printf 'cleanup delete session: '; curl_code DELETE "$BASE/p/pdone/api/sessions/${SID}" "$PDONE_KEY" "$EMP_A"
+}
+trap cleanup EXIT
 
-# Employee B reads employee A's run: 404
-curl -sS -o /dev/null -w 'cross-employee run %{http_code}\n' \
-  -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_B}" \
-  "$BASE/p/pdone/v1/runs/${RUN_ID}"
+echo -n 'missing identity (expect 401): '; curl_code GET "$BASE/p/pdone/api/sessions" "$PDONE_KEY"
+echo -n 'unknown employee (expect 403): '; curl_code GET "$BASE/p/pdone/api/sessions" "$PDONE_KEY" emp-nobody
+echo -n 'create session (expect 201): '; curl_code POST "$BASE/p/pdone/api/sessions" "$PDONE_KEY" "$EMP_A" "{\"id\":\"${SID}\"}"
+echo -n 'cross-employee session (expect 404): '; curl_code GET "$BASE/p/pdone/api/sessions/${SID}" "$PDONE_KEY" "$EMP_B"
 
-# Employee A stops the verify run.
-curl -sS -o /dev/null -w 'stop verify run %{http_code}\n' \
-  -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_A}" -X POST \
-  "$BASE/p/pdone/v1/runs/${RUN_ID}/stop"
+RUN_JSON=$(curl_body POST "$BASE/p/pdone/v1/runs" "$PDONE_KEY" "$EMP_A" "{\"session_id\":\"${SID}\",\"input\":\"portal isolation verify\"}")
+RUN_ID=$(printf '%s' "$RUN_JSON" | python3 -c 'import json,sys
+try:
+    print(json.load(sys.stdin).get("run_id",""))
+except Exception:
+    print("")')
+if [ -z "$RUN_ID" ]; then
+  echo 'run create failed: no run_id (POST /v1/runs success is 202)'
+else
+  echo "run created: $RUN_ID"
+  echo -n 'cross-employee run (expect 404): '; curl_code GET "$BASE/p/pdone/v1/runs/${RUN_ID}" "$PDONE_KEY" "$EMP_B"
+  echo -n 'owner stop run (expect 200, or 409 if it already finished): '; curl_code POST "$BASE/p/pdone/v1/runs/${RUN_ID}/stop" "$PDONE_KEY" "$EMP_A"
+  RUN_ID=""
+fi
 
-# Disallowed route on the scoped profile: 404
-curl -sS -o /dev/null -w 'disallowed route %{http_code}\n' \
-  -H "$AUTH_PDONE" -H "X-PD-Employee-Id: ${EMP_A}" \
-  -H 'Content-Type: application/json' \
-  -d '{"messages":[{"role":"user","content":"hi"}]}' \
-  "$BASE/p/pdone/v1/chat/completions"
-
-# default stays unscoped: 200 with no identity headers, on both default URLs
-curl -sS -o /dev/null -w 'default unscoped prefix %{http_code}\n' \
-  -H "$AUTH_DEFAULT" "$BASE/p/default/api/sessions"
-curl -sS -o /dev/null -w 'default unscoped root %{http_code}\n' \
-  -H "$AUTH_DEFAULT" "$BASE/api/sessions"
+echo -n 'disallowed route (expect 404): '; curl_code POST "$BASE/p/pdone/v1/chat/completions" "$PDONE_KEY" "$EMP_A" '{"messages":[{"role":"user","content":"hi"}]}'
+echo -n 'default unscoped prefix (expect 200): '; curl_code GET "$BASE/p/default/api/sessions" "$DEFAULT_KEY"
+echo -n 'default unscoped root (expect 200): '; curl_code GET "$BASE/api/sessions" "$DEFAULT_KEY"
 ```
 
-Expected status codes: missing identity `401`, unknown employee `403`, cross-employee session `404`, cross-employee run `404`, disallowed route `404`, and `default` unscoped `200`.
+Expected status codes: missing identity `401`, unknown employee `403`, create `201`, cross-employee session `404`, cross-employee run `404`, disallowed route `404`, and `default` unscoped `200`. The cleanup trap stops the run and deletes the session.
 
 ### Concurrent-run cap
 

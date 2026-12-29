@@ -1186,6 +1186,10 @@ hosted_rooms:
 #         # require_caller_identity: true
 #         # When on, unknown/ambiguous/inactive/denied callers are refused and
 #         # only portal session, run, artifact, and metadata routes are served.
+#         # Scoped turns use Mattermost toolsets unless platform_toolsets.api_server
+#         # is set, keep session_search on that employee's portal sessions, and
+#         # do not read or write profile memory. Terminal and file tools stay
+#         # bounded only by the profile toolsets.
 #         # pd_one_policy_bridge: true
 #         # pd_one_hermes_policy_root: /home/prodesign/.hermes/profiles/pdone
 #         # pd_one_policy_cache_users: /home/prodesign/.hermes/profiles/pdone/policy-cache/mattermost/users
