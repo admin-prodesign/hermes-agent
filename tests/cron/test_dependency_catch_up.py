@@ -7,6 +7,7 @@ dispatch, ledger dedupe, slot-key passing, and the rare-job never-pause rule.
 
 from __future__ import annotations
 
+import concurrent.futures
 import threading
 import time
 from datetime import timedelta
@@ -76,6 +77,10 @@ def home(tmp_path, monkeypatch):
     "lookup api.bitwarden.com: EAI_AGAIN",
     "getaddrinfo ENOTFOUND oauth2.googleapis.com",
     'Post "https://oauth2.googleapis.com/token": context deadline exceeded',
+    "temporary DNS resolution failure",
+    "timeout awaiting response headers",
+    "error connecting to sheets.example.test",
+    "NameResolutionError: Failed to resolve",
 ])
 def test_classifier_counts_dependency_outages(error):
     assert is_transient_dependency_failure(error) is True
@@ -98,6 +103,9 @@ def test_classifier_counts_dependency_outages(error):
     "bws --timeout: unknown flag",
     "mattermost config: timeout_seconds must be int",
     "context deadline exceeded",
+    "CalledProcessError: Command gog sheets get failed",
+    "error connecting to the database",
+    "error connecting to",
     "",
     None,
 ])
@@ -717,3 +725,196 @@ def test_a_refused_recovery_submit_does_not_count_an_attempt(home, monkeypatch):
     pending = jobs.get_job(job["id"]).get("pending_catch_up")
     assert isinstance(pending, dict)
     assert int(pending.get("attempts") or 0) == 0
+
+
+def _probe_table(up: bool, calls: list | None = None):
+    def _probe():
+        if calls is not None:
+            calls.append(1)
+        return up
+    return {"dns": _probe, "google": _probe, "bitwarden": _probe, "mattermost": _probe}
+
+
+def _confirm(home_probes):
+    from cron.recovery_check import confirm_catch_up_candidates
+    return confirm_catch_up_candidates(probes=home_probes, wait=True)
+
+
+def test_opaque_failure_with_probes_down_is_marked_and_reruns_once(home, monkeypatch):
+    from tests.waiting import wait_until
+
+    script = home / "scripts" / "opaque.py"
+    script.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "home = Path(os.environ['HERMES_HOME'])\n"
+        "log = home / 'opaque-runs.txt'\n"
+        "with log.open('a', encoding='utf-8') as handle:\n"
+        "    handle.write(os.environ.get('HERMES_CRON_SLOT_DATE', '') + '\\n')\n"
+        "flag = home / 'opaque-fail-once'\n"
+        "if flag.exists():\n"
+        "    flag.unlink()\n"
+        "    sys.stderr.write('CalledProcessError: Command gog sheets get failed\\n')\n"
+        "    sys.exit(1)\n"
+        "print('ok')\n",
+        encoding="utf-8")
+    (home / "opaque-fail-once").write_text("1", encoding="utf-8")
+    monkeypatch.setattr(scheduler, "_hermes_home", home)
+    monkeypatch.setattr(scheduler, "_sweep_mcp_orphans", lambda: None)
+    probes_up = {"value": False}
+    monkeypatch.setattr(
+        recovery_check, "DEFAULT_PROBES",
+        _probe_table(False))
+    monkeypatch.setattr(
+        recovery_check, "probes_pass",
+        lambda *_a, **_k: probes_up["value"])
+    scheduler._running_job_ids.clear()
+
+    job = jobs.create_job(
+        prompt=None, schedule="every 1h", name="opaque", script="opaque.py",
+        no_agent=True, deliver="local")
+    parked = (jobs._hermes_now() - timedelta(seconds=5)).replace(microsecond=0).isoformat()
+    stored = jobs.load_jobs()
+    stored[0]["next_run_at"] = parked
+    jobs.save_jobs(stored)
+
+    assert scheduler.tick(verbose=False, headless=True) == 1
+    failed = wait_until(
+        lambda: jobs.get_job(job["id"]) if pending_catch_up_slots(jobs.get_job(job["id"])) else None,
+        what="opaque outage failure marked for catch-up")
+    assert failed["pending_catch_up"].get("source") == "probes"
+    next_run = failed["next_run_at"]
+
+    probes_up["value"] = True
+    monkeypatch.setattr(recovery_check, "DEFAULT_PROBES", _probe_table(True))
+    assert scheduler.tick(verbose=False, headless=True) == 1
+    recovered = jobs.get_job(job["id"])
+    assert recovered["last_status"] == "ok"
+    assert pending_catch_up_slots(recovered) == []
+    assert recovered["next_run_at"] == next_run
+    lines = (home / "opaque-runs.txt").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert lines[1]
+    assert scheduler.tick(verbose=False, headless=True) == 0
+
+
+def test_opaque_failure_with_probes_up_is_not_marked(home, monkeypatch):
+    monkeypatch.setattr(recovery_check, "DEFAULT_PROBES", _probe_table(True))
+    job = jobs.create_job(prompt="watch", schedule="every 1h", deliver="local", no_agent=True,
+                          script="watch.py")
+    claimed = _park_and_claim(job["id"])
+    assert jobs.mark_job_run(
+        job["id"], False, "Script exited with code 1",
+        expected_fire_owner=claimed["fire_claim"]["by"])
+    _confirm(_probe_table(True))
+    assert pending_catch_up_slots(jobs.get_job(job["id"])) == []
+
+
+def test_burst_of_opaque_failures_shares_one_probe_round(home, monkeypatch):
+    calls = []
+    probes = _probe_table(False, calls)
+    monkeypatch.setattr(recovery_check, "DEFAULT_PROBES", probes)
+    ids = []
+    for name in ("a", "b", "c"):
+        job = jobs.create_job(prompt=name, schedule="every 1h", deliver="local", no_agent=True,
+                              script="watch.py")
+        claimed = _park_and_claim(job["id"])
+        assert jobs.mark_job_run(
+            job["id"], False, "Script exited with code 1",
+            expected_fire_owner=claimed["fire_claim"]["by"])
+        ids.append(job["id"])
+    _confirm(probes)
+    assert pending_catch_up_slots(jobs.get_job(ids[0]))
+    assert pending_catch_up_slots(jobs.get_job(ids[1]))
+    assert pending_catch_up_slots(jobs.get_job(ids[2]))
+    first_round = len(calls)
+    assert first_round >= 1
+    _confirm(probes)
+    assert len(calls) == first_round
+
+
+def test_switch_off_does_no_probing_for_an_opaque_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("cron:\n  catch_up_outage: false\n", encoding="utf-8")
+    calls = []
+
+    def _boom():
+        calls.append(1)
+        raise AssertionError("probes must not run while catch_up_outage is off")
+
+    monkeypatch.setattr(
+        recovery_check, "DEFAULT_PROBES",
+        {"dns": _boom, "google": _boom, "bitwarden": _boom, "mattermost": _boom})
+    with jobs.use_cron_store(tmp_path / "cron"):
+        job = jobs.create_job(prompt="watch", schedule="every 1h", deliver="local")
+        claimed = _park_and_claim(job["id"])
+        assert jobs.mark_job_run(
+            job["id"], False, "Script exited with code 1",
+            expected_fire_owner=claimed["fire_claim"]["by"])
+        from cron.recovery_check import confirm_catch_up_candidates, maybe_schedule_catch_up_confirm
+        maybe_schedule_catch_up_confirm()
+        confirm_catch_up_candidates(wait=True)
+        assert calls == []
+        assert pending_catch_up_slots(jobs.get_job(job["id"])) == []
+
+
+def test_agent_probe_path_skips_a_run_that_invoked_tools(home, monkeypatch):
+    from cron.dependency_outage import remember_tool_calls
+
+    monkeypatch.setattr(recovery_check, "DEFAULT_PROBES", _probe_table(False))
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    remember_tool_calls(job["id"], 1)
+    assert jobs.mark_job_run(
+        job["id"], False, "Script exited with code 1",
+        expected_fire_owner=claimed["fire_claim"]["by"])
+    _confirm(_probe_table(False))
+    assert pending_catch_up_slots(jobs.get_job(job["id"])) == []
+
+    unknown = jobs.create_job(prompt="other", schedule="every 1h", deliver="local")
+    claimed_unknown = _park_and_claim(unknown["id"])
+    assert jobs.mark_job_run(
+        unknown["id"], False, "update stopped",
+        expected_fire_owner=claimed_unknown["fire_claim"]["by"])
+    _confirm(_probe_table(False))
+    assert pending_catch_up_slots(jobs.get_job(unknown["id"])) == []
+
+
+def test_due_recovery_job_yields_to_the_next_pending_job(home, monkeypatch):
+    due = jobs.create_job(prompt="due", schedule="every 1h", deliver="local")
+    waiting = jobs.create_job(prompt="waiting", schedule="every 1h", deliver="local")
+    for job, slot, marked in (
+        (due, "2026-12-27T09:00:00+00:00", "2026-12-28T11:00:00+00:00"),
+        (waiting, "2026-12-27T10:00:00+00:00", "2026-12-28T12:00:00+00:00"),
+    ):
+        stored = jobs.get_job(job["id"])
+        mark_pending_catch_up(stored, slot, error="dns")
+        stored["pending_catch_up"]["marked_at"] = marked
+        stored["pending_catch_up"]["next_attempt_at"] = marked
+        jobs.update_job(job["id"], {"pending_catch_up": stored["pending_catch_up"]})
+    parked = (jobs._hermes_now() - timedelta(seconds=5)).isoformat()
+    stored = jobs.load_jobs()
+    next(row for row in stored if row["id"] == due["id"])["next_run_at"] = parked
+    next(row for row in stored if row["id"] == waiting["id"])["next_run_at"] = (
+        jobs._hermes_now() + timedelta(hours=1)).isoformat()
+    jobs.save_jobs(stored)
+
+    monkeypatch.setattr(scheduler, "_hermes_home", home)
+    monkeypatch.setattr(scheduler, "_sweep_mcp_orphans", lambda: None)
+    monkeypatch.setattr(recovery_check, "probes_pass", lambda *_a, **_k: True)
+    recovered = []
+
+    def _submit(job, pool, process):
+        fut = concurrent.futures.Future()
+        fut.set_result(True)
+        if job.get("_catch_up_slot"):
+            recovered.append(job["id"])
+        return fut
+
+    monkeypatch.setattr(scheduler, "_submit_with_guard", _submit)
+    scheduler._running_job_ids.clear()
+    scheduler.tick(verbose=False, headless=False)
+    assert recovered == [waiting["id"]]
+    due_pending = jobs.get_job(due["id"]).get("pending_catch_up")
+    assert isinstance(due_pending, dict)
+    assert int(due_pending.get("attempts") or 0) == 0

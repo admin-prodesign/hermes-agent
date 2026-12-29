@@ -2451,6 +2451,8 @@ def run_job(
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
+        if isinstance(result, dict) and "tool_calls_attempted" in result:
+            job["_cron_tool_calls_attempted"] = result.get("tool_calls_attempted")
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
         if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
                 and _cron_failure_marker_error(final_response) is None):
@@ -2484,6 +2486,8 @@ def run_job(
         # Bounded automatic re-runs (cron/unreachable_retry.py): flag failures proven
         # side-effect-free (model never reached, or session storage locked before any
         # tool ran) so bookkeeping can re-run instead of waiting a full period.
+        if isinstance(result, dict) and "tool_calls_attempted" in result:
+            job["_cron_tool_calls_attempted"] = result.get("tool_calls_attempted")
         try:
             from cron.unreachable_retry import flag_transient_retry_failure
             flag_transient_retry_failure(job, e, agent, result)
@@ -3292,6 +3296,8 @@ def _run_one_job_body(
                     # A crashed ladder re-run: its occurrence already counted toward repeat.
                     mark_kwargs["ladder_rung"] = True
                 mark_job_run(job["id"], False, _err_text, **mark_kwargs)
+                from cron.scheduler_bookkeeping import schedule_catch_up_confirm_if_candidate
+                schedule_catch_up_confirm_if_candidate()
         except Exception as record_err:
             # Never let bookkeeping mask the original interruption.
             logger.error("Failed to record interrupted run for job %s: %s", job["id"], record_err)

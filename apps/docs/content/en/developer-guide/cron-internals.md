@@ -216,7 +216,9 @@ dropped silently. The mechanics, in the order the due scan applies them
    false), a run that fails because an outside dependency is unreachable is
    marked the same way; `recovery_check` selects one owed slot after DNS,
    Google, Bitwarden and Mattermost answer again, and the tick submits it
-   through the same pool as a due job. Recovery does not advance `next_run_at`.
+   through the same pool as a due job. An opaque failure is marked only when
+   those probes confirm the outage, and a recovery job that is already due
+   yields to the next pending job. Recovery does not advance `next_run_at`.
 6. **Paused / disabled / terminal jobs never fire**; the due scan drops them
    before any of the above, and pause/resume clears any pending slot. A
    recurring occurrence that came due *while paused* is not lost, though:

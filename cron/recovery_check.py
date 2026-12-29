@@ -22,11 +22,15 @@ from urllib.parse import urlparse
 from agent.memory_provider import spawn_context_thread
 from agent.secret_sources.bitwarden import find_bws, validate_server_url
 from cron.dependency_outage import (
+    CANDIDATE_KEY,
     catch_up_mark_ready,
+    drop_catch_up_candidate,
     drop_catch_up_if_skipped,
     expire_or_give_up_catch_up,
+    mark_pending_catch_up,
     note_recovery_attempt,
     outage_catch_up_enabled,
+    settle_pending_catch_up,
 )
 from cron.executions import create_execution, finish_execution
 from cron.jobs import (
@@ -64,6 +68,26 @@ _recovery_inflight = False
 # thread for a probe that is still blocked (getaddrinfo during an outage).
 _hung_probes: dict[str, threading.Thread] = {}
 _hung_lock = threading.Lock()
+
+# Probe confirmation for opaque failures. Cache TTL is one tick: a burst of
+# failures in the same minute shares one round, and a later failure re-probes.
+# A confirmed outage stays in history for the catch-up expiry window so a run
+# that overlapped it can still be marked after the dependencies recover.
+PROBE_CACHE_TTL_SECONDS = 60
+_OUTAGE_HISTORY_SECONDS = 24 * 3600
+
+
+class _ProbeState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.inflight: Optional[threading.Event] = None
+        self.cached_at = 0.0
+        self.cached_down: Optional[bool] = None
+        self.history: list[tuple[datetime, datetime, bool]] = []
+
+
+_probe_states: dict[str, _ProbeState] = {}
+_probe_states_lock = threading.Lock()
 
 
 def recovery_in_flight() -> bool:
@@ -372,6 +396,7 @@ def select_recovery_job(
     probes: Optional[dict[str, Probe]] = None,
     now: Optional[datetime] = None,
     force: bool = False,
+    skip_job_ids: Optional[set[str]] = None,
 ) -> Optional[tuple[dict[str, Any], str]]:
     """Probe dependencies and return at most one owed ``(job, slot)``.
 
@@ -391,7 +416,10 @@ def select_recovery_job(
     _stamp_recovery(now)
     if not probes_pass(probes):
         return None
+    skip = skip_job_ids or set()
     for job in pending:
+        if job.get("id") in skip:
+            continue
         slots = _drop_completed_slots(job)
         if not slots:
             continue
@@ -513,7 +541,189 @@ def maybe_select_recovery_job(**kwargs) -> Optional[tuple[dict[str, Any], str]]:
         if not outage_catch_up_enabled():
             maybe_sweep_stale_catch_up_marks(kwargs.get("now"))
             return None
+        maybe_schedule_catch_up_confirm()
         return select_recovery_job(**kwargs)
     except Exception:
         logger.warning("Cron dependency recovery check failed", exc_info=True)
         return None
+
+
+def _profile_probe_state() -> _ProbeState:
+    key = str(_current_cron_store().cron_dir)
+    with _probe_states_lock:
+        state = _probe_states.get(key)
+        if state is None:
+            state = _ProbeState()
+            _probe_states[key] = state
+        return state
+
+
+def _probe_ok(probe: Probe, budget: float, name: str) -> bool:
+    try:
+        return bool(_call_with_timeout(probe, budget, name=name))
+    except Exception:
+        logger.info("Cron recovery probe %s failed", name, exc_info=True)
+        return False
+
+
+def _confirmed_outage_round(probes: Optional[dict[str, Probe]]) -> bool:
+    """True when a failed probe also fails its immediate retry.
+
+    One lost packet that succeeds on retry is a blip, not an outage. A probe
+    that fails twice is a confirmed outage even if a sibling probe recovered.
+    """
+    table = probes if probes is not None else DEFAULT_PROBES
+    deadline = time.monotonic() + PROBE_BUDGET_SECONDS
+    failed: list[str] = []
+    for name, probe in table.items():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.info("Cron catch-up probes exceeded the %ss budget", PROBE_BUDGET_SECONDS)
+            return True
+        if not _probe_ok(probe, remaining, name):
+            failed.append(name)
+    if not failed:
+        return False
+    for name in failed:
+        remaining = deadline - time.monotonic()
+        probe = table[name]
+        if remaining <= 0 or not _probe_ok(probe, remaining, name):
+            return True
+    return False
+
+
+def _history_covers(state: _ProbeState, started: Optional[datetime], failed: Optional[datetime]) -> bool:
+    if failed is None:
+        return False
+    start = started or failed
+    cutoff = failed.timestamp() - _OUTAGE_HISTORY_SECONDS
+    for window_start, window_end, down in state.history:
+        if not down or window_end.timestamp() < cutoff:
+            continue
+        if window_start <= failed and window_end >= start:
+            return True
+    return False
+
+
+def _apply_candidate(job: dict[str, Any], confirmed: bool) -> None:
+    candidate = job.get(CANDIDATE_KEY)
+    if not isinstance(candidate, dict):
+        return
+    drop_catch_up_candidate(job)
+    slot = candidate.get("slot")
+    error = candidate.get("error")
+    if confirmed:
+        mark_pending_catch_up(job, slot, error=error, source="probes")
+        return
+    pending = job.get("pending_catch_up")
+    if isinstance(pending, dict) and pending.get("awaiting_probe"):
+        pending = dict(pending)
+        pending.pop("awaiting_probe", None)
+        job["pending_catch_up"] = pending
+        settle_pending_catch_up(
+            job, success=False, error=error, slot=slot, status=None)
+
+
+def _jobs_with_candidates() -> bool:
+    for job in list_jobs(include_disabled=True):
+        if isinstance(job.get(CANDIDATE_KEY), dict):
+            return True
+    return False
+
+
+def confirm_catch_up_candidates(
+    *,
+    probes: Optional[dict[str, Probe]] = None,
+    wait: bool = False,
+) -> None:
+    """Probe once for this profile and mark opaque failures the probes confirm.
+
+    Does not take the tick lock. The jobs lock is taken only after probing, to
+    write marks. Concurrent callers share the in-flight round.
+    """
+    if not outage_catch_up_enabled():
+        return
+    state = _profile_probe_state()
+    with state.lock:
+        waiting = state.inflight
+        if waiting is None:
+            state.inflight = threading.Event()
+            owner = True
+        else:
+            owner = False
+    if not owner:
+        if wait and waiting is not None:
+            waiting.wait(PROBE_BUDGET_SECONDS + 5)
+        return
+    started = hermes_now()
+    try:
+        fresh = (
+            state.cached_down is not None
+            and (time.monotonic() - state.cached_at) < PROBE_CACHE_TTL_SECONDS
+        )
+        if fresh:
+            confirmed_now = bool(state.cached_down)
+        else:
+            confirmed_now = _confirmed_outage_round(probes)
+            finished = hermes_now()
+            state.cached_at = time.monotonic()
+            state.cached_down = confirmed_now
+            state.history.append((started, finished, confirmed_now))
+            state.history = [
+                row for row in state.history
+                if (finished - row[1]).total_seconds() < _OUTAGE_HISTORY_SECONDS
+            ]
+        with _jobs_lock():
+            jobs = load_jobs()
+            changed = False
+            for job in jobs:
+                candidate = job.get(CANDIDATE_KEY)
+                if not isinstance(candidate, dict):
+                    continue
+                failed_at = None
+                started_at = None
+                try:
+                    if isinstance(candidate.get("failed_at"), str):
+                        failed_at = datetime.fromisoformat(candidate["failed_at"])
+                    if isinstance(candidate.get("started_at"), str):
+                        started_at = datetime.fromisoformat(candidate["started_at"])
+                except ValueError:
+                    failed_at = None
+                confirmed = confirmed_now or _history_covers(state, started_at, failed_at)
+                _apply_candidate(job, confirmed)
+                changed = True
+            if changed:
+                save_jobs(jobs)
+    finally:
+        with state.lock:
+            done = state.inflight
+            state.inflight = None
+        if done is not None:
+            done.set()
+
+
+def maybe_schedule_catch_up_confirm() -> None:
+    """Start one background confirm round when a candidate is waiting.
+
+    Never probes on the caller thread, so the tick and the jobs lock stay free.
+    Successful runs and a disabled switch do not start a round.
+    """
+    try:
+        if not outage_catch_up_enabled():
+            return
+        if not _jobs_with_candidates():
+            return
+        state = _profile_probe_state()
+        with state.lock:
+            if state.inflight is not None:
+                return
+
+        def _run() -> None:
+            try:
+                confirm_catch_up_candidates()
+            except Exception:
+                logger.warning("Cron catch-up probe confirmation failed", exc_info=True)
+
+        spawn_context_thread(_run, name="cron-catch-up-confirm", daemon=True).start()
+    except Exception:
+        logger.warning("Cron catch-up probe confirmation could not start", exc_info=True)

@@ -245,13 +245,11 @@ def _dispatch_due_and_recovery(
 
 def _select_recovery_job(_sched, headless: bool, due_jobs: list):
     """At most one owed catch-up job, skipped when that job is already due or headless-refused."""
-    selected = maybe_select_recovery_job()
+    due_ids = {row["id"] for row in due_jobs}
+    selected = maybe_select_recovery_job(skip_job_ids=due_ids)
     if selected is None:
         return None
     job, slot = selected
-    due_ids = {row["id"] for row in due_jobs}
-    if job["id"] in due_ids:
-        return None
     if headless and not job.get("no_agent"):
         _sched.logger.info(
             "Catch-up for '%s' waits: headless tick refuses agent jobs",

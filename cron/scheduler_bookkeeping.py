@@ -21,6 +21,25 @@ def fail_empty_response(d, final_response):
         d.error = EMPTY_RESPONSE_ERROR
 
 
+def publish_run_tool_evidence(job) -> None:
+    """Publish the agent tool tally so catch-up can refuse a side-effecting re-run."""
+    if job.get("no_agent"):
+        return
+    from cron.dependency_outage import remember_tool_calls
+    if "_cron_tool_calls_attempted" in job:
+        remember_tool_calls(job["id"], job.get("_cron_tool_calls_attempted"))
+    elif job.get("_model_unreachable") or job.get("_session_storage_busy"):
+        remember_tool_calls(job["id"], 0)
+
+
+def schedule_catch_up_confirm_if_candidate() -> None:
+    """Start probe confirmation only when this run stored an opaque-failure candidate."""
+    from cron.dependency_outage import consume_candidate_written
+    from cron.recovery_check import maybe_schedule_catch_up_confirm
+    if consume_candidate_written():
+        maybe_schedule_catch_up_confirm()
+
+
 def finish_interrupted_run(job, execution_id, delivery_error):
     """Shutdown already advanced this run; update a failed notice without spending another fire."""
     from cron import scheduler
@@ -155,6 +174,7 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     journal = journal_path(job['id'], execution_id)
     if not job.get('no_agent'):
         mark_kwargs['execution_id'] = execution_id
+    publish_run_tool_evidence(job)
     if not d.success and job.pop("_model_unreachable", False):
         # Never-reached-the-model failure: schedule the Cowork-style bounded re-run
         # (cron/unreachable_retry.py) inside the same fenced store write.
@@ -194,6 +214,7 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     # A run that removed its own record has nothing left to mark; the delivery above is its result.
     marked = scheduler.self_removal_delivery_allowed(job["id"]) or scheduler.mark_job_run(
         job["id"], d.success, d.error, **mark_kwargs)
+    schedule_catch_up_confirm_if_candidate()
     if fire_owner is not None and not marked:
         scheduler.finish_execution(
             execution_id, success=False,

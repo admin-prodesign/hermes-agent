@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -32,6 +33,8 @@ _DNS_NEEDLES = (
     "name or service not known",
     "nodename nor servname",
     "temporary failure in name resolution",
+    "temporary dns resolution failure",
+    "nameresolutionerror",
     "failed to resolve host",
     "could not resolve host",
     "getaddrinfo failed",
@@ -51,6 +54,7 @@ _NETWORK_NEEDLES = (
     "dial tcp",
     "failed to establish a new connection",
     "client.timeout exceeded while awaiting headers",
+    "timeout awaiting response headers",
     "etimedout",
 )
 
@@ -126,6 +130,27 @@ _SCRIPT_EXIT = re.compile(r"^script exited with code\s+-?\d+\s*", re.IGNORECASE)
 _HTTP_VERB_URL = re.compile(r'\b(?:get|post|put|patch|delete|head)\s+"https?://')
 # Standalone "timeout" is a failure word. "--timeout" and "timeout_seconds" are not.
 _STANDALONE_TIMEOUT = re.compile(r"(?<![\w-])timeout(?![\w-])")
+# gh prints ``error connecting to <host>``. A hostname is required so a bare
+# ``error connecting to`` or ``error connecting to the database`` stays ordinary.
+_ERROR_CONNECTING_HOST = re.compile(
+    r"error connecting to\s+"
+    r"(?:localhost|(?:[a-z0-9-]+\.)+[a-z0-9-]+|(?:\d{1,3}\.){3}\d{1,3})\b"
+)
+_DELIBERATE_PREFIXES = (
+    "script not found:",
+    "script path is not a file:",
+    "script timed out after",
+    "script cancelled:",
+    "interpreter not found",
+    "interpreter path is not a file",
+)
+CANDIDATE_KEY = "catch_up_candidate"
+
+# Per-run tool tally, published just before mark_job_run and consumed there.
+# Missing means unknown: the probe path then refuses to mark an agent job.
+_tool_calls: dict[str, Optional[int]] = {}
+_tool_lock = threading.Lock()
+_candidate_written = threading.local()
 
 
 def outage_catch_up_enabled() -> bool:
@@ -209,6 +234,8 @@ def _network_outage(text: str) -> bool:
     if _context_deadline_is_network(text):
         return True
     if "connecterror" in text or "connecttimeout" in text or "networkerror" in text:
+        return True
+    if _ERROR_CONNECTING_HOST.search(text):
         return True
     return _dependency_outage_on_same_line(text)
 
@@ -294,9 +321,84 @@ def backoff_seconds(attempts: int) -> int:
     return min(delay, _BACKOFF_CAP_SECONDS)
 
 
+def remember_tool_calls(job_id: str, attempted: Optional[int]) -> None:
+    """Publish this run's ``tool_calls_attempted`` for the catch-up decision."""
+    with _tool_lock:
+        _tool_calls[str(job_id)] = None if attempted is None else int(attempted)
+
+
+def take_tool_calls(job_id: str) -> tuple[bool, Optional[int]]:
+    """Return ``(known, attempted)`` and clear the published tally."""
+    with _tool_lock:
+        key = str(job_id)
+        if key not in _tool_calls:
+            return False, None
+        return True, _tool_calls.pop(key)
+
+
+def consume_candidate_written() -> bool:
+    """True once when this thread just stored a probe candidate."""
+    written = bool(getattr(_candidate_written, "flag", False))
+    _candidate_written.flag = False
+    return written
+
+
+def is_deliberate_failure(error: str | BaseException | None, status: Optional[str] = None) -> bool:
+    """Operator cancel, missing script, and invalid config are not outages."""
+    if status in {"cancelled", "token_budget_exceeded", "blocked_config"}:
+        return True
+    text = _as_text(error).strip().lower()
+    if text.startswith("[blocked_config"):
+        return True
+    return any(text.startswith(prefix) for prefix in _DELIBERATE_PREFIXES)
+
+
+def agent_probe_mark_allowed(job: dict[str, Any]) -> bool:
+    """Probe marks for agent jobs need a proven zero tool tally.
+
+    ``no_agent`` scripts have no agent tools. An agent run with a missing tally
+    is unknown, and unknown stays unmarked.
+    """
+    known, attempted = take_tool_calls(str(job.get("id") or ""))
+    if job.get("no_agent"):
+        return True
+    if not known or attempted is None:
+        return False
+    return attempted == 0
+
+
+def write_catch_up_candidate(
+    job: dict[str, Any], slot: Optional[str], *, error: Optional[str],
+    claim: Optional[dict[str, Any]] = None, recovery: bool = False,
+) -> bool:
+    """Keep the slot key until probes confirm or reject an opaque failure."""
+    if catch_up_policy(job) == "skip":
+        job.pop(CANDIDATE_KEY, None)
+        return False
+    instant = scheduled_instant(slot) if slot else None
+    if instant is None:
+        return False
+    started = None
+    if isinstance(claim, dict) and isinstance(claim.get("at"), str):
+        started = claim.get("at")
+    job[CANDIDATE_KEY] = {
+        "slot": instant,
+        "error": sanitize_persisted_error(error or "") or "",
+        "started_at": started,
+        "failed_at": _now_iso(),
+        "recovery": bool(recovery),
+    }
+    _candidate_written.flag = True
+    return True
+
+
+def drop_catch_up_candidate(job: dict[str, Any]) -> None:
+    job.pop(CANDIDATE_KEY, None)
+
+
 def mark_pending_catch_up(
     job: dict[str, Any], slot: Optional[str], *, error: Optional[str] = None,
-    now: Optional[datetime] = None,
+    now: Optional[datetime] = None, source: Optional[str] = None,
 ) -> bool:
     """Record a pending catch-up mark. Returns True when a mark was written.
 
@@ -334,7 +436,11 @@ def mark_pending_catch_up(
         "attempts": int(pending.get("attempts") or 0),
         "next_attempt_at": pending.get("next_attempt_at") or stamped,
     })
+    if source:
+        pending["source"] = source
+    pending.pop("awaiting_probe", None)
     job["pending_catch_up"] = pending
+    drop_catch_up_candidate(job)
     return True
 
 
@@ -342,6 +448,8 @@ def catch_up_mark_ready(job: dict[str, Any], now: Optional[datetime] = None) -> 
     """True when the mark is still owed and its backoff window has elapsed."""
     pending = job.get("pending_catch_up")
     if not isinstance(pending, dict):
+        return False
+    if pending.get("awaiting_probe"):
         return False
     current = now if now is not None else hermes_now()
     nxt = _parse_iso(pending.get("next_attempt_at"))
@@ -435,7 +543,7 @@ def settle_pending_catch_up(
         return
 
     if is_transient_dependency_failure(error):
-        mark_pending_catch_up(job, instant, error=error)
+        mark_pending_catch_up(job, instant, error=error, source="text")
         return
 
     # Ordinary failure: if this run was catching a marked slot up, drop that
@@ -463,18 +571,57 @@ def note_run_for_catch_up(
     ran, and the delivery queue retries the send.
     """
     owed = claim.get("catch_up_slot") if isinstance(claim, dict) else None
-    if owed:
-        settle_pending_catch_up(job, success=success, error=error, slot=owed, status=status)
-        return True
-    slot = claim.get("scheduled_instant") if isinstance(claim, dict) else None
     if success or status in {"cancelled", "token_budget_exceeded"}:
+        drop_catch_up_candidate(job)
+        take_tool_calls(str(job.get("id") or ""))
+        if owed:
+            settle_pending_catch_up(job, success=True, error=error, slot=owed, status=status)
+            return True
+        slot = claim.get("scheduled_instant") if isinstance(claim, dict) else None
         if catch_up_policy(job) == "once":
             job.pop("pending_catch_up", None)
         elif slot:
             settle_pending_catch_up(
                 job, success=True, error=error, slot=slot, status=status)
         return False
+    if owed:
+        if not outage_catch_up_enabled():
+            drop_catch_up_candidate(job)
+            settle_pending_catch_up(job, success=False, error=error, slot=owed, status=status)
+            return True
+        if is_deliberate_failure(error, status):
+            drop_catch_up_candidate(job)
+            settle_pending_catch_up(job, success=False, error=error, slot=owed, status=status)
+            return True
+        if is_transient_dependency_failure(error):
+            take_tool_calls(str(job.get("id") or ""))
+            settle_pending_catch_up(job, success=False, error=error, slot=owed, status=status)
+            return True
+        if not agent_probe_mark_allowed(job):
+            drop_catch_up_candidate(job)
+            settle_pending_catch_up(job, success=False, error=error, slot=owed, status=status)
+            return True
+        # Opaque recovery failure: hold the mark until probes confirm. A healthy
+        # probe round then drops the slot, so a broken script cannot spin.
+        pending = job.get("pending_catch_up")
+        if isinstance(pending, dict):
+            pending = dict(pending)
+            pending["awaiting_probe"] = True
+            job["pending_catch_up"] = pending
+        write_catch_up_candidate(job, owed, error=error, claim=claim, recovery=True)
+        return True
+    slot = claim.get("scheduled_instant") if isinstance(claim, dict) else None
     if not outage_catch_up_enabled():
+        drop_catch_up_candidate(job)
+        take_tool_calls(str(job.get("id") or ""))
         return False
-    settle_pending_catch_up(job, success=False, error=error, slot=slot, status=status)
+    if is_deliberate_failure(error, status) or is_transient_dependency_failure(error):
+        take_tool_calls(str(job.get("id") or ""))
+        if is_transient_dependency_failure(error):
+            settle_pending_catch_up(job, success=False, error=error, slot=slot, status=status)
+        return False
+    if not agent_probe_mark_allowed(job):
+        drop_catch_up_candidate(job)
+        return False
+    write_catch_up_candidate(job, slot, error=error, claim=claim, recovery=False)
     return False
