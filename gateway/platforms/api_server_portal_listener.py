@@ -19,19 +19,35 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _BARE_HEALTH = frozenset({"/health", "/v1/health"})
 
 
-def portal_only_profiles(adapter: Any) -> tuple[str, ...]:
+def _portal_only_raw(adapter: Any) -> tuple[bool, Any]:
     extra = dict(getattr(getattr(adapter, "config", None), "extra", None) or {})
-    raw = extra.get("portal_only_profiles")
+    if "portal_only_profiles" not in extra:
+        return False, None
+    return True, extra.get("portal_only_profiles")
+
+
+def portal_only_profiles(adapter: Any) -> tuple[str, ...]:
+    present, raw = _portal_only_raw(adapter)
+    if not present:
+        return ()
     if isinstance(raw, str):
         names = [part.strip() for part in raw.split(",")]
     elif isinstance(raw, (list, tuple)):
         names = [str(part).strip() for part in raw]
     else:
-        names = []
+        return ()
     return tuple(name for name in names if name and name != "default")
 
 
+def portal_only_invalid(adapter: Any) -> bool:
+    """True when the key is present but names no usable profile."""
+    present, _raw = _portal_only_raw(adapter)
+    return present and not portal_only_profiles(adapter)
+
+
 def portal_only_bind_refusal(adapter: Any) -> Optional[str]:
+    if portal_only_invalid(adapter):
+        return "portal_only_profiles names no valid profile"
     if not portal_only_profiles(adapter):
         return None
     host = str(getattr(adapter, "_host", "") or "").strip().lower()
@@ -41,6 +57,13 @@ def portal_only_bind_refusal(adapter: Any) -> Optional[str]:
 
 
 def portal_only_denial(adapter: Any, request: Any) -> Optional[Any]:
+    if portal_only_invalid(adapter):
+        path = str(getattr(request, "path", "") or "") or "/"
+        method = str(getattr(request, "method", "") or "").upper()
+        if method == "GET" and path in _BARE_HEALTH:
+            return None
+        from gateway.platforms.api_server import _error_response
+        return _error_response("Not found", 404, code="not_found")
     names = portal_only_profiles(adapter)
     if not names:
         return None

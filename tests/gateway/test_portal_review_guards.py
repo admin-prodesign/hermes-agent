@@ -105,3 +105,19 @@ def test_explicit_narrowing_refuses_dispatch_and_portal_toolsets_stay_unlisted()
     assert "portal_sheets_get_range" not in resolve_toolset("hermes-api-server")
 
 
+@pytest.mark.parametrize("raw", [[], ["default"], "default", {"pdone": True}, ""])
+def test_malformed_portal_only_profiles_fail_closed(raw):
+    adapter = SimpleNamespace(config=SimpleNamespace(extra={"portal_only_profiles": raw}), _host="127.0.0.1")
+    assert portal_only_bind_refusal(adapter)
+    denied = portal_only_denial(adapter, SimpleNamespace(path="/api/sessions", method="GET"))
+    assert denied is not None and denied.status == 404
+    health = portal_only_denial(adapter, SimpleNamespace(path="/health", method="GET"))
+    assert health is None
+
+
+def test_absent_portal_only_profiles_stay_off():
+    adapter = SimpleNamespace(config=SimpleNamespace(extra={}), _host="127.0.0.1")
+    assert portal_only_bind_refusal(adapter) is None
+    assert portal_only_denial(adapter, SimpleNamespace(path="/api/sessions", method="GET")) is None
+
+
