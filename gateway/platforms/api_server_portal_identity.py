@@ -125,7 +125,10 @@ def bind_api_server_session(
         user_id=portal_session_user_id(), profile=profile, async_delivery=False, cron_session="",
         session_history_delivery=session_history_delivery)
     from tools.session_search_portal import profile_scoping_on
-    scoped = profile_scoping_on()
+    # An unscoped API turn keeps the pre-portal bind: session vars only. The config
+    # load and persistence open stay on the scoped path, which still fails closed.
+    if not profile_scoping_on():
+        return tokens
     try:
         from gateway.portal_turn_scope import bind_portal_turn_scope
         from hermes_cli.config_effective import load_user_config_effective
@@ -143,10 +146,9 @@ def bind_api_server_session(
         clear_session_vars(tokens)
         raise
     except Exception as exc:
-        if scoped:
-            from gateway.session_context import clear_session_vars
-            clear_session_vars(tokens)
-            raise PortalTurnRefused("portal turn scope could not be established") from exc
+        from gateway.session_context import clear_session_vars
+        clear_session_vars(tokens)
+        raise PortalTurnRefused("portal turn scope could not be established") from exc
     return tokens
 
 

@@ -944,3 +944,38 @@ def test_scoped_api_server_unresolved_agent_is_refused(monkeypatch):
         _fresh_turn_agent(
             platform_key="api_server", user_config=config, session_id="missing-api",
             persistence=None, enabled_toolsets=["terminal"], monkeypatch=monkeypatch)
+
+
+def test_unscoped_api_bind_skips_persistence_open(monkeypatch):
+    from gateway.platforms.api_server import APIServerAdapter
+    from gateway.session_context import clear_session_vars
+
+    (get_hermes_home() / "config.yaml").write_text(
+        "platforms:\n  api_server:\n    enabled: true\n", encoding="utf-8")
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("unscoped bind opened persistence")
+
+    monkeypatch.setattr("persistence_assembly.open_persistence", _boom)
+    tokens = APIServerAdapter._bind_api_server_session(
+        chat_id="plain", session_key="plain", session_id="plain")
+    try:
+        assert tokens
+    finally:
+        clear_session_vars(tokens)
+
+
+def test_scoped_api_bind_fails_closed_when_persistence_cannot_open(monkeypatch):
+    from gateway.platforms.api_server import APIServerAdapter
+    from gateway.platforms.api_server_portal_identity import PortalTurnRefused
+
+    (get_hermes_home() / "config.yaml").write_text(
+        "platforms:\n  api_server:\n    require_caller_identity: true\n", encoding="utf-8")
+
+    def _boom(*_args, **_kwargs):
+        raise OSError("store unavailable")
+
+    monkeypatch.setattr("persistence_assembly.open_persistence", _boom)
+    with pytest.raises(PortalTurnRefused, match="portal turn scope could not be established"):
+        APIServerAdapter._bind_api_server_session(
+            chat_id="scoped", session_key="scoped", session_id="scoped")
