@@ -38,6 +38,7 @@ try:
         normalize_condition_key,
         record_notified_critical_fingerprint,
         render_needs_decision_page,
+        demote_warning_only_triage_failure,
     )
 except ImportError:  # script next to the page module (~/.hermes/scripts copy)
     from failure_autofix_page import (
@@ -48,6 +49,7 @@ except ImportError:  # script next to the page module (~/.hermes/scripts copy)
         normalize_condition_key,
         record_notified_critical_fingerprint,
         render_needs_decision_page,
+        demote_warning_only_triage_failure,
     )
 try:
     from scripts.hermes_release_paths import build_router_invocation, resolve_release_root
@@ -397,6 +399,13 @@ def run_first_pass(
         text=result["reason"] + "\n" + result["offer"],
         now=now,
     )
+    # Latch still records the raw triage_failed verdict above. Warning-only
+    # batches then move to digest_only so they do not page Andy.
+    demoted = demote_warning_only_triage_failure(alert, result)
+    result["outcome"] = demoted["outcome"]
+    result["notify"] = bool(demoted.get("notify"))
+    if result["outcome"] == "digest_only" and not result["notify"]:
+        result["page"] = {"status": "skipped", "reason": "digest_only_warning_batch"}
     if result["notify"]:
         md, decision = _page_for(
             alert,
