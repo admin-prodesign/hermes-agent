@@ -401,7 +401,13 @@ def run_first_pass(
     )
     # Latch still records the raw triage_failed verdict above. Warning-only
     # batches then move to digest_only so they do not page Andy.
-    demoted = demote_warning_only_triage_failure(alert, result)
+    demoted = demote_warning_only_triage_failure(
+        alert,
+        result,
+        signature=str((result.get("admission") or {}).get("signature") or ""),
+        digest_path=RECEIPT_PATH.with_name("triage_digest.jsonl"),
+        now=now,
+    )
     result["outcome"] = demoted["outcome"]
     result["notify"] = bool(demoted.get("notify"))
     if result["outcome"] == "digest_only" and not result["notify"]:
