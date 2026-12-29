@@ -1743,6 +1743,7 @@
     "cron.blueprints.tab",
     "cron.close",
     "cron.control.catchUpChoices.default",
+    "cron.control.catchUpChoices.queue",
     "cron.control.catchUpChoices.run",
     "cron.control.catchUpChoices.skip",
     "cron.control.catchUpHint",
