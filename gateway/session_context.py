@@ -218,6 +218,7 @@ def clear_session_vars(tokens: list) -> None:
     _SESSION_HISTORY_DELIVERY.set(_UNSET)
     _SESSION_TURN_EVENT.set(None)
     _runtime_cwd("clear_session_cwd")
+    _reset_portal_turn_scope()
 
 
 def reset_session_vars() -> None:
@@ -232,6 +233,13 @@ def reset_session_vars() -> None:
     _SESSION_HISTORY_DELIVERY.set(_UNSET)
     _SESSION_TURN_EVENT.set(None)
     _runtime_cwd("clear_session_cwd")
+    _reset_portal_turn_scope()
+
+
+def _reset_portal_turn_scope() -> None:
+    """Drop a portal turn scope with the session env. Import is deferred: the scope module reads session vars."""
+    from gateway.portal_turn_scope import reset_portal_turn_scope  # health: allow PLC0415 -- portal scope imports session_context
+    reset_portal_turn_scope()
 
 
 def _bound_session_value(name: str) -> Any:

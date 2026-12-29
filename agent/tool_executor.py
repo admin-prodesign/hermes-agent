@@ -713,7 +713,7 @@ def _dispatch_authorized_once(
     # Deny-by-default for a hosted scope, before plugin hooks, guardrails or any executor: every
     # sequential, concurrent and batched call reaches its executor (inline, memory provider, context
     # engine, registry) only through here.
-    block_message, block_error_type = tool_dispatch_refusal(ref.name)
+    block_message, block_error_type = tool_dispatch_refusal(ref.name, agent)
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
     _sid = getattr(agent, "session_id", None)
@@ -832,7 +832,7 @@ def _run_agent_tool_execution_middleware(
             emit_tool_start=emit_tool_start, sdk_wrappers=sdk, original_args=orig_args,
         )
 
-    if tool_dispatch_refusal(function_name)[0] is not None:
+    if tool_dispatch_refusal(function_name, agent)[0] is not None:
         state.result = _authorized_dispatch(function_args)
         return state
     native, sdk = middleware.agent_tool_wrappers()

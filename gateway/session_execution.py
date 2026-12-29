@@ -21,8 +21,7 @@ from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
-from gateway.platforms.api_server_portal_identity import (
-    PortalTurnRefused, current_caller, scoped_portal_toolsets)
+from gateway.platforms.api_server_portal_identity import PortalTurnRefused
 from gateway.session_api_turn import api_execution, api_runtime_locked, observed_status_callback
 from gateway.session_policy import active_policy
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
@@ -227,6 +226,7 @@ class GatewaySessionAgentMixin:
         employee = carried_portal_owner()
         if not employee and persistence is not None:
             employee = employee_for_session(persistence, ctx.session_id)
+        from gateway.platforms.api_server_portal_identity import current_caller, scoped_portal_toolsets
         caller = current_caller()
         unresolved = persistence is None or session_row_missing(persistence, ctx.session_id)
         scoped_api = str(platform_key or "").strip().lower() == "api_server" and config_scoping_on(ctx.user_config)
@@ -238,8 +238,9 @@ class GatewaySessionAgentMixin:
             remember_session_owner(ctx.session_id, employee)
             enabled_toolsets = scoped_portal_toolsets(ctx.user_config)
             skip_memory = True
-            from tools.portal_allowlist import activate_portal_allowlist
-            activate_portal_allowlist(ctx.user_config)
+            from gateway.portal_turn_scope import bind_portal_turn_scope
+            bind_portal_turn_scope(
+                persistence, ctx.session_id, ctx.user_config, platform=str(platform_key or ""))
         agent = ctx.AIAgent(
             model=turn_route["model"], **turn_route["runtime"], **_checkpoint_agent_kwargs(ctx.user_config),
             max_iterations=max_iterations, quiet_mode=not bool(policy and policy.verbose), verbose_logging=False,
@@ -316,6 +317,10 @@ class GatewaySessionAgentMixin:
         if found.reused and agent is not None:
             self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
             _refresh_local_compaction(agent)
+        from gateway.portal_turn_scope import bind_portal_turn_scope
+        bind_portal_turn_scope(
+            getattr(runner, "persistence", None), ctx.session_id, ctx.user_config,
+            platform=str(platform_key or ""))
         self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)
@@ -345,4 +350,6 @@ class GatewaySessionAgentMixin:
         # The chat's idle policy (a channel override, else the global key), read every turn: a cached
         # agent keeps whatever its build saw, and the background idle run reads this value.
         agent.compression_idle_compact_after_seconds = runner._idle_compact_after_for_source(ctx.source, ctx.user_config)
+        from gateway.portal_turn_scope import stamp_portal_agent
+        stamp_portal_agent(agent)
         return agent, found.reused

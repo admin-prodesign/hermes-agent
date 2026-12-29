@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import unquote
 
-from aiohttp import web
 from gateway.session_context import set_session_vars
 from persistence.core.identity import SessionId
 
@@ -120,13 +119,34 @@ def bind_api_server_session(
     """
     if portal_caller is not None:
         restore_caller(portal_caller)
-    if current_caller() is not None:
-        from tools.portal_allowlist import activate_portal_allowlist
-        activate_portal_allowlist()
-    return set_session_vars(
+    tokens = set_session_vars(
         platform="api_server", chat_id=chat_id, session_key=session_key, session_id=session_id,
         user_id=portal_session_user_id(), profile=profile, async_delivery=False, cron_session="",
         session_history_delivery=session_history_delivery)
+    from tools.session_search_portal import profile_scoping_on
+    scoped = profile_scoping_on()
+    try:
+        from gateway.portal_turn_scope import bind_portal_turn_scope
+        from hermes_cli.config_effective import load_user_config_effective
+        from hermes_constants import get_hermes_home
+        from persistence_assembly import open_persistence, profile_scope
+        loaded = load_user_config_effective(get_hermes_home() / "config.yaml", fail_closed=True, backup=False)
+        store = open_persistence(profile_scope())
+        try:
+            bind_portal_turn_scope(
+                store, session_id, loaded if isinstance(loaded, dict) else {}, platform="api_server")
+        finally:
+            store.close()
+    except PortalTurnRefused:
+        from gateway.session_context import clear_session_vars
+        clear_session_vars(tokens)
+        raise
+    except Exception as exc:
+        if scoped:
+            from gateway.session_context import clear_session_vars
+            clear_session_vars(tokens)
+            raise PortalTurnRefused("portal turn scope could not be established") from exc
+    return tokens
 
 
 def _truthy(value: Any) -> bool:
@@ -194,6 +214,18 @@ def _settings_cache_key() -> str:
     return str(get_hermes_home())
 
 
+def load_portal_settings_from_config(raw: Any) -> PortalSettings:
+    """Portal settings from a profile config mapping, without an adapter."""
+    extra = _section_extra(raw if isinstance(raw, dict) else {}, "api_server")
+    mattermost = _section_extra(raw if isinstance(raw, dict) else {}, "mattermost")
+    for key in _PORTAL_KEYS:
+        if key == "require_caller_identity":
+            continue
+        if key not in extra and key in mattermost:
+            extra[key] = mattermost[key]
+    return _settings_from_extra(extra)
+
+
 def load_portal_settings(adapter: Any) -> PortalSettings:
     cache_key = _settings_cache_key()
     cached = _settings_cache.get()
@@ -201,6 +233,12 @@ def load_portal_settings(adapter: Any) -> PortalSettings:
         return cached[1]
     extra = dict(getattr(getattr(adapter, "config", None), "extra", None) or {})
     extra.update(_profile_api_server_extra())
+    settings = _settings_from_extra(extra)
+    _settings_cache.set((cache_key, settings))
+    return settings
+
+
+def _settings_from_extra(extra: dict[str, Any]) -> PortalSettings:
     root = str(
         extra.get("pd_one_hermes_policy_root")
         or extra.get("pd_one_policy_root")
@@ -216,12 +254,16 @@ def load_portal_settings(adapter: Any) -> PortalSettings:
         policy_bridge_mode=str(extra.get("pd_one_policy_bridge_mode") or "compact").strip().lower() or "compact",
         runtime=str(extra.get("pd_one_runtime") or "").strip(),
     )
-    _settings_cache.set((cache_key, settings))
     return settings
 
 
 def identity_required(adapter: Any) -> bool:
     return load_portal_settings(adapter).require_caller_identity
+
+
+def _web():
+    from aiohttp import web  # health: allow PLC0415 -- gateway import must work when aiohttp is absent
+    return web
 
 
 def _error(message: str, status: int, code: str):
@@ -312,7 +354,6 @@ def scoped_route_allowed(request: Any) -> bool:
     return any(path.startswith(prefix) for prefix in _SCOPED_PREFIXES)
 
 
-@web.middleware
 async def portal_scope_middleware(request: Any, handler: Any):
     """Deny unaudited routes on a scoped profile, including doors that skip Bearer auth."""
     adapter = request.app.get("api_server_adapter") if getattr(request, "app", None) is not None else None
@@ -330,6 +371,9 @@ async def portal_scope_middleware(request: Any, handler: Any):
     if required and not scoped_route_allowed(request):
         return _error("Not found", 404, "not_found")
     return await handler(request)
+
+
+portal_scope_middleware.__middleware_version__ = 1  # ty: ignore[unresolved-attribute]
 
 
 def enforce_caller_identity(adapter: Any, request: Any) -> Optional[Any]:
@@ -802,7 +846,7 @@ async def create_owned_session(adapter: Any, *, session_id: str, source: str, mo
         return _error_response(_public_title_error(exc), 400, code="invalid_title")
     ensure_session_artifact_root(owner["user_id"], session_id)
     session = _session_row(created) if created is not None else {"id": session_id, "user_id": owner["user_id"]}
-    return web.json_response(
+    return _web().json_response(
         {"object": "hermes.session", "session": adapter._session_response(session)}, status=201)
 
 
@@ -817,7 +861,7 @@ async def deny_foreign_run(adapter: Any, run_id: str):
         return None
     from gateway.platforms.api_server import _openai_error
     from aiohttp import web
-    return web.json_response(_openai_error(f"Run not found: {run_id}", code="run_not_found"), status=404)
+    return _web().json_response(_openai_error(f"Run not found: {run_id}", code="run_not_found"), status=404)
 
 
 def prepare_scoped_run(adapter: Any, session_id: Optional[str], instructions: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[Any]]:
@@ -827,7 +871,7 @@ def prepare_scoped_run(adapter: Any, session_id: Optional[str], instructions: Op
     except PortalConfigError:
         from gateway.platforms.api_server import _openai_error
         from aiohttp import web
-        return None, instructions, web.json_response(
+        return None, instructions, _web().json_response(
             _openai_error("Portal profile config is unreadable", code="portal_config_unavailable"), status=503)
     if not required:
         return session_id, instructions, None
@@ -837,13 +881,13 @@ def prepare_scoped_run(adapter: Any, session_id: Optional[str], instructions: Op
         status = 400 if not session_id else 404
         code = "session_required" if not session_id else "session_not_found"
         message = "session_id is required" if not session_id else f"Session not found: {session_id}"
-        return None, instructions, web.json_response(_openai_error(message, code=code), status=status)
+        return None, instructions, _web().json_response(_openai_error(message, code=code), status=status)
     try:
         prompt = apply_turn_context(adapter, instructions, str(session_id))
     except PortalTurnRefused:
         from gateway.platforms.api_server import _openai_error
         from aiohttp import web
-        return None, instructions, web.json_response(
+        return None, instructions, _web().json_response(
             _openai_error("Caller identity required", code="caller_identity_required"), status=401)
     return str(session_id), prompt, None
 
@@ -874,13 +918,14 @@ def session_portal_employee(adapter: Any, session_id: Optional[str]) -> str:
     return employee_for_session(store, str(session_id))
 
 
-def scoped_portal_toolsets(user_config: dict[str, Any]) -> list[str]:
+def scoped_portal_toolsets(user_config: dict[str, Any], *, activate: bool = False) -> list[str]:
     """Default-deny portal toolsets. An explicit api_server list may only narrow them."""
     from hermes_cli.tools_config import _platform_toolsets_explicitly_saved
     from tools.portal_allowlist import activate_portal_allowlist, company_reads_enabled
     from tools.toolsets import _get_platform_tools
 
-    activate_portal_allowlist(user_config)
+    if activate:
+        activate_portal_allowlist(user_config)
     allowed = ["web", "todo", "session_search", "portal_artifacts"]
     if company_reads_enabled(user_config):
         allowed.append("portal_company_reads")
@@ -941,12 +986,12 @@ def reject_scoped_previous_response(adapter: Any, body: Any):
         required = identity_required(adapter)
     except PortalConfigError:
         from gateway.platforms.api_server import _openai_error
-        return web.json_response(
+        return _web().json_response(
             _openai_error("Portal profile config is unreadable", code="portal_config_unavailable"), status=503)
     if not required:
         return None
     from gateway.platforms.api_server import _openai_error
-    return web.json_response(
+    return _web().json_response(
         _openai_error(
             "previous_response_id is not accepted while caller identity is required",
             code="previous_response_id_rejected"),
@@ -1045,5 +1090,5 @@ async def handle_fork_session(adapter: Any, request: Any) -> Any:
             return _error_response(_public_title_error(exc), 400, code="invalid_title")
     fork = _session_row(found) if (found := await sessions.get(fork_id)) else {
         "id": fork_id, "parent_session_id": source_id}
-    return web.json_response(
+    return _web().json_response(
         {"object": "hermes.session", "session": adapter._session_response(fork)}, status=201)

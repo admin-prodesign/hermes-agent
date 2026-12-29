@@ -63,7 +63,7 @@ import threading
 import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
-from typing import Optional, TypedDict
+from typing import Any, Optional, TypedDict
 
 from utils import env_var_enabled
 
@@ -269,12 +269,12 @@ def hosted_tool_refusal(tool_name: str) -> Optional[str]:
     return _message(tool_name, "only tools that act solely through the agent's sandbox are enabled")
 
 
-def tool_dispatch_refusal(tool_name: str) -> tuple[Optional[str], str]:
+def tool_dispatch_refusal(tool_name: str, agent: Any = None) -> tuple[Optional[str], str]:
     """Hosted refusal first, then the scoped portal allowlist. ``(message, error_type)``."""
     if message := hosted_tool_refusal(tool_name):
         return message, "hosted_tool_refused"
     from tools.portal_allowlist import portal_tool_refusal  # health: allow PLC0415 -- allowlist imports gateway identity
-    if message := portal_tool_refusal(tool_name):
+    if message := portal_tool_refusal(tool_name, agent):
         return message, "portal_tool_refused"
     return None, "hosted_tool_refused"
 

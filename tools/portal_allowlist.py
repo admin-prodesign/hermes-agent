@@ -104,9 +104,14 @@ def canonical_portal_tool_name(name: str) -> str:
     return text
 
 
-def portal_tool_refusal(tool_name: str) -> Optional[str]:
+def portal_tool_refusal(tool_name: str, agent: Any = None) -> Optional[str]:
     allowed = current_portal_allowlist()
+    stamped = getattr(agent, "_portal_allowlist", None) if agent is not None else None
+    if isinstance(stamped, (set, frozenset)):
+        allowed = frozenset(stamped) if allowed is None else allowed & frozenset(stamped)
     if allowed is None:
+        if _portal_caller_lookup_failed():
+            return f"{str(tool_name or '').strip() or 'tool'} is not available on a scoped portal turn"
         return None
     raw = str(tool_name or "").strip()
     if raw.startswith("mcp__") or canonical_portal_tool_name(raw).startswith("mcp__"):
@@ -155,6 +160,16 @@ def _portal_caller_bound() -> bool:
     except Exception:
         logger.exception("portal caller lookup failed")
         return False
+
+
+def _portal_caller_lookup_failed() -> bool:
+    try:
+        from gateway.platforms.api_server_portal_identity import current_caller  # health: allow PLC0415 -- portal identity imports tool modules
+        current_caller()
+    except Exception:
+        logger.exception("portal caller lookup failed")
+        return True
+    return False
 
 
 def _api_server_extra(raw: dict[str, Any]) -> dict[str, Any]:
