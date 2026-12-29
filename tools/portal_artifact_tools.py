@@ -204,7 +204,7 @@ registry.register(
     name="portal_artifact_edit", toolset="portal_artifacts",
     schema=_schema(
         "portal_artifact_edit",
-        "Replace one exact text span in an artifact in this portal session's artifact directory.",
+        "Replace one exact text span in a portal session artifact.",
         {
             "path": {"type": "string"},
             "old": {"type": "string"},

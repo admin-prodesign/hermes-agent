@@ -174,8 +174,8 @@ registry.register(
     schema={
         "name": "portal_sheets_get_range",
         "description": (
-            "Read a bounded Google Sheets range after a Drive ACL check for the "
-            "bound portal caller. Identity comes from the server, not from arguments."
+            "Read a bounded Google Sheets range for the bound portal caller. "
+            "Identity comes from the server, not from arguments."
         ),
         "parameters": {
             "type": "object",
