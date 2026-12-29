@@ -24,35 +24,6 @@ MM_A = "mmAliceUserId000000000001"
 SHEET = "sheetDriveId01"
 
 
-def test_stamped_agent_refuses_without_context_and_lookup_errors_refuse(monkeypatch):
-    clear_portal_allowlist()
-    restore_caller(None)
-    agent = SimpleNamespace(_portal_allowlist=frozenset({"web_search"}))
-    assert portal_tool_refusal("terminal", agent)
-    assert portal_tool_refusal("web_search", agent) is None
-
-    def boom():
-        raise RuntimeError("caller lookup failed")
-
-    monkeypatch.setattr("gateway.platforms.api_server_portal_identity.current_caller", boom)
-    assert portal_tool_refusal("terminal")
-
-
-def test_portal_turn_scope_reset_is_exception_safe():
-    from gateway.platforms.api_server_portal_identity import current_caller
-    from gateway.session_context import clear_session_vars, set_session_vars
-
-    restore_caller(CallerIdentity(employee_id=EMP_A, mattermost_user_id=MM_A))
-    activate_portal_allowlist({})
-    tokens = set_session_vars(platform="api_server", session_id="portal-reset")
-    try:
-        raise RuntimeError("turn failed")
-    except RuntimeError:
-        clear_session_vars(tokens)
-    assert current_caller() is None
-    assert portal_tool_refusal("terminal") is None
-
-
 def test_artifact_tools_use_the_marker_artifact_root(tmp_path, monkeypatch):
     from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
     from persistence_assembly import open_persistence, profile_scope
@@ -227,6 +198,35 @@ def test_sheets_subprocess_env_keeps_path_keyring_and_profile_home(monkeypatch):
     assert env["HERMES_HOME"]
 
 
+def test_stamped_agent_refuses_without_context_and_lookup_errors_refuse(monkeypatch):
+    clear_portal_allowlist()
+    restore_caller(None)
+    agent = SimpleNamespace(_portal_allowlist=frozenset({"web_search"}))
+    assert portal_tool_refusal("terminal", agent)
+    assert portal_tool_refusal("web_search", agent) is None
+
+    def boom():
+        raise RuntimeError("caller lookup failed")
+
+    monkeypatch.setattr("gateway.platforms.api_server_portal_identity.current_caller", boom)
+    assert portal_tool_refusal("terminal")
+
+
+def test_portal_turn_scope_reset_is_exception_safe():
+    from gateway.platforms.api_server_portal_identity import current_caller
+    from gateway.session_context import clear_session_vars, set_session_vars
+
+    restore_caller(CallerIdentity(employee_id=EMP_A, mattermost_user_id=MM_A))
+    activate_portal_allowlist({})
+    tokens = set_session_vars(platform="api_server", session_id="portal-reset")
+    try:
+        raise RuntimeError("turn failed")
+    except RuntimeError:
+        clear_session_vars(tokens)
+    assert current_caller() is None
+    assert portal_tool_refusal("terminal") is None
+
+
 def test_verify_script_requires_profile_suffix_and_timeout():
     import subprocess
     import time
@@ -253,3 +253,16 @@ def test_verify_script_requires_profile_suffix_and_timeout():
     assert timed.returncode != 0
 
 
+def test_gateway_run_imports_when_aiohttp_is_missing(tmp_path):
+    import subprocess
+    import sys
+
+    shadow = tmp_path / "shadow" / "aiohttp"
+    shadow.mkdir(parents=True)
+    (shadow / "__init__.py").write_text("raise ImportError('aiohttp is not in this release')\n", encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(shadow.parent)
+    result = subprocess.run(
+        [sys.executable, "-c", "import gateway.run"],
+        cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

@@ -1188,12 +1188,15 @@ hosted_rooms:
 #         # only portal session, run, artifact, and metadata routes are served.
 #         # Scoped turns use a default-deny tool allowlist: web, todo,
 #         # session_search, and session artifact tools. platform_toolsets.api_server
-#         # may only narrow that list. pd_one_portal_company_reads optionally adds
-#         # portal_sheets_get_range. Memory stays off. Unresolved-row refusal
-#         # applies to api_server turns and bound portal callers; unmarked
-#         # Mattermost, cron, and CLI turns keep normal behavior.
+#         # may only narrow that list, including at dispatch. pd_one_portal_company_reads
+#         # optionally adds portal_sheets_get_range. That read needs gog on PATH, the
+#         # gog keyring variables, and this profile's HERMES_HOME. Memory stays off.
+#         # Portal session titles are not unique; sessions are addressed by id.
+#         # Unresolved-row refusal applies to api_server turns and bound portal callers;
+#         # unmarked Mattermost, cron, and CLI turns keep normal behavior.
 #         # On the default listener, portal_only_profiles: [pdone] serves only
 #         # /p/pdone while that profile requires caller identity, and binds loopback.
+#         # A present but empty or invalid portal_only_profiles list fails closed.
 #         # pd_one_policy_bridge: true
 #         # pd_one_hermes_policy_root: /home/prodesign/.hermes/profiles/pdone
 #         # pd_one_policy_cache_users: /home/prodesign/.hermes/profiles/pdone/policy-cache/mattermost/users
