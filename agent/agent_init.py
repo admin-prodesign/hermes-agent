@@ -1946,7 +1946,6 @@ _USAGE_STATE: dict[str, Any] = {
     "_turn_base_usage_anchor": None,
     "_turn_preflight_display_snapshot": None,
     "_request_pressure_anchored": False,  # whether the last pressure figure came from the anchor
-    "_cron_run_tool_attempts": None,  # cron replaces this with {"attempted": 0}; None is not a run
     # Cumulative token usage for the session
     "session_prompt_tokens": 0,
     "session_completion_tokens": 0,
@@ -2121,5 +2120,6 @@ def init_agent(
     _clamp_compressor_to_ollama_num_ctx(agent)
     _emit_compression_summary(agent, cs)
     _snapshot_primary_runtime(agent)
+
 
 __all__ = ["init_agent"]

@@ -54,6 +54,7 @@ from agent.delegation_context import (
 from agent.memory_provider import ctx_bound
 from agent.session_activity import AwakeIdleMeter
 from agent.turn_failure_copy import is_max_iteration_handoff
+from agent import turn_tool_tally
 from hermes_cli._startup_fast import project_root_str
 
 logger = logging.getLogger(__name__)
@@ -2449,7 +2450,7 @@ def run_job(
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
-        agent._cron_run_tool_attempts = {"attempted": 0}
+        turn_tool_tally.begin_cron_run(agent)
         agent._cron_codex_turn_started = False
         agent._cron_codex_tool_attempts = None
         arm_cron_token_budget(agent, job)
@@ -2534,13 +2535,12 @@ def _stamp_cron_tool_evidence(job: dict, agent) -> None:
         observed = getattr(agent, "_cron_codex_tool_attempts", None)
         if isinstance(observed, bool) or not isinstance(observed, int) or observed < 0:
             return
-        run = getattr(agent, "_cron_run_tool_attempts", None)
-        extra = int(run.get("attempted") or 0) if isinstance(run, dict) else 0
-        job["_cron_tool_calls_attempted"] = observed + extra
+        extra = turn_tool_tally.cron_run_attempts(agent)
+        job["_cron_tool_calls_attempted"] = observed + (extra or 0)
         return
-    run = getattr(agent, "_cron_run_tool_attempts", None)
-    if isinstance(run, dict):
-        job["_cron_tool_calls_attempted"] = int(run.get("attempted") or 0)
+    attempts = turn_tool_tally.cron_run_attempts(agent)
+    if attempts is not None:
+        job["_cron_tool_calls_attempted"] = attempts
 
 
 def _teardown_cron_agent(

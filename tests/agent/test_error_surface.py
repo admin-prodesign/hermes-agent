@@ -467,7 +467,7 @@ def test_tools_may_have_run_clears_retryable_on_every_error_surface_branch(resul
 
 
 def test_turn_tool_tally_exports_tools_may_have_run_through_worker_and_gateway_projection():
-    agent = SimpleNamespace(_cron_run_tool_attempts=None)
+    agent = SimpleNamespace()
     turn_tool_tally.reset(agent)
     turn_tool_tally.count_attempt(agent)
     result = _failed_result("rate_limit", failure_retryable=True, final_response="")
@@ -486,7 +486,7 @@ def test_turn_tool_tally_exports_tools_may_have_run_through_worker_and_gateway_p
 
 def test_turn_tool_tally_keeps_retryable_when_all_calls_were_not_started_or_explicitly_false():
     # All attempted calls stopped before handler -> tools_may_have_run is False, retry stays allowed.
-    agent = SimpleNamespace(_cron_run_tool_attempts=None)
+    agent = SimpleNamespace()
     turn_tool_tally.reset(agent)
     tally = turn_tool_tally.count_attempt(agent)
     turn_tool_tally.count_not_started(tally)
@@ -497,7 +497,7 @@ def test_turn_tool_tally_keeps_retryable_when_all_calls_were_not_started_or_expl
     assert surface is not None and surface["retryable"] is True
 
     # An explicit False from session_persistence_failed is never overwritten by export even when tally > 0.
-    ran_agent = SimpleNamespace(_cron_run_tool_attempts=None)
+    ran_agent = SimpleNamespace()
     turn_tool_tally.reset(ran_agent)
     turn_tool_tally.count_attempt(ran_agent)
     explicit_false = _failed_result("session_persistence_failed:locked", tools_may_have_run=False)

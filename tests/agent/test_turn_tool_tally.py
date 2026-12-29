@@ -37,21 +37,37 @@ def test_turn_counts_attempts_and_real_dispatch(monkeypatch, policy):
 
 
 def test_cron_run_tally_keeps_a_genuine_zero_across_turns_and_export_still_omits_it():
-    agent = SimpleNamespace(_cron_run_tool_attempts=None)
+    agent = SimpleNamespace()
     turn_tool_tally.reset(agent)
     plain = {}
     turn_tool_tally.export(agent, plain)
     assert "tool_calls_attempted" not in plain
+    assert turn_tool_tally.cron_run_attempts(agent) is None
 
-    agent._cron_run_tool_attempts = {"attempted": 0}
+    fresh = SimpleNamespace()
+    turn_tool_tally.begin_cron_run(fresh)
+    assert turn_tool_tally.count_attempt(fresh) is None
+    assert turn_tool_tally.cron_run_attempts(fresh) == 1
+    turn_tool_tally.reset(fresh)
+    assert turn_tool_tally.cron_run_attempts(fresh) == 1
+
+    turn_tool_tally.begin_cron_run(agent)
     turn_tool_tally.reset(agent)
-    assert agent._cron_run_tool_attempts["attempted"] == 0
+    assert turn_tool_tally.cron_run_attempts(agent) == 0
     turn_tool_tally.count_attempt(agent)
     turn_tool_tally.reset(agent)
-    assert agent._cron_run_tool_attempts["attempted"] == 1
+    assert turn_tool_tally.cron_run_attempts(agent) == 1
     exported = {}
     turn_tool_tally.export(agent, exported)
     assert "tool_calls_attempted" not in exported
+
+    turn_tool_tally.begin_cron_run(agent)
+    assert turn_tool_tally.cron_run_attempts(agent) == 0
+    turn_tool_tally.reset(agent)
+    exported = {}
+    turn_tool_tally.export(agent, exported)
+    assert "tool_calls_attempted" not in exported
+    assert turn_tool_tally.cron_run_attempts(agent) == 0
 
 
 @pytest.mark.parametrize("segment", ["sequential", "parallel"])
