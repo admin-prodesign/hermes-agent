@@ -25,11 +25,11 @@ def publish_run_tool_evidence(job) -> None:
     """Publish the agent tool tally so catch-up can refuse a side-effecting re-run."""
     if job.get("no_agent"):
         return
-    from cron.dependency_outage import remember_tool_calls
-    if "_cron_tool_calls_attempted" in job:
+    from cron.dependency_outage import remember_pre_agent_failure, remember_tool_calls
+    if job.get("_cron_failed_before_agent"):
+        remember_pre_agent_failure(job["id"])
+    elif "_cron_tool_calls_attempted" in job:
         remember_tool_calls(job["id"], job.get("_cron_tool_calls_attempted"))
-    elif job.get("_model_unreachable") or job.get("_session_storage_busy"):
-        remember_tool_calls(job["id"], 0)
 
 
 def schedule_catch_up_confirm_if_candidate() -> None:

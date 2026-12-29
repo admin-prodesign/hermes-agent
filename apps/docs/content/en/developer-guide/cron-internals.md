@@ -218,7 +218,10 @@ dropped silently. The mechanics, in the order the due scan applies them
    Google, Bitwarden and Mattermost answer again, and the tick submits it
    through the same pool as a due job. An opaque failure is marked only when
    those probes confirm the outage, and a recovery job that is already due
-   yields to the next pending job. Recovery does not advance `next_run_at`.
+   yields to the next pending job. An agent job is marked on the text path or
+   the probe path only when that run's tool tally is a proven zero; an unknown
+   tally, or any tool attempt, leaves the job scheduled. Recovery does not
+   advance `next_run_at`.
 6. **Paused / disabled / terminal jobs never fire**; the due scan drops them
    before any of the above, and pause/resume clears any pending slot. A
    recurring occurrence that came due *while paused* is not lost, though:

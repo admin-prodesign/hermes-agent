@@ -2445,6 +2445,7 @@ def run_job(
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
+        agent._cron_run_tool_attempts = {"attempted": 0}
         arm_cron_token_budget(agent, job)
         _audit = _FireAudit(job, job_id, model)
 
@@ -2510,9 +2511,22 @@ def run_job(
         return False, output, "", error_msg
 
     finally:
+        _stamp_cron_tool_evidence(job, agent)
         from cron.scheduler_session_cleanup import finish_cron_run
         finish_cron_run(job, job_name, _cron_session_id, owner_execution, scope, _session_db,
                         agent, _worker_state.get("future"), defer_agent_teardown)
+
+
+def _stamp_cron_tool_evidence(job: dict, agent) -> None:
+    """Record this run's tool count, including a genuine zero, before bookkeeping."""
+    if job.get("no_agent"):
+        return
+    if agent is None:
+        job["_cron_failed_before_agent"] = True
+        return
+    run = getattr(agent, "_cron_run_tool_attempts", None)
+    if isinstance(run, dict):
+        job["_cron_tool_calls_attempted"] = int(run.get("attempted") or 0)
 
 
 def _teardown_cron_agent(
@@ -3295,6 +3309,8 @@ def _run_one_job_body(
                 if is_retry_run(job):
                     # A crashed ladder re-run: its occurrence already counted toward repeat.
                     mark_kwargs["ladder_rung"] = True
+                from cron.scheduler_bookkeeping import publish_run_tool_evidence
+                publish_run_tool_evidence(job)
                 mark_job_run(job["id"], False, _err_text, **mark_kwargs)
                 from cron.scheduler_bookkeeping import schedule_catch_up_confirm_if_candidate
                 schedule_catch_up_confirm_if_candidate()

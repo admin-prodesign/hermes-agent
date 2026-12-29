@@ -353,18 +353,32 @@ def is_deliberate_failure(error: str | BaseException | None, status: Optional[st
     return any(text.startswith(prefix) for prefix in _DELIBERATE_PREFIXES)
 
 
-def agent_probe_mark_allowed(job: dict[str, Any]) -> bool:
-    """Probe marks for agent jobs need a proven zero tool tally.
+def failed_agent_run_may_catch_up(job: dict[str, Any]) -> bool:
+    """True when a failed run may create or keep a catch-up mark.
 
-    ``no_agent`` scripts have no agent tools. An agent run with a missing tally
-    is unknown, and unknown stays unmarked.
+    ``no_agent`` scripts and a failure before the agent started are unaffected.
+    An agent job is marked only when this run's tally is a proven zero. A tool
+    attempt, or an unknown tally, leaves the job scheduled and is logged.
     """
     known, attempted = take_tool_calls(str(job.get("id") or ""))
     if job.get("no_agent"):
         return True
-    if not known or attempted is None:
-        return False
-    return attempted == 0
+    if known and attempted == 0:
+        return True
+    if known and attempted is None:
+        # Published as a pre-agent failure: the agent never started.
+        return True
+    reason = "tool tally is unknown" if not known or attempted is None else (
+        f"{attempted} tool call(s) were attempted")
+    logger.warning(
+        "Job '%s': catch-up not marked because %s; leaving the job scheduled",
+        job.get("name", job.get("id")), reason)
+    return False
+
+
+def remember_pre_agent_failure(job_id: str) -> None:
+    """The failure happened before the agent started, so no tool could have run."""
+    remember_tool_calls(job_id, None)
 
 
 def write_catch_up_candidate(
@@ -387,6 +401,7 @@ def write_catch_up_candidate(
         "started_at": started,
         "failed_at": _now_iso(),
         "recovery": bool(recovery),
+        "agent_clear": True,
     }
     _candidate_written.flag = True
     return True
@@ -548,6 +563,14 @@ def settle_pending_catch_up(
 
     # Ordinary failure: if this run was catching a marked slot up, drop that
     # slot. A first-time ordinary failure does not create a mark.
+    drop_owed_catch_up_slot(job, instant)
+
+
+def drop_owed_catch_up_slot(job: dict[str, Any], slot: Optional[str]) -> None:
+    """Remove one owed slot without scheduling another catch-up."""
+    instant = scheduled_instant(slot) if slot else None
+    pending = job.get("pending_catch_up")
+    slots = _slot_list(pending) if isinstance(pending, dict) else []
     if instant and instant in slots:
         slots = [s for s in slots if s != instant]
         if slots and isinstance(pending, dict):
@@ -587,18 +610,20 @@ def note_run_for_catch_up(
     if owed:
         if not outage_catch_up_enabled():
             drop_catch_up_candidate(job)
+            take_tool_calls(str(job.get("id") or ""))
             settle_pending_catch_up(job, success=False, error=error, slot=owed, status=status)
             return True
         if is_deliberate_failure(error, status):
             drop_catch_up_candidate(job)
             settle_pending_catch_up(job, success=False, error=error, slot=owed, status=status)
             return True
-        if is_transient_dependency_failure(error):
-            take_tool_calls(str(job.get("id") or ""))
-            settle_pending_catch_up(job, success=False, error=error, slot=owed, status=status)
-            return True
-        if not agent_probe_mark_allowed(job):
+        if not failed_agent_run_may_catch_up(job):
+            # A blocked rerun must not be marked again: settle would re-queue a
+            # text-matched outage and the next recovery could repeat the side effect.
             drop_catch_up_candidate(job)
+            drop_owed_catch_up_slot(job, owed)
+            return True
+        if is_transient_dependency_failure(error):
             settle_pending_catch_up(job, success=False, error=error, slot=owed, status=status)
             return True
         # Opaque recovery failure: hold the mark until probes confirm. A healthy
@@ -615,13 +640,14 @@ def note_run_for_catch_up(
         drop_catch_up_candidate(job)
         take_tool_calls(str(job.get("id") or ""))
         return False
-    if is_deliberate_failure(error, status) or is_transient_dependency_failure(error):
+    if is_deliberate_failure(error, status):
         take_tool_calls(str(job.get("id") or ""))
-        if is_transient_dependency_failure(error):
-            settle_pending_catch_up(job, success=False, error=error, slot=slot, status=status)
         return False
-    if not agent_probe_mark_allowed(job):
+    if not failed_agent_run_may_catch_up(job):
         drop_catch_up_candidate(job)
+        return False
+    if is_transient_dependency_failure(error):
+        settle_pending_catch_up(job, success=False, error=error, slot=slot, status=status)
         return False
     write_catch_up_candidate(job, slot, error=error, claim=claim, recovery=False)
     return False

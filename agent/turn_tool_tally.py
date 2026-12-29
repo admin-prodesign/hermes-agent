@@ -80,6 +80,11 @@ def count_attempt(agent):
         tally = _tally(agent)
         if tally is not None:
             tally["attempted"] += 1
+        # Cron starts this at 0 for one run. Turn reset must not clear it, and a
+        # later continuation adds to the same count. Non-cron agents have no such attribute.
+        run = getattr(agent, "_cron_run_tool_attempts", None)
+        if isinstance(run, dict):
+            run["attempted"] = int(run.get("attempted") or 0) + 1
         return tally
 
 

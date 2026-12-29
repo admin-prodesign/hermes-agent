@@ -309,7 +309,8 @@ def test_bitwarden_probe_skips_the_network_when_bws_is_absent(monkeypatch):
 
 
 def test_rare_job_is_never_paused_after_an_outage_failure(home):
-    job = jobs.create_job(prompt="daily", schedule="0 9 * * *", deliver="local")
+    job = jobs.create_job(prompt="daily", schedule="0 9 * * *", deliver="local",
+                          no_agent=True, script="watch.py")
     assert rare_job_must_not_pause(job) is True
     parked = (jobs._hermes_now() - timedelta(seconds=5)).isoformat()
     stored = jobs.load_jobs()
@@ -475,7 +476,8 @@ def test_recovery_picks_the_oldest_attempt_first(home):
 
 
 def test_recovery_run_keeps_schedule_and_does_not_count_an_extra_occurrence(home):
-    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local",
+                          no_agent=True, script="watch.py")
     claimed = _park_and_claim(job["id"])
     slot = claimed["_scheduled_instant"]
     assert claimed["fire_claim"]["scheduled_instant"] == slot
@@ -858,26 +860,146 @@ def test_switch_off_does_no_probing_for_an_opaque_failure(tmp_path, monkeypatch)
         assert pending_catch_up_slots(jobs.get_job(job["id"])) == []
 
 
-def test_agent_probe_path_skips_a_run_that_invoked_tools(home, monkeypatch):
-    from cron.dependency_outage import remember_tool_calls
+def _install_agent_run(monkeypatch, home, *, tools: int, error: str | None, cron_failure: bool = False,
+                       escape: bool = False):
+    from unittest.mock import MagicMock, patch
+    from agent import turn_tool_tally
 
-    monkeypatch.setattr(recovery_check, "DEFAULT_PROBES", _probe_table(False))
+    class FakeAgent:
+        session_api_calls = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run_conversation(self, *args, **kwargs):
+            turn_tool_tally.reset(self)
+            for _ in range(tools):
+                turn_tool_tally.count_attempt(self)
+            if escape:
+                raise RuntimeError(error or "Network is unreachable")
+            if cron_failure:
+                return {"final_response": "[CRON_FAILURE]\nNetwork is unreachable", "failed": False}
+            if error:
+                return {"final_response": error, "failed": True, "error": error, "completed": False}
+            return {"final_response": "ok"}
+
+        def close(self):
+            pass
+
+    fake_db = MagicMock()
+    fake_db.handle.lineage.tip.side_effect = lambda session_id: session_id
+    monkeypatch.setattr(scheduler, "_hermes_home", home)
+    monkeypatch.setattr(scheduler, "_sweep_mcp_orphans", lambda: None)
+    monkeypatch.setattr("cron.scheduler_authority.job_executes_in_gateway", lambda _job: False)
+    patches = [
+        patch("cron.scheduler._preflight_job_config", return_value=None),
+        patch("persistence_assembly.open_persistence", return_value=fake_db),
+        patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value={
+            "api_key": "test-key",
+            "base_url": "https://example.invalid/v1",
+            "provider": "openrouter",
+            "api_mode": "chat_completions",
+        }),
+        patch("run_agent.AIAgent", FakeAgent),
+        patch("cron.scheduler_delivery._resolve_origin", return_value=None),
+    ]
+    return patches
+
+
+def _run_claimed_agent_job(job_id, patches):
+    from contextlib import ExitStack
+    claimed = jobs.get_job(job_id)
+    with ExitStack() as stack:
+        for item in patches:
+            stack.enter_context(item)
+        assert scheduler.run_one_job(claimed) is True
+
+
+def test_text_matched_network_failure_after_a_tool_call_is_not_marked(home, monkeypatch):
     job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
     claimed = _park_and_claim(job["id"])
-    remember_tool_calls(job["id"], 1)
-    assert jobs.mark_job_run(
-        job["id"], False, "Script exited with code 1",
-        expected_fire_owner=claimed["fire_claim"]["by"])
+    patches = _install_agent_run(
+        monkeypatch, home, tools=1, error="Network is unreachable")
+    _run_claimed_agent_job(claimed["id"], patches)
+    after = jobs.get_job(job["id"])
+    assert after["last_status"] == "error"
+    assert after["state"] != "paused"
+    assert pending_catch_up_slots(after) == []
+
+
+def test_text_matched_network_failure_with_zero_tools_is_marked(home, monkeypatch):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    patches = _install_agent_run(
+        monkeypatch, home, tools=0, error="Network is unreachable")
+    _run_claimed_agent_job(claimed["id"], patches)
+    assert pending_catch_up_slots(jobs.get_job(job["id"]))
+
+    opaque = jobs.create_job(prompt="opaque", schedule="every 1h", deliver="local")
+    claimed_opaque = _park_and_claim(opaque["id"])
+    monkeypatch.setattr(recovery_check, "DEFAULT_PROBES", _probe_table(False))
+    patches = _install_agent_run(
+        monkeypatch, home, tools=0, error="update stopped")
+    _run_claimed_agent_job(claimed_opaque["id"], patches)
     _confirm(_probe_table(False))
+    assert pending_catch_up_slots(jobs.get_job(opaque["id"]))
+
+
+def test_cron_failure_marker_after_a_tool_call_is_not_marked(home, monkeypatch):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    patches = _install_agent_run(
+        monkeypatch, home, tools=1, error=None, cron_failure=True)
+    _run_claimed_agent_job(claimed["id"], patches)
     assert pending_catch_up_slots(jobs.get_job(job["id"])) == []
 
-    unknown = jobs.create_job(prompt="other", schedule="every 1h", deliver="local")
-    claimed_unknown = _park_and_claim(unknown["id"])
+
+def test_escaped_exception_after_a_tool_call_is_not_marked(home, monkeypatch):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    patches = _install_agent_run(
+        monkeypatch, home, tools=1, error="Network is unreachable", escape=True)
+    _run_claimed_agent_job(claimed["id"], patches)
+    assert pending_catch_up_slots(jobs.get_job(job["id"])) == []
+
+
+def test_escaped_exception_with_zero_tools_is_marked(home, monkeypatch):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    patches = _install_agent_run(
+        monkeypatch, home, tools=0, error="Network is unreachable", escape=True)
+    _run_claimed_agent_job(claimed["id"], patches)
+    assert pending_catch_up_slots(jobs.get_job(job["id"]))
+
+
+def test_blocked_recovery_rerun_drops_the_mark_and_stays_scheduled(home, monkeypatch):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
+    slot = claimed["_scheduled_instant"]
+    patches = _install_agent_run(
+        monkeypatch, home, tools=0, error="Network is unreachable")
+    _run_claimed_agent_job(claimed["id"], patches)
+    assert pending_catch_up_slots(jobs.get_job(job["id"])) == [slot]
+
+    recovered = jobs.claim_job_for_fire(job["id"], return_job=True, catch_up_slot=slot)
+    assert isinstance(recovered, dict)
+    patches = _install_agent_run(
+        monkeypatch, home, tools=1, error="Network is unreachable")
+    _run_claimed_agent_job(recovered["id"], patches)
+    after = jobs.get_job(job["id"])
+    assert after["state"] != "paused"
+    assert pending_catch_up_slots(after) == []
+
+
+def test_unknown_agent_tool_tally_is_not_marked(home):
+    job = jobs.create_job(prompt="brief", schedule="every 1h", deliver="local")
+    claimed = _park_and_claim(job["id"])
     assert jobs.mark_job_run(
-        unknown["id"], False, "update stopped",
-        expected_fire_owner=claimed_unknown["fire_claim"]["by"])
-    _confirm(_probe_table(False))
-    assert pending_catch_up_slots(jobs.get_job(unknown["id"])) == []
+        job["id"], False, "Network is unreachable",
+        expected_fire_owner=claimed["fire_claim"]["by"])
+    after = jobs.get_job(job["id"])
+    assert after["state"] != "paused"
+    assert pending_catch_up_slots(after) == []
 
 
 def test_due_recovery_job_yields_to_the_next_pending_job(home, monkeypatch):

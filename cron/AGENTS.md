@@ -46,7 +46,9 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   while that thread is still blocked. An opaque failure is marked only after a confirmed
   probe outage (a failed probe must fail its retry); results are cached 60s per profile
   and concurrent failures share one round. Probing never holds the tick lock or the jobs
-  lock. Agent jobs take that probe path only when the run reports zero tool attempts.
+  lock. Agent jobs are marked on the text path or the probe path only when the cron
+  run's tool tally is a proven zero. An unknown tally, or any tool attempt, leaves the
+  job scheduled.
   Jobs that fire fewer than twice a day are never paused for this, and a paused job is never
   unpaused. Recovery is bounded (five attempts, 24h expiry, queue cap 8) and never pauses.
 - **A pinned `timezone` owns the whole path, not just the compute.** `compute_next_run` resolves

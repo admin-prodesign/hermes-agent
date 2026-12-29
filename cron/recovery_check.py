@@ -613,6 +613,12 @@ def _apply_candidate(job: dict[str, Any], confirmed: bool) -> None:
     slot = candidate.get("slot")
     error = candidate.get("error")
     if confirmed:
+        if not job.get("no_agent") and candidate.get("agent_clear") is not True:
+            logger.warning(
+                "Job '%s': catch-up not marked because the agent tool tally was not clear; "
+                "leaving the job scheduled",
+                job.get("name", job.get("id")))
+            return
         mark_pending_catch_up(job, slot, error=error, source="probes")
         return
     pending = job.get("pending_catch_up")
