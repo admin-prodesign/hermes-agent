@@ -20,7 +20,7 @@ from cron.dependency_outage import (
     settle_pending_catch_up,
 )
 from cron.occurrences import pending_catch_up_slots, slot_env_for_job
-from cron.recovery_check import run_recovery_check
+from cron.recovery_check import _probe_bitwarden, run_recovery_check
 
 
 @pytest.fixture
@@ -252,6 +252,17 @@ def test_slot_key_is_passed_for_the_owed_instant(home):
     assert claimed["_catch_up_slot"] == slot
     # Catch-up must not consume the job's natural next occurrence.
     assert jobs.get_job(job["id"])["next_run_at"] == job["next_run_at"]
+
+
+def test_bitwarden_probe_skips_the_network_when_bws_is_absent(monkeypatch):
+    monkeypatch.setattr(
+        "agent.secret_sources.bitwarden.find_bws", lambda **_kw: None)
+
+    def _no_connect(*_a, **_k):
+        raise AssertionError("Bitwarden probe opened a socket with no bws install")
+
+    monkeypatch.setattr("socket.create_connection", _no_connect)
+    assert _probe_bitwarden() is True
 
 
 def test_rare_job_is_never_paused_after_an_outage_failure(home):

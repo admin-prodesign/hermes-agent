@@ -88,10 +88,11 @@ def _probe_google() -> bool:
 def _probe_bitwarden() -> bool:
     """Bitwarden is reachable when ``bws`` is absent (nothing to wait for) or the
     public API host accepts a TCP connection."""
-    import shutil
     import socket
 
-    if shutil.which("bws") is None:
+    from agent.secret_sources.bitwarden import find_bws
+
+    if find_bws(install_if_missing=False) is None:
         return True
     try:
         with socket.create_connection(("api.bitwarden.com", 443), timeout=3):
