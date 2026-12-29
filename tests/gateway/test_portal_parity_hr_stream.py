@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from gateway.portal_dm_parity import portal_stream_delta
-from gateway.portal_stream_controls import portal_stream_completed
+from gateway.portal_stream_controls import portal_stream_completed, stamp_portal_hr_rule
 from gateway.portal_turn_scope import (
     bind_portal_turn_scope, note_portal_dispatch_agent, reset_portal_turn_scope, stamp_portal_agent)
 from persistence.conversation.sessions import NewSession
@@ -70,16 +70,19 @@ def test_completed_reply_uses_the_same_dm_rule_as_deltas(tmp_path, monkeypatch):
         _bind(store, home, "parity-hr-staff", admin=False)
         staff_delta = portal_stream_delta(REPLY)
         staff_live = filter_private_hr_text(REPLY, hr_only=False, chat_id=f"portal-dm:{MM}")
+        staff_run = stamp_portal_hr_rule({"final_response": REPLY})
         reset_portal_turn_scope()
-        staff_done = portal_stream_completed(REPLY, "parity-hr-staff")
+        staff_done = portal_stream_completed(REPLY, staff_run, "parity-hr-staff")
         assert "120000" not in staff_delta
         assert staff_done == staff_live
         assert "120000" not in staff_done
+        assert "_portal_hr_rule" not in staff_run
 
         _bind(store, home, "parity-hr-admin", admin=True)
         admin_delta = portal_stream_delta(REPLY)
+        admin_run = json.loads(json.dumps(stamp_portal_hr_rule({"final_response": REPLY})))
         reset_portal_turn_scope()
-        admin_done = portal_stream_completed(REPLY, "parity-hr-admin")
+        admin_done = portal_stream_completed(REPLY, admin_run, "parity-hr-admin")
         assert admin_delta == REPLY
         assert admin_done == REPLY
     finally:
@@ -110,6 +113,60 @@ def test_private_hr_lookup_follows_the_portal_dm_role(tmp_path, monkeypatch):
         allowed = json.loads(handle_function_call(
             "pd_one_hr_private_lookup", {"table": "HRS_Data", "query": "Ada"}))
         assert allowed["rows"][0]["Salary"] == "120000"
+    finally:
+        reset_portal_turn_scope()
+        store.close()
+
+
+def _write_parity_config(home: Path) -> None:
+    (home / "config.yaml").write_text(
+        "platforms:\n  api_server:\n    pd_one_portal_dm_parity: true\n",
+        encoding="utf-8")
+
+
+def test_missing_hr_rule_redacts_a_parity_portal_reply(tmp_path, monkeypatch):
+    from persistence_assembly import open_persistence, profile_scope
+
+    home = Path(os.environ["HERMES_HOME"])
+    _write_parity_config(home)
+    monkeypatch.setattr("gateway.portal_dm_parity.parity_gates_ready", lambda: True)
+    store = open_persistence(profile_scope(), eager=True)
+    try:
+        _bind(store, home, "parity-hr-missing", admin=True)
+        reset_portal_turn_scope()
+        missing = portal_stream_completed(REPLY, {"final_response": REPLY}, "parity-hr-missing")
+        assert "120000" not in missing
+        unmarked = portal_stream_completed(REPLY, {"final_response": REPLY}, "no-such-session")
+        assert unmarked == REPLY
+    finally:
+        reset_portal_turn_scope()
+        store.close()
+
+
+def test_consecutive_runs_keep_their_own_hr_rule(tmp_path, monkeypatch):
+    from persistence_assembly import open_persistence, profile_scope
+    from tools import pd_one_safe_ops as ops
+
+    home = Path(os.environ["HERMES_HOME"])
+    cache = home / "policy-cache" / "mattermost" / "users"
+    _write_parity_config(home)
+    monkeypatch.setattr("gateway.portal_dm_parity.parity_gates_ready", lambda: True)
+    monkeypatch.setattr(ops, "policy_cache_directory", lambda: str(cache))
+    store = open_persistence(profile_scope(), eager=True)
+    try:
+        _bind(store, home, "parity-hr-first", admin=False)
+        first = stamp_portal_hr_rule({"final_response": REPLY})
+        reset_portal_turn_scope()
+
+        _policy(home, admin=True)
+        bind_portal_turn_scope(store, "parity-hr-first", _config(home), platform="api_server")
+        second = stamp_portal_hr_rule({"final_response": REPLY})
+        reset_portal_turn_scope()
+
+        assert "120000" not in portal_stream_completed(REPLY, first, "parity-hr-first")
+        assert portal_stream_completed(REPLY, second, "parity-hr-first") == REPLY
+        leftover = portal_stream_completed(REPLY, {"final_response": REPLY}, "parity-hr-first")
+        assert "120000" not in leftover
     finally:
         reset_portal_turn_scope()
         store.close()

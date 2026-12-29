@@ -126,7 +126,7 @@ from agent.interrupt_compat import request_hard_interrupt
 from gateway.readiness import collect_runtime_readiness
 from gateway.parked_route_refusal import ParkedRouteRefused
 from gateway.portal_dm_parity import parity_enabled, parity_withholds_always
-from gateway.portal_stream_controls import enqueue_session_stream_control, portal_stream_completed
+from gateway.portal_stream_controls import enqueue_session_stream_control, portal_stream_completed, stamp_portal_hr_rule
 from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret, secrets_match
 from gateway.platforms.plugin import install_plugin_route_dispatcher
 from gateway.platforms.tcp_site import start_tcp_site
@@ -2977,7 +2977,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 status, fields = _api_runs.terminal_run_status(result if is_dict else {})
                 await queue.put(_event_payload("assistant.completed", {
                     "session_id": effective_session_id, "message_id": message_id,
-                    "content": portal_stream_completed(final_response, session_id), **fields, "runtime": effective_runtime}))
+                    "content": portal_stream_completed(final_response, result, session_id), **fields, "runtime": effective_runtime}))
                 await queue.put(_event_payload(f"run.{status}", {
                     "session_id": effective_session_id, "message_id": message_id, **fields,
                     "messages": turn_messages, "usage": usage, "runtime": effective_runtime,
@@ -3434,7 +3434,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             if isinstance(result, dict):
                 result["runtime"] = runtime
             usage["runtime"] = runtime
-        return result, usage
+        return stamp_portal_hr_rule(result), usage
 
     async def _run_agent(
         self, user_message: str, conversation_history: list[dict[str, str]],

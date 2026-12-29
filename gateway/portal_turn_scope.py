@@ -19,6 +19,7 @@ from gateway.platforms.api_server_portal_identity import (
     CallerIdentity, PortalTurnRefused, artifact_session_id_for, load_user_policy,
     load_portal_settings_from_config, portal_owner_marker, resolve_and_authorize,
     restore_caller, scoped_portal_toolsets)
+from gateway.portal_stream_controls import stamp_captured_portal_hr_rule
 from gateway.session_context import get_session_env
 from hermes_constants import get_hermes_home
 from tools.portal_allowlist import (
@@ -221,15 +222,13 @@ def bind_portal_turn_scope(
         artifact_session_id=artifact_id, artifact_root=root, allowlist=allowlist,
         parity=parity, scratch_root=scratch)
     _bind_scope(scope)
-    if parity:
-        # Stream controls import the DM rule, which reads this scope.
-        from gateway.portal_stream_controls import remember_portal_stream_hr_rule
-        remember_portal_stream_hr_rule(sid)
     return scope
 
 
 def reset_portal_turn_scope() -> None:
     """Clear the turn scope, caller, and allowlist. Safe to call more than once."""
+    # The completed event is emitted after this clear, so the rule rides on the run result.
+    stamp_captured_portal_hr_rule()
     _DISPATCH_REBOUND.set(False)
     _DISPATCH_AGENT.set(None)
     try:

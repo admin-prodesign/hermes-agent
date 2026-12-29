@@ -11,13 +11,14 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 from gateway.pd_one_dm_identity import current_dm_authority
-from gateway.portal_dm_parity import portal_private_hr_text
+from gateway.platforms.api_server_portal_identity import portal_owner_marker
+from gateway.portal_dm_parity import parity_enabled, portal_private_hr_text
+from gateway.session_results import execution_result
+from persistence_assembly import open_persistence, profile_scope
 from tools.pd_one_hr_fields import filter_private_hr_text, text_has_private_hr_markers
 from tools.pd_one_safe_ops import session_destination_allows_private_hr
 
-# Session id -> (hr_only, chat_id). Recorded while the parity turn is bound,
-# because assistant.completed is emitted after that scope has been cleared.
-_COMPLETED_HR_RULE: dict[str, tuple[bool, str]] = {}
+_HR_RULE_KEY = "_portal_hr_rule"
 
 _REFUSALS = {
     "portal session owner is not authorized": "portal_mattermost_id_missing",
@@ -33,28 +34,70 @@ _REFUSALS = {
 }
 
 
-def remember_portal_stream_hr_rule(session_id: str) -> None:
-    """Keep this parity turn's DM private-HR rule for the later completed event."""
-    sid = str(session_id or "").strip()
+def stamp_portal_hr_rule(result: Any) -> Any:
+    """Record this parity turn's DM private-HR rule on *result* while the scope is bound."""
+    if not isinstance(result, dict):
+        return result
     authority = current_dm_authority()
-    if not sid or authority is None or not authority.parity:
-        return
-    _COMPLETED_HR_RULE[sid] = (session_destination_allows_private_hr(), authority.chat_id)
+    if authority is None or not authority.parity:
+        return result
+    result[_HR_RULE_KEY] = [session_destination_allows_private_hr(), authority.chat_id]
+    return result
 
 
-def portal_stream_completed(text: str, session_id: str = "") -> str:
+def stamp_captured_portal_hr_rule() -> None:
+    """Copy the bound DM rule onto the admission result captured for this turn."""
+    captured = execution_result.get()
+    if isinstance(captured, dict):
+        stamp_portal_hr_rule(captured.get("result"))
+
+
+def _rule_from_run(run: Any) -> Optional[tuple[bool, str]]:
+    if not isinstance(run, dict):
+        return None
+    rule = run.pop(_HR_RULE_KEY, None)
+    if (
+        isinstance(rule, (list, tuple)) and len(rule) == 2
+        and isinstance(rule[0], bool) and isinstance(rule[1], str)
+    ):
+        return rule[0], rule[1]
+    return None
+
+
+def _parity_portal_session(session_id: str) -> bool:
+    """True when *session_id* is a portal-owned session and parity is on."""
+    sid = str(session_id or "").strip()
+    if not sid or not parity_enabled():
+        return False
+    store = open_persistence(profile_scope(), eager=False)
+    try:
+        row = store.sessions.get(sid)
+    finally:
+        store.close()
+    if row is None:
+        return False
+    marker = portal_owner_marker({
+        "model_config": dict(getattr(row, "model_config", None) or {}),
+    })
+    return bool(marker.get("employee_id"))
+
+
+def portal_stream_completed(text: str, run: Any = None, session_id: str = "") -> str:
     """Filter a finished parity reply with the same DM rule as the deltas.
 
-    Stream deltas are filtered while the turn is bound. ``assistant.completed``
-    is emitted after that scope is cleared, so this uses the rule recorded for
-    the session. An HR or admin DM keeps private HR text; any other DM does not.
+    The rule travels on this run's result. A parity portal run whose result
+    has no rule is redacted. An HR or admin DM keeps private HR text.
     """
     raw = str(text or "")
     if not raw:
         return raw
-    rule = _COMPLETED_HR_RULE.get(str(session_id or "").strip())
-    if rule is None:
+    rule = _rule_from_run(run)
+    if rule is None and current_dm_authority() is not None:
         return portal_private_hr_text(raw)
+    if rule is None:
+        if _parity_portal_session(session_id) and text_has_private_hr_markers(raw):
+            return filter_private_hr_text(raw, hr_only=False)
+        return raw
     if not text_has_private_hr_markers(raw):
         return raw
     hr_only, chat_id = rule
