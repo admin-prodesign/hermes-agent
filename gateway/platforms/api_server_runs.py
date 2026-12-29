@@ -593,6 +593,9 @@ async def _resolve_chained_history(self, body: dict, raw_input: Any, *, _openai_
     that cannot answer is the retryable store verdict (``continued_session``). The last item is the
     stored session the chain moved past (``walked_from``), else None."""
     from gateway.platforms.api_server_authority_runs import continued_session
+    from gateway.platforms.api_server_portal_identity import reject_scoped_previous_response
+    if (previous_err := reject_scoped_previous_response(self, body)) is not None:
+        return [], None, None, previous_err, None
     # Off the loop: a previous_response_id chain reads (and json-decodes) the stored history.
     history, instructions, chain_root, error = await api_server_drain.drain_gate(self).to_thread(
         _resolve_conversation_history, self, body, raw_input, _openai_error=_openai_error)

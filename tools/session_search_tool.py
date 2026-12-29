@@ -30,6 +30,12 @@ from persistence.conversation.messages import MessageRecord, MessageStorageState
 from persistence.conversation.search import SearchHit, SearchSort, SenderScope
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
 from tools.connectors.data_use import record_data_use
+from tools.session_search_portal import (
+    bind_portal_recall,
+    employee_for_session,
+    portal_recall_blocks,
+    reset_portal_recall,
+)
 from gateway.session_context import get_session_env
 from hermes_cli.config import cfg_get
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
@@ -492,6 +498,8 @@ def _sender_recall_scope(config: dict, persistence, current_session_id: str | No
 def _in_scope(persistence, scope: Optional[SenderScope], session_id: Optional[str],
               meta: Optional[SessionRecord] = None) -> bool:
     """True when *session_id*'s stored row (*meta* when already read) is inside *scope* (always True without one)."""
+    if portal_recall_blocks(persistence, session_id):
+        return False
     if scope is None:
         return True
     if meta is None and session_id:
@@ -734,6 +742,8 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
             break
         raw_sid, resolved_sid = r.session_id, _resolve_lineage(persistence, r.session_id)
         if raw_sid in excluded_roots or resolved_sid in excluded_roots:
+            continue
+        if portal_recall_blocks(persistence, raw_sid):
             continue
         # Skip the current session lineage — UNLESS the hit's transcript has left live context. Three
         # sub-cases: Legacy compression rotation: the FTS hit lives in a session that itself ended with
@@ -1008,13 +1018,16 @@ def _list_recent_sessions(persistence, limit: int, current_session_id: str | Non
         # Compression continuation: the root was summarised into the live child, so hide
         # it. /new-reset children carry no transcript — keep that root browsable.
         hidden = {current_session_id, current_root if has_compression_hop and current_root else None}
+        visible = [
+            x for x in sessions
+            if x.session_id not in hidden and not portal_recall_blocks(persistence, x.session_id)]
         results = [{
             "session_id": s.session_id, "link": _session_link(s.session_id, link_profile),
             "title": redact_derived_text(s.title) or None,
             "source": s.source, "started_at": s.started_at, "last_active": s.last_active,
             "message_count": s.message_count,
             "preview": _derived_preview(s.preview)}
-            for s in [x for x in sessions if x.session_id not in hidden][:limit]]
+            for s in visible[:limit]]
         return _ok(mode="browse", results=results, count=len(results), message=(
             f"Showing {len(results)} most recent sessions. Pass a query= to search, "
             "or session_id+around_message_id to scroll. " + _RESUME_HINT))
@@ -1180,13 +1193,18 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
         # The sender scope is the caller's, judged in the caller's own store before any profile swap.
         config = _recall_config()
         scope = None
+        if current_session_id and persistence is None:
+            persistence = _quiet(_open_own, None, "session store unavailable for session_search")
+            if persistence is None:
+                return tool_error(format_session_db_unavailable(), success=False)
+        portal_employee = employee_for_session(persistence, current_session_id) if persistence is not None else ""
         if _sender_recall_enabled(config):
             if persistence is None:
                 persistence = _quiet(_open_own, None, "session store unavailable for session_search")
                 if persistence is None:
                     return tool_error(format_session_db_unavailable(), success=False)
             scope = _sender_recall_scope(config, persistence, current_session_id)
-        if scope is not None and profile and str(profile).strip():
+        if (scope is not None or portal_employee) and profile and str(profile).strip():
             return tool_error(f"profile '{profile}': not available from this chat", success=False)
         # Swap in the named profile's store (read-only) for every shape. Another profile's sessions are
         # never the caller's live context, so its current-lineage guards stay off; the caller's own
@@ -1205,9 +1223,13 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             persistence = _quiet(_open_own, None, "session store unavailable for session_search")
             if persistence is None:
                 return tool_error(format_session_db_unavailable(), success=False)
-        return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
-                         around_message_id, window, sort, profile, detail,
-                         after=after, before=before, exclude_session_ids=exclude_session_ids, scope=scope)
+        token = bind_portal_recall(portal_employee)
+        try:
+            return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
+                             around_message_id, window, sort, profile, detail,
+                             after=after, before=before, exclude_session_ids=exclude_session_ids, scope=scope)
+        finally:
+            reset_portal_recall(token)
     finally:
         _quiet(handles.close, None, "Failed to close the session_search store")
 

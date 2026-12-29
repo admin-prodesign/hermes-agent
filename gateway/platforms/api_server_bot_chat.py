@@ -40,6 +40,12 @@ async def create_peer_bot_chat(adapter, body):
     The owner mints on the profile's own policy, so a create carrying anything else (a model
     lock, route, options, system prompt) is refused by name before anything is written."""
     from bots.roster_probe import BOT_CHAT_TITLE
+    from gateway.platforms.api_server_portal_identity import PortalConfigError, identity_required
+    try:
+        if identity_required(adapter):
+            return None
+    except PortalConfigError:
+        return None
     authority = _authority(adapter.gateway_runner)
     if (authority is None or str(body.get('title') or '').strip() != BOT_CHAT_TITLE
             or body.get('id') or body.get('session_id')):

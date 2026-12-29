@@ -831,3 +831,137 @@ async def bind_internal_wake_caller(adapter: Any, session_id: str) -> None:
     session = await store.aio.sessions.get(session_id)
     row = None if session is None else {"user_id": session.user_id, "model_config": dict(session.model_config or {})}
     bind_caller_from_session(adapter, row)
+
+
+def session_portal_employee(adapter: Any, session_id: Optional[str]) -> str:
+    """Employee id from the session marker, walking parents. Empty when unmarked."""
+    if not session_id:
+        return ""
+    store = adapter._ensure_store()
+    if store is None:
+        return ""
+    from tools.session_search_portal import employee_for_session
+    return employee_for_session(store, str(session_id))
+
+
+def portal_agent_limits(adapter: Any, user_config: dict[str, Any], session_id: Optional[str]) -> tuple[list[str], bool, Any]:
+    """``(enabled_toolsets, skip_memory, memory_manager)`` for an api_server agent.
+
+    A portal-marked session uses the profile's Mattermost toolsets unless
+    ``platform_toolsets.api_server`` is an explicit list, and memory stays off.
+    Unmarked sessions keep the api_server toolsets and the session memory checkout.
+    """
+    from tools.toolsets import _get_platform_tools
+    if not session_portal_employee(adapter, session_id):
+        return (
+            sorted(_get_platform_tools(user_config, "api_server")),
+            False,
+            adapter._memory_sessions.checkout(session_id),
+        )
+    from hermes_cli.tools_config import _platform_toolsets_explicitly_saved
+    platform = "api_server" if _platform_toolsets_explicitly_saved(user_config, "api_server") else "mattermost"
+    toolsets = set(_get_platform_tools(user_config, platform))
+    toolsets.discard("memory")
+    return sorted(toolsets), True, None
+
+
+def reject_scoped_previous_response(adapter: Any, body: Any):
+    """Reject ``previous_response_id`` while caller-identity scoping is on."""
+    if not isinstance(body, dict) or not body.get("previous_response_id"):
+        return None
+    try:
+        required = identity_required(adapter)
+    except PortalConfigError:
+        from gateway.platforms.api_server import _openai_error
+        return web.json_response(
+            _openai_error("Portal profile config is unreadable", code="portal_config_unavailable"), status=503)
+    if not required:
+        return None
+    from gateway.platforms.api_server import _openai_error
+    return web.json_response(
+        _openai_error(
+            "previous_response_id is not accepted while caller identity is required",
+            code="previous_response_id_rejected"),
+        status=400)
+
+
+async def handle_fork_session(adapter: Any, request: Any) -> Any:
+    """Fork a session. Scoped forks write the title in the same insert as the row."""
+    from contextlib import suppress
+    import re
+    import time
+    import uuid
+
+    from gateway.platforms.api_server import _error_response, _session_row
+    from persistence.conversation.messages import NewMessage, ReplaceMode
+    from persistence.conversation.sessions import NewSession, SessionLineageKind
+
+    source_id = request.match_info["session_id"]
+    source, err = await adapter._get_existing_session_or_404(source_id)
+    if err or source is None:
+        return err or _error_response(f"Session not found: {source_id}", 404, code="session_not_found")
+    body, err = await adapter._read_json_body(request)
+    if err:
+        return err
+    store = adapter._store_beside(await adapter._ensure_store_async())
+    sessions = store.aio.sessions
+    fork_id = str(body.get("id") or body.get("session_id") or f"api_{int(time.time())}_{uuid.uuid4().hex[:8]}").strip()
+    if not fork_id or re.search(r"[\r\n\x00]", fork_id):
+        return _error_response("Invalid session ID", 400, code="invalid_session_id")
+    if (fork_err := deny_unsafe_scoped_fork(adapter, fork_id)) is not None:
+        return fork_err
+    if await sessions.get(fork_id) is not None:
+        return _error_response(f"Session already exists: {fork_id}", 409, code="session_exists")
+
+    try:
+        scoped = identity_required(adapter)
+    except PortalConfigError:
+        return _error_response("Portal profile config is unreadable", 503, code="portal_config_unavailable")
+
+    title = body.get("title")
+    if title is None:
+        base = source.get("title") or "fork"
+        title = f"{base} fork"
+        with suppress(Exception):
+            title = await sessions.next_title_in_lineage(base)
+
+    if scoped:
+        fields = portal_fork_fields(adapter, source, fork_id)
+        config = dict(fields.get("model_config") or {})
+        config["_branched_from"] = source_id
+        try:
+            await sessions.create_exclusive(
+                SessionId(fork_id), source="api_server", model=source.get("model"),
+                model_config=config, system_prompt=source.get("system_prompt"),
+                title=str(title), user_id=fields.get("user_id"))
+        except Exception as exc:
+            from gateway.platforms.api_server import CanonicalTitleLocked, SessionExists, TitleConflict
+            if isinstance(exc, SessionExists):
+                return _error_response(f"{exc}: {fork_id}", 409, code=exc.code)
+            if isinstance(exc, (TitleConflict, CanonicalTitleLocked, ValueError)):
+                return _error_response(str(exc), 400, code="invalid_title")
+            raise
+        await sessions.create(NewSession(
+            session_id=SessionId(fork_id), source="api_server", model=source.get("model"),
+            system_prompt=source.get("system_prompt"), parent_session_id=SessionId(source_id),
+            lineage_kind=SessionLineageKind.BRANCH, user_id=fields.get("user_id"),
+            model_config=config))
+    else:
+        await sessions.create(NewSession(
+            session_id=SessionId(fork_id), source="api_server", model=source.get("model"),
+            system_prompt=source.get("system_prompt"), parent_session_id=SessionId(source_id),
+            lineage_kind=SessionLineageKind.BRANCH, **portal_fork_fields(adapter, source, fork_id)))
+
+    await sessions.end(source_id, "branched")
+    rows = await store.aio.messages.read_transcript(source_id)
+    await store.aio.messages.replace_transcript(
+        fork_id, [NewMessage.from_live(row.as_wire_row()) for row in rows], ReplaceMode.DESTRUCTIVE)
+    if not scoped:
+        try:
+            await sessions.set_title(fork_id, str(title))
+        except ValueError as exc:
+            return _error_response(str(exc), 400, code="invalid_title")
+    fork = _session_row(found) if (found := await sessions.get(fork_id)) else {
+        "id": fork_id, "parent_session_id": source_id}
+    return web.json_response(
+        {"object": "hermes.session", "session": adapter._session_response(fork)}, status=201)

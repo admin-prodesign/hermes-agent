@@ -131,9 +131,9 @@ from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port,
 from gateway.platforms.plugin import install_plugin_route_dispatcher
 from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
-from persistence.conversation.messages import ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView
-from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
-    SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
+from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
+from persistence.conversation.sessions import CanonicalTitleLocked, RuntimeLock, SessionExists, \
+    SessionOrder, SessionQuery, SessionWindow, TitleConflict
 
 
 logger = logging.getLogger(__name__)
@@ -2094,8 +2094,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         session ``/model`` override, disables the fallback chain and fails closed."""
         from run_agent import AIAgent
         from gateway.run import _checkpoint_agent_kwargs, _current_max_iterations, _load_gateway_config, GatewayRunner
-        from tools.toolsets import _get_platform_tools
         from agent.primary_auth_fallback import attach_primary_auth_failure, failure_for_route
+        from gateway.platforms.api_server_portal_identity import portal_agent_limits
         from gateway.platforms.api_server_request_options import resolve_agent_runtime
         (model, runtime_kwargs, session_override, request_model, request_provider, _primary_auth_failure,
          resolved_route) = resolve_agent_runtime(
@@ -2104,7 +2104,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             confirmed_runtime_lock=confirmed_runtime_lock)
         request_reasoning_config, request_service_tier = _request_reasoning_config(model_options), _request_service_tier(model_options)
         user_config = _load_gateway_config()
-        enabled_toolsets = sorted(_get_platform_tools(user_config, "api_server"))
+        enabled_toolsets, skip_memory, memory_manager = portal_agent_limits(self, user_config, session_id)
         # Same gate the messaging gateway and TUI apply: ``display.interim_assistant_messages``
         # off means no callback is installed, so mid-turn commentary never leaves the agent.
         if not resolve_display_setting(user_config, "api_server", "interim_assistant_messages", True):
@@ -2115,6 +2115,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             policy = RoomExecutionPolicy.from_mapping(room_execution_policy or {})
             enabled_toolsets = list(policy.enabled_toolsets)
             max_iterations = policy.max_iterations
+        if skip_memory:
+            enabled_toolsets = [name for name in enabled_toolsets if name != "memory"]
         # Reasoning resolves against the model that actually runs (per-model overrides), so only
         # after the precedence chain settles; an explicit request wins.
         if request_reasoning_config is None:
@@ -2125,7 +2127,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "max_iterations": max_iterations, "quiet_mode": True, "verbose_logging": False,
             "ephemeral_system_prompt": ephemeral_system_prompt or None,
             "enabled_toolsets": enabled_toolsets, "session_id": session_id,
-            "platform": "api_server",
+            "platform": "api_server", "skip_memory": skip_memory,
             "stream_delta_callback": stream_delta_callback,
             "tool_progress_callback": tool_progress_callback,
             "tool_start_callback": tool_start_callback,
@@ -2140,7 +2142,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "gateway_session_key": gateway_session_key,
             # The session's provider from the previous request, so its queued recall reaches this turn
             # (#120116); checked back in by the turn's finally.
-            "memory_manager": self._memory_sessions.checkout(session_id)}
+            "memory_manager": memory_manager}
         if request_service_tier is not _REQUEST_OPTION_MISSING:
             agent_kwargs["service_tier"] = request_service_tier
         agent = AIAgent(**agent_kwargs)
@@ -2611,49 +2613,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @_require_auth
     async def _handle_fork_session(self, request: web.Request) -> web.Response:
         """POST /api/sessions/{session_id}/fork: branch through the storage interface."""
-        source_id = request.match_info["session_id"]
-        source, err = await self._get_existing_session_or_404(source_id)
-        if err or source is None:
-            return err or _error_response(f"Session not found: {source_id}", 404, code="session_not_found")
-        body, err = await self._read_json_body(request)
-        if err:
-            return err
-        sessions = (store := self._store_beside(await self._ensure_store_async())).aio.sessions
-        fork_id = str(body.get("id") or body.get("session_id") or f"api_{int(time.time())}_{uuid.uuid4().hex[:8]}").strip()
-        if not fork_id or re.search(r'[\r\n\x00]', fork_id):
-            return _error_response("Invalid session ID", 400, code="invalid_session_id")
-        from gateway.platforms.api_server_portal_identity import deny_unsafe_scoped_fork
-        if (fork_err := deny_unsafe_scoped_fork(self, fork_id)) is not None:
-            return fork_err
-        if await sessions.get(fork_id) is not None:
-            return _error_response(f"Session already exists: {fork_id}", 409, code="session_exists")
-
-        # CLI /branch semantics: create the child, then end the original as branched (child first, so
-        # a failed create never leaves the source ended with no fork, #11030).
-        # ``_branched_from`` is the durable branch marker (same as CLI /branch): with the child created
-        # first, the timestamp fallback in _BRANCH_CHILD_SQL (child.started_at >= parent.ended_at) no
-        # longer holds, and an unmarked child would vanish from default session listings.
-        from gateway.platforms.api_server_portal_identity import portal_fork_fields
-        await sessions.create(NewSession(
-            session_id=fork_id, source="api_server", model=source.get("model"),
-            system_prompt=source.get("system_prompt"), parent_session_id=source_id,
-            lineage_kind=SessionLineageKind.BRANCH, **portal_fork_fields(self, source, fork_id)))
-        await sessions.end(source_id, "branched")
-        rows = await store.aio.messages.read_transcript(source_id)
-        await store.aio.messages.replace_transcript(
-            fork_id, [NewMessage.from_live(row.as_wire_row()) for row in rows], ReplaceMode.DESTRUCTIVE)
-        title = body.get("title")
-        if title is None:
-            base = source.get("title") or "fork"
-            title = f"{base} fork"
-            with suppress(Exception):
-                title = await sessions.next_title_in_lineage(base)
-        try:
-            await sessions.set_title(fork_id, str(title))
-        except ValueError as exc:
-            return _error_response(str(exc), 400, code="invalid_title")
-        fork = _session_row(f) if (f := await sessions.get(fork_id)) else {"id": fork_id, "parent_session_id": source_id}
-        return web.json_response({"object": "hermes.session", "session": self._session_response(fork)}, status=201)
+        from gateway.platforms.api_server_portal_identity import handle_fork_session
+        return await handle_fork_session(self, request)
 
     async def _prepare_session_chat(self, request: web.Request) -> tuple:
         """Shared prelude for /api/sessions/{id}/chat[/stream]: header/body validation, then

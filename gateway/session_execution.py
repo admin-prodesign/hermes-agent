@@ -216,10 +216,23 @@ class GatewaySessionAgentMixin:
         from gateway.session_policy import policy_for_source
         from gateway.session_worker_construct import session_prefill
         policy = policy_for_source(runner, src)
+        enabled_toolsets = ctx.enabled_toolsets
+        skip_memory = bool(policy and policy.ignore_rules)
+        persistence = getattr(runner, "persistence", None)
+        if persistence is not None:
+            from tools.session_search_portal import employee_for_session
+            if employee_for_session(persistence, ctx.session_id):
+                from hermes_cli.tools_config import _platform_toolsets_explicitly_saved
+                from tools.toolsets import _get_platform_tools
+                platform = (
+                    "api_server" if _platform_toolsets_explicitly_saved(ctx.user_config, "api_server")
+                    else "mattermost")
+                enabled_toolsets = sorted(set(_get_platform_tools(ctx.user_config, platform)) - {"memory"})
+                skip_memory = True
         agent = ctx.AIAgent(
             model=turn_route["model"], **turn_route["runtime"], **_checkpoint_agent_kwargs(ctx.user_config),
             max_iterations=max_iterations, quiet_mode=not bool(policy and policy.verbose), verbose_logging=False,
-            enabled_toolsets=ctx.enabled_toolsets, disabled_toolsets=ctx.disabled_toolsets,
+            enabled_toolsets=enabled_toolsets, disabled_toolsets=ctx.disabled_toolsets,
             ephemeral_system_prompt=combined_ephemeral or None,
             prefill_messages=(session_prefill(active_authority(runner), policy, src.chat_id) if policy
                               else runner._prefill_messages) or None,
@@ -238,7 +251,7 @@ class GatewaySessionAgentMixin:
             skip_context_files=skip_context_files,
             # Keep the persona even with minimal context: soul identity is one small file.
             load_soul_identity=not bool(policy and policy.ignore_rules),
-            skip_memory=bool(policy and policy.ignore_rules),
+            skip_memory=skip_memory,
             pass_session_id=bool(policy and policy.pass_session_id),
             # A local session's frozen budget (`--run-budget` / its profile's agent.run_budget_seconds);
             # None leaves the agent reading the owner's config, as before.

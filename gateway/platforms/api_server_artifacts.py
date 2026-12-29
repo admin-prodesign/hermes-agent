@@ -43,8 +43,13 @@ def _safe_segment(value: str) -> str:
 
 
 def _reject_symlink_root(path: Path) -> None:
-    if path.is_symlink() or path.parent.is_symlink():
-        raise ValueError("artifact root is a symlink")
+    cursor = path
+    for _ in range(4):
+        if cursor.is_symlink():
+            raise ValueError("artifact root is a symlink")
+        if cursor.parent == cursor:
+            break
+        cursor = cursor.parent
 
 
 def portal_artifacts_root() -> Path:

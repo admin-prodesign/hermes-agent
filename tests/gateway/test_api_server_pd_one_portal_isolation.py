@@ -309,7 +309,8 @@ async def test_config_read_error_fails_closed_and_listing_does_not_reload_per_ro
         "gateway.platforms.api_server_portal_identity._read_profile_config", _boom)
     async with await _client(adapter) as cli:
         failed = await cli.get("/api/sessions", headers=_identity_headers(EMP_A))
-        assert failed.status in {403, 503}
+        assert failed.status == 503
+        assert (await failed.json()).get("error", {}).get("code") == "portal_config_unavailable"
 
 
 @pytest.mark.asyncio
@@ -681,3 +682,177 @@ async def test_scoped_fork_rejects_unsafe_id_before_creating_a_row(policy_root):
         assert forked.status == 400
         assert store.sessions.get("bad id") is None
         assert store.sessions.get("sess-fork-src") is not None
+
+
+def _patch_agent_runtime(monkeypatch, captured: dict) -> None:
+    class FakeAgent:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.model = kwargs.get("model") or "test-model"
+
+    monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
+    monkeypatch.setattr(
+        "gateway.run._resolve_runtime_agent_kwargs",
+        lambda: {
+            "provider": "openrouter",
+            "api_key": "sk-test",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_mode": "chat_completions",
+        },
+    )
+    monkeypatch.setattr("gateway.run._resolve_gateway_model", lambda: "test-model")
+    monkeypatch.setattr("gateway.run.GatewayRunner._load_reasoning_config", staticmethod(lambda model="": {}))
+    monkeypatch.setattr("gateway.run.GatewayRunner._load_fallback_model", staticmethod(lambda: None))
+    monkeypatch.setattr("gateway.run._current_max_iterations", lambda: 8)
+
+
+@pytest.mark.asyncio
+async def test_scoped_turn_disables_profile_memory(policy_root, monkeypatch):
+    adapter = _scoped_adapter(policy_root)
+    captured: dict = {}
+    _patch_agent_runtime(monkeypatch, captured)
+    home = Path(get_hermes_home())
+    (home / "MEMORY.md").write_text("profile-wide secret", encoding="utf-8")
+    (home / "USER.md").write_text("profile-wide user", encoding="utf-8")
+    async with await _client(adapter) as cli:
+        created = await cli.post("/api/sessions", json={"id": "sess-mem"}, headers=_identity_headers(EMP_A))
+        assert created.status == 201
+    adapter._create_agent(session_id="sess-mem")
+    assert captured.get("skip_memory") is True
+    assert "memory" not in (captured.get("enabled_toolsets") or [])
+    assert captured.get("memory_manager") is None
+
+
+@pytest.mark.asyncio
+async def test_scoped_turn_uses_mattermost_toolsets_unless_api_server_is_explicit(policy_root, monkeypatch):
+    from tools.toolsets import _get_platform_tools
+
+    adapter = _scoped_adapter(policy_root)
+    captured: dict = {}
+    _patch_agent_runtime(monkeypatch, captured)
+    async with await _client(adapter) as cli:
+        created = await cli.post("/api/sessions", json={"id": "sess-tools"}, headers=_identity_headers(EMP_A))
+        assert created.status == 201
+        locked = await cli.post(
+            "/api/sessions/sess-tools/model",
+            json={"model": "test-model", "provider": "openrouter", "enabled_toolsets": ["memory", "browser"]},
+            headers=_identity_headers(EMP_A))
+        assert locked.status in {200, 400}
+    adapter._create_agent(
+        session_id="sess-tools",
+        model_options={"enabled_toolsets": ["memory"], "toolsets": ["memory"], "tools": ["memory"]})
+    expected = sorted(set(_get_platform_tools({}, "mattermost")) - {"memory"})
+    assert captured.get("enabled_toolsets") == expected
+    from tools.toolsets import resolve_toolset
+    resolved = {tool for name in expected for tool in resolve_toolset(name)}
+    assert "terminal" in resolved and "read_file" in resolved
+    assert "memory" not in resolved
+
+    monkeypatch.setattr(
+        "gateway.run._load_gateway_config",
+        lambda: {"platform_toolsets": {"api_server": ["terminal", "file"]}})
+    captured.clear()
+    adapter._create_agent(session_id="sess-tools")
+    assert set(captured.get("enabled_toolsets") or []) == set(_get_platform_tools(
+        {"platform_toolsets": {"api_server": ["terminal", "file"]}}, "api_server")) - {"memory"}
+
+
+@pytest.mark.asyncio
+async def test_unscoped_create_agent_keeps_api_server_toolsets(monkeypatch):
+    from tools.toolsets import _get_platform_tools
+
+    adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": API_KEY}))
+    captured: dict = {}
+    _patch_agent_runtime(monkeypatch, captured)
+    adapter._ensure_store().sessions.create(NewSession(session_id=SessionId("plain-tools"), source="api_server"))
+    adapter._create_agent(session_id="plain-tools")
+    assert captured.get("enabled_toolsets") == sorted(_get_platform_tools({}, "api_server"))
+    assert not captured.get("skip_memory")
+
+
+@pytest.mark.asyncio
+async def test_scoped_runs_reject_previous_response_id(policy_root):
+    adapter = _scoped_adapter(policy_root)
+
+    async def _fake_run(**kwargs):
+        return {"final_response": "ok", "session_id": kwargs.get("session_id")}, {
+            "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+
+    adapter._run_agent = _fake_run  # type: ignore[method-assign]
+    async with await _client(adapter) as cli:
+        created = await cli.post("/api/sessions", json={"id": "sess-prev"}, headers=_identity_headers(EMP_A))
+        assert created.status == 201
+        refused = await cli.post(
+            "/v1/runs",
+            json={"input": "hi", "session_id": "sess-prev", "previous_response_id": "resp_other"},
+            headers=_identity_headers(EMP_A))
+        assert refused.status == 400
+        body = await refused.json()
+        assert body.get("error", {}).get("code") == "previous_response_id_rejected"
+
+
+@pytest.mark.asyncio
+async def test_scoped_create_does_not_mint_peer_bot_chat(policy_root, monkeypatch):
+    from gateway.platforms.api_server_bot_chat import create_peer_bot_chat
+
+    adapter = _scoped_adapter(policy_root)
+    authority = type("Authority", (), {"profile_id": "pdone"})()
+    adapter.gateway_runner = type("Runner", (), {"session_authority": authority})()
+    minted = {"called": False}
+    monkeypatch.setattr("gateway.session_authorities.active_authority", lambda _runner: authority)
+
+    async def _mint(*_args, **_kwargs):
+        minted["called"] = True
+
+    monkeypatch.setattr("gateway.session_bot._create_bot_chat", _mint)
+    assert await create_peer_bot_chat(adapter, {"title": "Bot Chat"}) is None
+    assert minted["called"] is False
+
+
+@pytest.mark.asyncio
+async def test_scoped_fork_title_conflict_leaves_no_row(policy_root):
+    adapter = _scoped_adapter(policy_root)
+    store = adapter._ensure_store()
+    async with await _client(adapter) as cli:
+        held = await cli.post(
+            "/api/sessions", json={"id": "sess-fork-held", "title": "Held Fork Title"},
+            headers=_identity_headers(EMP_A))
+        created = await cli.post(
+            "/api/sessions", json={"id": "sess-fork-title"},
+            headers=_identity_headers(EMP_A))
+        assert held.status == 201 and created.status == 201
+        conflict = await cli.post(
+            "/api/sessions/sess-fork-title/fork",
+            json={"id": "sess-fork-conflict", "title": "Held Fork Title"},
+            headers=_identity_headers(EMP_A))
+        assert conflict.status == 400
+    assert store.sessions.get("sess-fork-conflict") is None
+    source = store.sessions.get("sess-fork-title")
+    assert source is not None
+    assert source.ended_at is None
+
+
+@pytest.mark.asyncio
+async def test_portal_sessions_root_symlink_is_rejected(policy_root, tmp_path):
+    adapter = _scoped_adapter(policy_root)
+    async with await _client(adapter) as cli:
+        created = await cli.post("/api/sessions", json={"id": "sess-root-link"}, headers=_identity_headers(EMP_A))
+        assert created.status == 201
+        root = Path(get_hermes_home()) / "artifacts" / "portal-sessions"
+        outside = tmp_path / "outside-root"
+        leaked = outside / EMP_A / "sess-root-link"
+        leaked.mkdir(parents=True)
+        (leaked / "leak.md").write_text("leak", encoding="utf-8")
+        if root.exists():
+            for child in sorted(root.rglob("*"), reverse=True):
+                if child.is_symlink() or child.is_file():
+                    child.unlink()
+                elif child.is_dir():
+                    child.rmdir()
+            root.rmdir()
+        root.symlink_to(outside, target_is_directory=True)
+        listed = await cli.get("/api/sessions/sess-root-link/artifacts", headers=_identity_headers(EMP_A))
+        leaked_get = await cli.get(
+            "/api/sessions/sess-root-link/artifacts/leak.md", headers=_identity_headers(EMP_A))
+        assert listed.status == 404
+        assert leaked_get.status == 404
