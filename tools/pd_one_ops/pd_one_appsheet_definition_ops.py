@@ -124,8 +124,12 @@ def _repair_pdone_desktop_browser_profile_ownership(
     docker = shutil.which("docker")
     if not docker:
         return False
-    uid = os.getuid()
-    gid = os.getgid()
+    getuid = getattr(os, "getuid", None)
+    getgid = getattr(os, "getgid", None)
+    if getuid is None or getgid is None:
+        return False
+    uid = getuid()
+    gid = getgid()
     proc = subprocess.run(
         [
             docker,
