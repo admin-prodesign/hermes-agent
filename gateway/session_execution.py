@@ -21,6 +21,7 @@ from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.api_server_portal_identity import PortalTurnRefused
 from gateway.session_api_turn import api_execution, api_runtime_locked, observed_status_callback
 from gateway.session_policy import active_policy
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
@@ -28,6 +29,9 @@ from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
 from hermes_cli.config_effective import load_user_config_effective
 from hermes_cli.mcp_startup import wait_for_boot_mcp_discovery
+from tools.session_search_portal import (
+    carried_portal_owner, config_scoping_on, employee_for_session, remember_session_owner,
+    session_row_missing)
 from tools.user_device.descriptor import device_fingerprint, user_device_build_scope
 from utils import is_truthy_value
 
@@ -216,10 +220,42 @@ class GatewaySessionAgentMixin:
         from gateway.session_policy import policy_for_source
         from gateway.session_worker_construct import session_prefill
         policy = policy_for_source(runner, src)
+        enabled_toolsets = ctx.enabled_toolsets
+        skip_memory = bool(policy and policy.ignore_rules)
+        persistence = getattr(runner, "persistence", None)
+        employee = carried_portal_owner()
+        if not employee and persistence is not None:
+            employee = employee_for_session(persistence, ctx.session_id)
+        from gateway.platforms.api_server_portal_identity import current_caller, scoped_portal_toolsets
+        caller = current_caller()
+        unresolved = persistence is None or session_row_missing(persistence, ctx.session_id)
+        scoped_api = str(platform_key or "").strip().lower() == "api_server" and config_scoping_on(ctx.user_config)
+        if employee or ((scoped_api or caller is not None) and unresolved):
+            if not employee and caller is None:
+                raise PortalTurnRefused("portal session owner could not be resolved")
+            if not employee and caller is not None:
+                employee = caller.mattermost_user_id or caller.employee_id
+            remember_session_owner(ctx.session_id, employee)
+            from gateway.portal_dm_parity import parity_enabled, parity_toolsets
+            if parity_enabled(ctx.user_config):
+                from gateway.portal_turn_scope import bind_portal_turn_scope
+                bind_portal_turn_scope(
+                    persistence, ctx.session_id, ctx.user_config, platform=str(platform_key or ""))
+                scope_id = ""
+                from gateway.portal_turn_scope import current_portal_turn_scope
+                bound = current_portal_turn_scope()
+                scope_id = bound.mattermost_user_id if bound is not None else ""
+                enabled_toolsets = parity_toolsets(ctx.user_config, scope_id)
+            else:
+                enabled_toolsets = scoped_portal_toolsets(ctx.user_config)
+            skip_memory = True
+            from gateway.portal_turn_scope import bind_portal_turn_scope
+            bind_portal_turn_scope(
+                persistence, ctx.session_id, ctx.user_config, platform=str(platform_key or ""))
         agent = ctx.AIAgent(
             model=turn_route["model"], **turn_route["runtime"], **_checkpoint_agent_kwargs(ctx.user_config),
             max_iterations=max_iterations, quiet_mode=not bool(policy and policy.verbose), verbose_logging=False,
-            enabled_toolsets=ctx.enabled_toolsets, disabled_toolsets=ctx.disabled_toolsets,
+            enabled_toolsets=enabled_toolsets, disabled_toolsets=ctx.disabled_toolsets,
             ephemeral_system_prompt=combined_ephemeral or None,
             prefill_messages=(session_prefill(active_authority(runner), policy, src.chat_id) if policy
                               else runner._prefill_messages) or None,
@@ -238,7 +274,7 @@ class GatewaySessionAgentMixin:
             skip_context_files=skip_context_files,
             # Keep the persona even with minimal context: soul identity is one small file.
             load_soul_identity=not bool(policy and policy.ignore_rules),
-            skip_memory=bool(policy and policy.ignore_rules),
+            skip_memory=skip_memory,
             pass_session_id=bool(policy and policy.pass_session_id),
             # A local session's frozen budget (`--run-budget` / its profile's agent.run_budget_seconds);
             # None leaves the agent reading the owner's config, as before.
@@ -292,6 +328,10 @@ class GatewaySessionAgentMixin:
         if found.reused and agent is not None:
             self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
             _refresh_local_compaction(agent)
+        from gateway.portal_turn_scope import bind_portal_turn_scope
+        bind_portal_turn_scope(
+            getattr(runner, "persistence", None), ctx.session_id, ctx.user_config,
+            platform=str(platform_key or ""))
         self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)
@@ -321,4 +361,6 @@ class GatewaySessionAgentMixin:
         # The chat's idle policy (a channel override, else the global key), read every turn: a cached
         # agent keeps whatever its build saw, and the background idle run reads this value.
         agent.compression_idle_compact_after_seconds = runner._idle_compact_after_for_source(ctx.source, ctx.user_config)
+        from gateway.portal_turn_scope import stamp_portal_agent
+        stamp_portal_agent(agent)
         return agent, found.reused

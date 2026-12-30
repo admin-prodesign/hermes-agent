@@ -231,6 +231,20 @@ class RunIdempotencyStore:
             self._conn.commit()
         return changed == 1
 
+    def session_id_for_run(self, run_id: str) -> str:
+        """Session id stored on the newest durable status for *run_id*, or ``""``."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT status_json FROM run_idempotency WHERE run_id=? ORDER BY updated_at DESC LIMIT 1",
+                (run_id,)).fetchone()
+        if row is None:
+            return ""
+        try:
+            status = json.loads(row[0])
+        except (TypeError, json.JSONDecodeError):
+            return ""
+        return str(status.get("session_id") or "") if isinstance(status, dict) else ""
+
     def owns_run(self, scope: str, run_id: str) -> bool:
         with self._lock:
             row = self._conn.execute(

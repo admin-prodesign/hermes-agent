@@ -17,9 +17,31 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from tools.session_search_portal import (
+    carried_portal_owner, employee_for_session, remember_session_owner, remembered_session_owner,
+)
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
+
+
+def _parent_portal_employee(parent_agent) -> str:
+    carried = str(carried_portal_owner() or "").strip()
+    if carried:
+        return carried
+    session_id = getattr(parent_agent, "session_id", None)
+    remembered = remembered_session_owner(session_id)
+    if remembered:
+        return remembered
+    persistence = getattr(parent_agent, "persistence", None)
+    if persistence is None or not session_id:
+        return ""
+    return employee_for_session(persistence, session_id)
+
+
+def _child_skip_memory(parent_agent, child_checkpoint_required: bool) -> bool:
+    """Portal-marked parents keep memory off even when the child checkpoint gate is on."""
+    return (not child_checkpoint_required) or bool(_parent_portal_employee(parent_agent))
 
 # The delegate_tool_* siblings hold the pieces split out of this module; the names this module's code uses, and the
 # ones callers reach as ``agent.subagents.spawn.<name>``, are imported here. Config readers are patched in their owner,
@@ -289,6 +311,9 @@ def _build_child_agent(
     # already refused per task in resolve_task_routes (route_cap_error).
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(
         parent_agent, toolsets or route_toolsets, effective_role)
+    portal_owner = _parent_portal_employee(parent_agent)
+    if portal_owner:
+        child_toolsets = [name for name in child_toolsets if name not in {"memory", "cronjob"}]
     child_prompt = _base_system_prompt(
         base_prompts, workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
@@ -347,7 +372,7 @@ def _build_child_agent(
                     enabled_toolsets=child_toolsets, disabled_toolsets=child_disabled_toolsets, quiet_mode=True,
                     ephemeral_system_prompt=child_prompt, log_prefix=f"[subagent-{task_index}]", platform="subagent",
                     side_agent=True,
-                    skip_context_files=True, skip_memory=not child_checkpoint_required,
+                    skip_context_files=True, skip_memory=_child_skip_memory(parent_agent, child_checkpoint_required),
                     memory_agent_context="subagent", clarify_callback=None,
                     thinking_callback=(
                         (lambda text: _safe_progress(child_progress_cb, "_thinking", text) if text else None)
@@ -361,6 +386,10 @@ def _build_child_agent(
                     # A profile route carries that profile's identity (its SOUL.md under the bound home).
                     **({"load_soul_identity": True} if profile_home is not None else {}),
                 )
+                remember_session_owner(
+                    getattr(child, "session_id", None) or session_id, portal_owner)
+                from gateway.portal_turn_scope import stamp_portal_agent  # health: allow PLC0415 -- turn scope imports tool modules
+                stamp_portal_agent(child, parent_agent)
             except BaseException:
                 # No child close() will ever run: release the dedicated handle here.
                 if child_session_db is not None:

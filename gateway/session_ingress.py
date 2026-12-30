@@ -14,6 +14,7 @@ from gateway.session_producer_lifecycle import (
     close_observed_turn, close_producer_turn, close_settled_turn, producer_turn)
 from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
+from gateway.portal_stream_controls import portal_refusal_fields
 from gateway.session_persistence import authority_persistence
 from gateway.session_private_reply import bind_later_lane
 from agent.stream_diag import claimed_turn_trace
@@ -473,6 +474,7 @@ async def _execute_claimed(authority, ref, row):
                 if is_api or (row['payload'].get('finite') is True and not event.get_command()):
                     result = {'final_response': '', 'messages': [], 'failed': True, 'completed': False,
                               'error': response or 'The admitted turn failed.'}
+                    result.update(portal_refusal_fields(response))
             # The drain commits this under the stream lock so no viewer reads `terminal`
             # before the completion event exists in the replay ring.
             authority.pending_results[row['admission_id']] = {

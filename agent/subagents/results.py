@@ -5,7 +5,10 @@ from __future__ import annotations
 import logging
 import json
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from gateway.portal_turn_scope import active_portal_scope
 from urllib.parse import urlsplit, urlunsplit
 from tools.results import spill_session_text
 from agent.subagents import config as delegate_tool_config
@@ -180,9 +183,13 @@ def _spill_summary_to_file(task_index: int, summary: str) -> Optional[str]:
         content = getattr(summary, "forced", summary)
         if _docker_session_isolation_enabled():
             return spill_session_text(content)
-        from hermes_constants import get_hermes_dir
+        scope = active_portal_scope()
+        if scope is not None and scope.parity:
+            cache_dir = Path(scope.scratch_root) / "delegation"
+        else:
+            from hermes_constants import get_hermes_dir
+            cache_dir = get_hermes_dir("cache/delegation", "delegation_cache")
         import datetime as _dt
-        cache_dir = get_hermes_dir("cache/delegation", "delegation_cache")
         cache_dir.mkdir(parents=True, exist_ok=True)
         path = cache_dir / f"subagent-summary-{task_index}-{_dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.txt"
         from utils.spill_safety import write_text_exclusive

@@ -30,6 +30,7 @@ except ImportError:
     RequestKey = None  # type: ignore[assignment,misc]
 
 from gateway.platforms import api_server_drain
+from gateway.platforms.api_server_portal_identity import portal_owner_marker
 from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
 from gateway.turn_executor import _UnboundedThreadExecutor
 from gateway.platforms.api_server_run_busy import apply_if_busy, cancel_queued_run, parse_if_busy
@@ -469,8 +470,12 @@ def _run_idempotency_scope(self, request: web.Request, *, _api_server) -> str:
         claims = room_run_claims(self, request, permission=_room_permission_for(request))
         _remember_room_retention(request, claims)
         return room_run_scope(claims)
-    parts = (_api_server._api_request_profile.get() or "default",
-             self._expected_api_key() or "unauthenticated-test-listener")
+    from gateway.platforms.api_server_portal_identity import current_caller
+    caller = current_caller()
+    parts = [_api_server._api_request_profile.get() or "default",
+             self._expected_api_key() or "unauthenticated-test-listener"]
+    if caller is not None:
+        parts.append(caller.employee_id)
     return hashlib.sha256("\0".join(map(str, parts)).encode()).hexdigest()
 
 
@@ -589,6 +594,9 @@ async def _resolve_chained_history(self, body: dict, raw_input: Any, *, _openai_
     that cannot answer is the retryable store verdict (``continued_session``). The last item is the
     stored session the chain moved past (``walked_from``), else None."""
     from gateway.platforms.api_server_authority_runs import continued_session
+    from gateway.platforms.api_server_portal_identity import reject_scoped_previous_response
+    if (previous_err := reject_scoped_previous_response(self, body)) is not None:
+        return [], None, None, previous_err, None
     # Off the loop: a previous_response_id chain reads (and json-decodes) the stored history.
     history, instructions, chain_root, error = await api_server_drain.drain_gate(self).to_thread(
         _resolve_conversation_history, self, body, raw_input, _openai_error=_openai_error)
@@ -682,6 +690,7 @@ class _RunLaunch:
     session_history_delivery: bool
     agent_kwargs: dict  # ``_create_agent`` keyword arguments (prompt, model overrides, route, room policy)
     request_profile: Any
+    portal_caller: Any = None  # captured portal CallerIdentity; executor threads do not inherit ContextVars
     turn_author: Optional[dict[str, Any]] = None  # memory-attribution label only; grants nothing
     admission: Any = None
     walked_from: Optional[str] = None  # the swept stored session the chain moved past (``bind_api_steps``)
@@ -776,6 +785,7 @@ async def run_internal_session_turn(self, *, session_id: str, text: str, profile
     if not profile:
         raise ValueError("run_internal_session_turn requires the owning profile")
     token = _api_server._api_request_profile.set(profile)
+    from gateway.platforms.api_server_portal_identity import restore_caller
     attempts = 1 + len(_RETRY_DELAYS_SECONDS)
     last_err: Optional[BaseException] = None
     try:
@@ -795,6 +805,13 @@ async def run_internal_session_turn(self, *, session_id: str, text: str, profile
             # resolution the HTTP self-post consumes — a compressed origin must be woken on the
             # transcript that is actually live, never the retired parent slice.
             resolved = await _resolve_live_session_id(self, session_id)
+            from gateway.platforms.api_server_portal_identity import (
+                PortalTurnRefused, bind_internal_wake_caller)
+            try:
+                await bind_internal_wake_caller(self, resolved)
+            except PortalTurnRefused as exc:
+                raise RuntimeError(
+                    f"internal wake refused for session {resolved!r}: {exc}") from exc
             session, err = await self._get_existing_session_or_404(resolved)
             if err is not None or not session:
                 raise RuntimeError(
@@ -817,6 +834,7 @@ async def run_internal_session_turn(self, *, session_id: str, text: str, profile
         raise RuntimeError(
             f"internal wake gave up for session {session_id} after {attempts} attempts: {last_err}")
     finally:
+        restore_caller(None)
         if token is not None:
             _api_server._api_request_profile.reset(token)
 
@@ -890,6 +908,18 @@ async def _admit_run_to_authority(
     return None
 
 
+def _bind_scoped_run(self, run_id, selected_session_id, owner_err, instructions):
+    """Refuse a scoped run that is not bound to a caller-owned session."""
+    if owner_err is not None:
+        self._run_owners.pop(run_id, None)
+        return selected_session_id, instructions, owner_err
+    from gateway.platforms.api_server_portal_identity import prepare_scoped_run
+    selected_session_id, instructions, scope_err = prepare_scoped_run(self, selected_session_id, instructions)
+    if scope_err is not None:
+        self._run_owners.pop(run_id, None)
+    return selected_session_id, instructions, scope_err
+
+
 async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Response:
     """POST /v1/runs — start an agent run, return run_id immediately."""
     _openai_error = _api_server._openai_error
@@ -960,8 +990,10 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     # is what the next same-id run consumes below.
     selected_session_id, owner_err = await _select_owned_run_session(
         self, session_id, gateway_session_key, _openai_error)
-    if owner_err is not None:
-        return owner_err
+    selected_session_id, instructions, scope_err = _bind_scoped_run(
+        self, run_id, selected_session_id, owner_err, instructions)
+    if scope_err is not None:
+        return scope_err
     session_id = selected_session_id or run_id
     # History loads for the session the request actually selected — including one resolved from
     # a declared X-Hermes-Session-Key, whose persisted delivery rows must reach the next
@@ -991,6 +1023,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             return await _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error)
         self._run_idempotency_ids.add(run_id)
     async with _pending_if_busy_gate(self, run_id, bool(idempotency_key and if_busy is not None)) as _busy_gate:
+        from gateway.platforms.api_server_portal_identity import current_caller
         launch = _RunLaunch(
             self, run_id, q, session_id, gateway_session_key, _declared_selected, user_message,
             conversation_history, session_history_delivery,
@@ -999,6 +1032,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
                 route=route, room_dispatch=room_dispatch, room_execution_policy=room_execution_policy,
                 **{k: agent_overrides.get(k) for k in ("requested_model", "requested_provider", "model_options")}),
             request_profile=_api_server._api_request_profile.get(),
+            portal_caller=current_caller(),
             turn_author=turn_author, walked_from=walked_from if session_id == stored_session_id else None)
         # A canonical Bot Chat that a Desktop holds live is that Desktop's to run: executing here would
         # be a second writer beside its lease (#114959). The owner's mailbox takes the turn and its
@@ -1080,6 +1114,11 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
     resets: list[tuple[Any, Callable]] = []
     with self._profile_scope(run.request_profile):
         try:
+            from gateway.platforms.api_server_portal_identity import restore_caller
+            restore_caller(run.portal_caller)
+            if run.portal_caller is not None:
+                from tools.portal_allowlist import activate_portal_allowlist
+                activate_portal_allowlist()
             # Contextvars, not process env: concurrent runs must not share identity.
             resets.append((set_current_session_key(run.approval_session_key), reset_current_session_key))
             # chat_id carries the raw session id like _run_agent() does; without it
@@ -1202,6 +1241,8 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
     def _text_cb(delta: Optional[str]) -> None:
         if delta is None or run_id not in self._run_streams:
             return
+        from gateway.portal_dm_parity import portal_stream_text
+        delta = portal_stream_text(run, delta)
         with suppress(Exception):
             loop.call_soon_threadsafe(run.put_event, _run_event(run_id, "message.delta", delta=delta))
 
@@ -1212,8 +1253,9 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
         if not isinstance(text, str) or not text.strip() or run_id not in self._run_streams:
             return
         with suppress(Exception):
+            from gateway.portal_dm_parity import portal_outbound_text
             loop.call_soon_threadsafe(run.put_event, _run_event(
-                run_id, "message.interim", text=text, already_streamed=bool(already_streamed)))
+                run_id, "message.interim", text=portal_outbound_text(text), already_streamed=bool(already_streamed)))
 
     def _finish(status: str, extra: Optional[dict] = None, **fields: Any) -> None:
         """Terminal status, then best-effort ``run.<status>`` event; key order is wire shape."""
@@ -1295,7 +1337,9 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
                 runtime=served_runtime, requested_runtime=requested if any(requested.values()) else None,
                 route_source=("model_routes" if run.agent_kwargs.get("route")
                               else "raw_request" if any(requested.values()) else "global"))
-            _finish(status, fields, output=result.get("final_response", ""), usage=usage, runtime=served_runtime)
+            from gateway.portal_dm_parity import portal_outbound_text
+            _finish(status, fields, output=portal_outbound_text(result.get("final_response", "")),
+                    usage=usage, runtime=served_runtime)
     except asyncio.CancelledError:
         _finish("cancelled")
         raise
@@ -1490,6 +1534,24 @@ def _mark_run_event(self, run_id: str, name: str, **fields: Any) -> None:
             q.put_nowait(_run_event(run_id, name, **fields))
 
 
+def _portal_run(adapter: Any, run_id: str) -> bool:
+    """True when this run belongs to a scoped portal session."""
+    status = adapter._run_statuses.get(run_id) or {}
+    session_id = str(status.get("session_id") or "")
+    if not session_id:
+        return False
+    try:
+        persistence = getattr(adapter.gateway_runner, "persistence", None)
+        session = persistence.sessions.get(session_id) if persistence is not None else None
+    except (AttributeError, TypeError, OSError, RuntimeError):
+        logger.exception("[api_server] portal run lookup failed for %s", run_id)
+        return True
+    if session is None:
+        return False
+    row = {"model_config": dict(getattr(session, "model_config", None) or {})}
+    return bool(portal_owner_marker(row))
+
+
 async def _handle_run_approval(self, request: web.Request, *, _api_server) -> web.Response:
     """POST /v1/runs/{run_id}/approval — resolve a pending run approval."""
     _openai_error = _api_server._openai_error
@@ -1504,6 +1566,12 @@ async def _handle_run_approval(self, request: web.Request, *, _api_server) -> we
     if getattr(self.gateway_runner, 'session_authority', None) is not None:
         if self._room_grant_token(request) and body.get('choice') not in {'once', 'deny'}:
             return _json_error(_openai_error, 'Room approvals require once or deny', status=400)
+        from approval.gate import canonical_approval_choice
+        from gateway.portal_dm_parity import parity_enabled
+        choice = canonical_approval_choice(body.get("choice", ""))
+        if parity_enabled() and choice == "always" and _portal_run(self, run_id):
+            return _json_error(_openai_error, "Invalid approval choice; expected one of: deny, once, session",
+                               code="invalid_approval_choice", status=400)
         return await _respond_authority_run(self, run_id, body, kind='approval', _api_server=_api_server)
     # Normalize before the allow-list check below so aliases ("approve") aren't rejected here; the
     # alias map lives in approval.gate (lazy import: this module must not pull it in at load time).
@@ -1514,6 +1582,9 @@ async def _handle_run_approval(self, request: web.Request, *, _api_server) -> we
     request_id = raw_request_id.strip() if isinstance(raw_request_id, str) else ""
     # Room grants may resolve exactly one request and never widen to session/always.
     allowed = {"once", "deny"} if room_scoped else {"once", "session", "always", "deny"}
+    from gateway.portal_dm_parity import parity_enabled
+    if parity_enabled() and _portal_run(self, run_id):
+        allowed = allowed - {"always"}
     resolve_all = any(_api_server._coerce_request_bool(body.get(k), default=False) for k in ("all", "resolve_all"))
     approval_session_key = self._run_approval_sessions.get(run_id)
     for failed, message, code, status in (

@@ -91,6 +91,14 @@ CLIENT_SURFACE_TOOLSETS = frozenset({"project", "desktop_ui", "catalog"})
 TOOLSETS = {
     # Basic toolsets - individual tool categories
     "web": _ts("Web research and content extraction tools", ["web_search", "web_extract"]),
+    "portal_artifacts": _ts(
+        "Portal session artifact files",
+        ["portal_artifact_list", "portal_artifact_read", "portal_artifact_write", "portal_artifact_edit"],
+    ),
+    "portal_company_reads": _ts(
+        "Caller-bound portal company reads",
+        ["portal_sheets_get_range"],
+    ),
     "search": _ts("Web search only (no content extraction/scraping)", ["web_search"]),
     "x_search": _ts(
         "Search X (Twitter) posts and threads via xAI's built-in x_search Responses "
@@ -426,7 +434,7 @@ def resolve_toolset(name: str, visited: set[str] | None = None, *, include_regis
     if name in {"all", "*"}:
         all_tools: set[str] = set()
         for toolset_name in get_toolset_names():
-            if toolset_name not in TOOLSET_SESSION_PLATFORMS:
+            if toolset_name not in TOOLSET_SESSION_PLATFORMS and toolset_name not in _PORTAL_TOOLSETS:
                 all_tools.update(resolve_toolset(toolset_name, visited.copy(), include_registry=include_registry))
         return sorted(all_tools)
 
@@ -682,7 +690,7 @@ def _select_tool_names(enabled_toolsets: Optional[list[str]], disabled_toolsets:
         _apply_toolset_selection(tools, enabled, quiet_mode, disable=False)
     else:
         for ts_name in get_all_toolsets():
-            if ts_name not in TOOLSET_SESSION_PLATFORMS:
+            if ts_name not in TOOLSET_SESSION_PLATFORMS and ts_name not in _PORTAL_TOOLSETS:
                 tools.update(resolve_toolset(ts_name))
     # Disabled toolsets are always subtracted LAST, so a tool in a disabled
     # toolset is stripped even when a composite (hermes-cli) re-enables it.
@@ -758,7 +766,10 @@ _DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_
 # ``context_engine`` carries the tools of the engine chosen in ``context.engine`` and is on whenever a
 # plugin engine is (see _get_platform_tools); ``discord``/``discord_admin`` serve the Discord adapter's
 # own sessions. ``hermes tools``, the dashboard/Desktop toolset list and enable/disable leave them out.
-UNLISTED_TOOLSETS = frozenset({"context_engine", "discord", "discord_admin"})
+UNLISTED_TOOLSETS = frozenset({
+    "context_engine", "discord", "discord_admin", "portal_artifacts", "portal_company_reads",
+})
+_PORTAL_TOOLSETS = frozenset({"portal_artifacts", "portal_company_reads"})
 
 
 def _xai_credentials_present() -> bool:

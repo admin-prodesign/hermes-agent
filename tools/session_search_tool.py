@@ -30,6 +30,14 @@ from persistence.conversation.messages import MessageRecord, MessageStorageState
 from persistence.conversation.search import SearchHit, SearchSort, SenderScope
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
 from tools.connectors.data_use import record_data_use
+from tools.session_search_portal import (
+    bind_portal_recall,
+    portal_recall_blocks,
+    recall_must_refuse,
+    reset_portal_recall,
+    carried_portal_owner,
+    resolve_recall_employee,
+)
 from gateway.session_context import get_session_env
 from hermes_cli.config import cfg_get
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
@@ -492,6 +500,8 @@ def _sender_recall_scope(config: dict, persistence, current_session_id: str | No
 def _in_scope(persistence, scope: Optional[SenderScope], session_id: Optional[str],
               meta: Optional[SessionRecord] = None) -> bool:
     """True when *session_id*'s stored row (*meta* when already read) is inside *scope* (always True without one)."""
+    if portal_recall_blocks(persistence, session_id):
+        return False
     if scope is None:
         return True
     if meta is None and session_id:
@@ -664,7 +674,7 @@ def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: 
 
 
 def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan_limit: int, sort: Optional[str],
-                 after_ts: Optional[int], before_ts: Optional[int], **narrow) -> list[SearchHit]:
+                 after_ts: Optional[int], before_ts: Optional[int], offset: int = 0, **narrow) -> list[SearchHit]:
     """The search every query shape runs: ``role_filter`` (default user/assistant), the discovery projection.
 
     A tool role sends a search down the stored-row substring route, which can't read structured content (an image
@@ -674,7 +684,7 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
     groups = [g for g in ([r for r in roles if r != "tool"], [r for r in roles if r == "tool"]) if g]
     order = SearchSort(sort) if sort else SearchSort.RELEVANCE
     legs = [persistence.search.search_messages(
-        query=query, role_filter=group, limit=scan_limit, offset=0, sort=order, fields=_DISCOVER_SEARCH_FIELDS,
+        query=query, role_filter=group, limit=scan_limit, offset=offset, sort=order, fields=_DISCOVER_SEARCH_FIELDS,
         after_ts=after_ts, before_ts=before_ts, **narrow) for group in groups]
 
     def _merge(legs) -> list[SearchHit]:
@@ -701,6 +711,26 @@ def _question_retry(query: str, roles: Optional[list[str]]) -> str | None:
     return cleaned if cleaned != query else None
 
 
+def _discover_rows(persistence, query: str, role_filter: Optional[list[str]], sort: Optional[str],
+                  after_ts: Optional[int], before_ts: Optional[int], scope: Optional[SenderScope],
+                  limit: int) -> list[SearchHit]:
+    """Page FTS until ``limit`` lineages survive the portal filter, or the index ends."""
+    collected: list[SearchHit] = []
+    offset = 0
+    visible: set[str] = set()
+    while True:
+        page = _search_rows(
+            persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
+            offset=offset, exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope)
+        collected.extend(page)
+        for hit in page:
+            if hit.session_id and not portal_recall_blocks(persistence, hit.session_id):
+                visible.add(_resolve_lineage(persistence, hit.session_id))
+        if len(visible) >= limit or len(page) < _DISCOVER_SCAN_LIMIT or offset >= _DISCOVER_SCAN_LIMIT * 8:
+            return collected
+        offset += _DISCOVER_SCAN_LIMIT
+
+
 def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
               detail: str, current_session_id: str | None = None, link_profile: str | None = None,
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
@@ -710,9 +740,9 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
     excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
     title_result = _title_match_result(persistence, query, current_lineage_root, scope, excluded_roots, after_ts, before_ts)
-    raw_results, err = _loud(lambda: _search_rows(
-        persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
-        exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope), "FTS5 search failed: %s", "Search failed")
+    raw_results, err = _loud(lambda: _discover_rows(
+        persistence, query, role_filter, sort, after_ts, before_ts, scope, limit),
+        "FTS5 search failed: %s", "Search failed")
     if err:
         return err
     # Demote cron rows below interactive ones BEFORE dedup so a high-volume cron corpus
@@ -734,6 +764,8 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
             break
         raw_sid, resolved_sid = r.session_id, _resolve_lineage(persistence, r.session_id)
         if raw_sid in excluded_roots or resolved_sid in excluded_roots:
+            continue
+        if portal_recall_blocks(persistence, raw_sid):
             continue
         # Skip the current session lineage — UNLESS the hit's transcript has left live context. Three
         # sub-cases: Legacy compression rotation: the FTS hit lives in a session that itself ended with
@@ -1000,21 +1032,30 @@ def _list_recent_sessions(persistence, limit: int, current_session_id: str | Non
         # monopolise a gateway callback for minutes on a multi-GB state.db. The
         # bounded browse query preselects an indexed candidate set and carries a
         # cooperative SQLite VM cancellation deadline.
-        sessions = persistence.sessions.list_recent_sessions(RecentBrowseQuery(
-            limit=limit + 15,  # extra so we can skip current / compression roots
-            exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=3.0, sender_scope=scope))
         current_root, has_compression_hop = (
             _resolve_to_parent(persistence, current_session_id) if current_session_id else (None, False))
         # Compression continuation: the root was summarised into the live child, so hide
         # it. /new-reset children carry no transcript — keep that root browsable.
         hidden = {current_session_id, current_root if has_compression_hop and current_root else None}
+        fetch_limit = limit + 15  # extra so we can skip current / compression roots
+        visible: list = []
+        while True:
+            sessions = persistence.sessions.list_recent_sessions(RecentBrowseQuery(
+                limit=fetch_limit, exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=3.0,
+                sender_scope=scope))
+            visible = [
+                x for x in sessions
+                if x.session_id not in hidden and not portal_recall_blocks(persistence, x.session_id)]
+            if len(visible) >= limit or len(sessions) < fetch_limit or fetch_limit >= 2048:
+                break
+            fetch_limit = min(2048, fetch_limit * 2)
         results = [{
             "session_id": s.session_id, "link": _session_link(s.session_id, link_profile),
             "title": redact_derived_text(s.title) or None,
             "source": s.source, "started_at": s.started_at, "last_active": s.last_active,
             "message_count": s.message_count,
             "preview": _derived_preview(s.preview)}
-            for s in [x for x in sessions if x.session_id not in hidden][:limit]]
+            for s in visible[:limit]]
         return _ok(mode="browse", results=results, count=len(results), message=(
             f"Showing {len(results)} most recent sessions. Pass a query= to search, "
             "or session_id+around_message_id to scroll. " + _RESUME_HINT))
@@ -1180,13 +1221,22 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
         # The sender scope is the caller's, judged in the caller's own store before any profile swap.
         config = _recall_config()
         scope = None
+        if current_session_id and persistence is None:
+            persistence = _quiet(_open_own, None, "session store unavailable for session_search")
+            if persistence is None:
+                return tool_error(format_session_db_unavailable(), success=False)
+        if persistence is None and not current_session_id and recall_must_refuse(None, None):
+            return tool_error("session_search: portal session owner could not be resolved", success=False)
+        if persistence is not None and recall_must_refuse(persistence, current_session_id):
+            return tool_error("session_search: portal session owner could not be resolved", success=False)
+        portal_employee = resolve_recall_employee(persistence, current_session_id) if persistence is not None else carried_portal_owner()
         if _sender_recall_enabled(config):
             if persistence is None:
                 persistence = _quiet(_open_own, None, "session store unavailable for session_search")
                 if persistence is None:
                     return tool_error(format_session_db_unavailable(), success=False)
             scope = _sender_recall_scope(config, persistence, current_session_id)
-        if scope is not None and profile and str(profile).strip():
+        if (scope is not None or portal_employee) and profile and str(profile).strip():
             return tool_error(f"profile '{profile}': not available from this chat", success=False)
         # Swap in the named profile's store (read-only) for every shape. Another profile's sessions are
         # never the caller's live context, so its current-lineage guards stay off; the caller's own
@@ -1205,9 +1255,15 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             persistence = _quiet(_open_own, None, "session store unavailable for session_search")
             if persistence is None:
                 return tool_error(format_session_db_unavailable(), success=False)
-        return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
-                         around_message_id, window, sort, profile, detail,
-                         after=after, before=before, exclude_session_ids=exclude_session_ids, scope=scope)
+        if not portal_employee and current_session_id:
+            portal_employee = resolve_recall_employee(persistence, current_session_id)
+        token = bind_portal_recall(portal_employee)
+        try:
+            return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
+                             around_message_id, window, sort, profile, detail,
+                             after=after, before=before, exclude_session_ids=exclude_session_ids, scope=scope)
+        finally:
+            reset_portal_recall(token)
     finally:
         _quiet(handles.close, None, "Failed to close the session_search store")
 

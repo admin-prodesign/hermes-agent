@@ -2,8 +2,9 @@
 
 ``cmd_appsheet_table_probe`` and every other read in this module drop the HRS
 denylist before the result is returned. Private columns are available only from
-``pd_one_hr_private_lookup``, and only when the bound Mattermost session — not
-a model argument — is an HR/admin DM or an all-HR channel.
+``pd_one_hr_private_lookup``, and only when the bound destination — not a
+model argument — is an HR/admin DM or an all-HR channel. A parity portal
+turn uses that employee's Mattermost DM role.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from agent.secret_scope import UnscopedSecretError, get_secret
+from gateway.pd_one_dm_identity import current_dm_authority
 from gateway.session_context import bound_session_value
 from tools.pd_one_hr_fields import (
     PRIVATE_HRS_TABLES,
@@ -144,12 +146,12 @@ def session_destination_allows_private_hr() -> bool:
     arguments and ``os.environ`` are ignored so a tool call cannot retarget the
     lookup at an HR room while the turn is somewhere else.
     """
-    platform = (bound_session_value("HERMES_SESSION_PLATFORM") or "").strip().lower()
-    if platform != "mattermost":
+    authority = current_dm_authority()
+    if authority is None:
         return False
-    chat_type = (bound_session_value("HERMES_SESSION_CHAT_TYPE") or "").strip().lower()
-    chat_id = (bound_session_value("HERMES_SESSION_CHAT_ID") or "").strip()
-    user_id = (bound_session_value("HERMES_SESSION_USER_ID") or "").strip()
+    chat_type = authority.chat_type
+    chat_id = authority.chat_id
+    user_id = authority.user_id
     if not chat_id or not chat_type:
         return False
     if chat_type in {"dm", "direct"}:

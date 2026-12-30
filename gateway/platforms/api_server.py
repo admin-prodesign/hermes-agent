@@ -4,7 +4,6 @@ Serves /v1/chat/completions, /v1/responses, /v1/models, /v1/capabilities, /api/s
 /health* (full table: ``APIServerAdapter._http_route_table``); any OpenAI-compatible frontend connects at
 http://localhost:8642/v1 with API_SERVER_KEY. Under ``gateway.multiplex_profiles`` secondary profiles live at ``/p/<profile>/...``.
 """
-
 from __future__ import annotations
 
 import asyncio
@@ -84,7 +83,7 @@ _CAPABILITY_ENDPOINTS = (
 def _approval_event_choices(*, smart_denied: bool, allow_session: bool, allow_permanent: bool) -> list[str]:
     if smart_denied or not allow_session:
         return ["once", "deny"]
-    return ["once", "session", "always", "deny"] if allow_permanent else ["once", "session", "deny"]
+    return ["once", "session", "deny"] if (not allow_permanent or parity_withholds_always()) else ["once", "session", "always", "deny"]
 
 
 def _approval_request_event(run_id: str, approval_data: Optional[dict[str, Any]], **fields: Any) -> dict[str, Any]:
@@ -108,7 +107,6 @@ try:
 except ImportError:
     AIOHTTP_AVAILABLE = False
     web = None  # type: ignore[assignment]
-
 from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
 from gateway.platforms import (
@@ -127,13 +125,15 @@ from agent.redact import redact_sensitive_text
 from agent.interrupt_compat import request_hard_interrupt
 from gateway.readiness import collect_runtime_readiness
 from gateway.parked_route_refusal import ParkedRouteRefused
+from gateway.portal_dm_parity import parity_enabled, parity_withholds_always
+from gateway.portal_stream_controls import enqueue_session_stream_control, portal_stream_completed, stamp_portal_hr_rule
 from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret, secrets_match
 from gateway.platforms.plugin import install_plugin_route_dispatcher
 from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
-from persistence.conversation.messages import ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView
-from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
-    SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
+from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
+from persistence.conversation.sessions import CanonicalTitleLocked, RuntimeLock, SessionExists, \
+    SessionOrder, SessionQuery, SessionWindow, TitleConflict
 
 
 logger = logging.getLogger(__name__)
@@ -680,7 +680,7 @@ def _resolve_media_to_data_urls(text: str) -> str:
         sentinel_start = _terminal_sentinel_start(text)
         scan = text[:sentinel_start] if sentinel_start >= 0 else text
         resolved = MEDIA_TAG_CLEANUP_RE.sub(_repl, scan)
-        return text if resolved == scan else resolved
+        return __import__("gateway.portal_dm_parity", fromlist=["portal_outbound_text"]).portal_outbound_text(text if resolved == scan else resolved)
     except Exception:
         return text
 
@@ -2094,8 +2094,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         session ``/model`` override, disables the fallback chain and fails closed."""
         from run_agent import AIAgent
         from gateway.run import _checkpoint_agent_kwargs, _current_max_iterations, _load_gateway_config, GatewayRunner
-        from tools.toolsets import _get_platform_tools
         from agent.primary_auth_fallback import attach_primary_auth_failure, failure_for_route
+        from gateway.platforms.api_server_portal_identity import portal_agent_limits
         from gateway.platforms.api_server_request_options import resolve_agent_runtime
         (model, runtime_kwargs, session_override, request_model, request_provider, _primary_auth_failure,
          resolved_route) = resolve_agent_runtime(
@@ -2104,7 +2104,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             confirmed_runtime_lock=confirmed_runtime_lock)
         request_reasoning_config, request_service_tier = _request_reasoning_config(model_options), _request_service_tier(model_options)
         user_config = _load_gateway_config()
-        enabled_toolsets = sorted(_get_platform_tools(user_config, "api_server"))
+        enabled_toolsets, skip_memory, memory_manager = portal_agent_limits(self, user_config, session_id)
         # Same gate the messaging gateway and TUI apply: ``display.interim_assistant_messages``
         # off means no callback is installed, so mid-turn commentary never leaves the agent.
         if not resolve_display_setting(user_config, "api_server", "interim_assistant_messages", True):
@@ -2115,6 +2115,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             policy = RoomExecutionPolicy.from_mapping(room_execution_policy or {})
             enabled_toolsets = list(policy.enabled_toolsets)
             max_iterations = policy.max_iterations
+        if skip_memory:
+            enabled_toolsets = [name for name in enabled_toolsets if name != "memory"]
         # Reasoning resolves against the model that actually runs (per-model overrides), so only
         # after the precedence chain settles; an explicit request wins.
         if request_reasoning_config is None:
@@ -2125,7 +2127,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "max_iterations": max_iterations, "quiet_mode": True, "verbose_logging": False,
             "ephemeral_system_prompt": ephemeral_system_prompt or None,
             "enabled_toolsets": enabled_toolsets, "session_id": session_id,
-            "platform": "api_server",
+            "platform": "api_server", "skip_memory": skip_memory,
             "stream_delta_callback": stream_delta_callback,
             "tool_progress_callback": tool_progress_callback,
             "tool_start_callback": tool_start_callback,
@@ -2140,10 +2142,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "gateway_session_key": gateway_session_key,
             # The session's provider from the previous request, so its queued recall reaches this turn
             # (#120116); checked back in by the turn's finally.
-            "memory_manager": self._memory_sessions.checkout(session_id)}
+            "memory_manager": memory_manager}
         if request_service_tier is not _REQUEST_OPTION_MISSING:
             agent_kwargs["service_tier"] = request_service_tier
-        agent = AIAgent(**agent_kwargs)
+        agent = AIAgent(**agent_kwargs); __import__("gateway.portal_turn_scope", fromlist=["stamp_portal_agent"]).stamp_portal_agent(agent)
         attach_primary_auth_failure(agent, failure_for_route(_primary_auth_failure, resolved_route, runtime_kwargs))
         route_source = (
             "session_model_lock" if confirmed_runtime_lock
@@ -2531,7 +2533,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             try:
                 await sessions.set_title(session_id, "" if body["title"] is None else str(body["title"]))
             except ValueError as exc:
-                return _error_response(str(exc), 400, code="invalid_title")
+                from gateway.platforms.api_server_portal_identity import patch_title_error
+                return _error_response(patch_title_error(self, exc), 400, code="invalid_title")
         # Pinned last: set_pinned clears hidden, so a pin in the same request
         # wins over an explicit hidden (same order as the dashboard's _RENAME_FLAG_SETTERS).
         if "archived" in body:
@@ -2611,51 +2614,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @_require_auth
     async def _handle_fork_session(self, request: web.Request) -> web.Response:
         """POST /api/sessions/{session_id}/fork: branch through the storage interface."""
-        source_id = request.match_info["session_id"]
-        source, err = await self._get_existing_session_or_404(source_id)
-        if err or source is None:
-            return err or _error_response(f"Session not found: {source_id}", 404, code="session_not_found")
-        body, err = await self._read_json_body(request)
-        if err:
-            return err
-        sessions = (store := self._store_beside(await self._ensure_store_async())).aio.sessions
-        fork_id = str(body.get("id") or body.get("session_id") or f"api_{int(time.time())}_{uuid.uuid4().hex[:8]}").strip()
-        if not fork_id or re.search(r'[\r\n\x00]', fork_id):
-            return _error_response("Invalid session ID", 400, code="invalid_session_id")
-        if await sessions.get(fork_id) is not None:
-            return _error_response(f"Session already exists: {fork_id}", 409, code="session_exists")
-
-        # CLI /branch semantics: create the child, then end the original as branched (child first, so
-        # a failed create never leaves the source ended with no fork, #11030).
-        # ``_branched_from`` is the durable branch marker (same as CLI /branch): with the child created
-        # first, the timestamp fallback in _BRANCH_CHILD_SQL (child.started_at >= parent.ended_at) no
-        # longer holds, and an unmarked child would vanish from default session listings.
-        from gateway.platforms.api_server_portal_identity import bind_session_owner_kwargs, current_caller
-        owner = bind_session_owner_kwargs(self)
-        await sessions.create(NewSession(
-            session_id=fork_id, source="api_server", model=source.get("model"),
-            system_prompt=source.get("system_prompt"), parent_session_id=source_id,
-            lineage_kind=SessionLineageKind.BRANCH, user_id=owner.get("user_id") or source.get("user_id")))
-        caller = current_caller()
-        if caller is not None:
-            from gateway.platforms.api_server_artifacts import ensure_session_artifact_root
-            ensure_session_artifact_root(caller.employee_id, fork_id)
-        await sessions.end(source_id, "branched")
-        rows = await store.aio.messages.read_transcript(source_id)
-        await store.aio.messages.replace_transcript(
-            fork_id, [NewMessage.from_live(row.as_wire_row()) for row in rows], ReplaceMode.DESTRUCTIVE)
-        title = body.get("title")
-        if title is None:
-            base = source.get("title") or "fork"
-            title = f"{base} fork"
-            with suppress(Exception):
-                title = await sessions.next_title_in_lineage(base)
-        try:
-            await sessions.set_title(fork_id, str(title))
-        except ValueError as exc:
-            return _error_response(str(exc), 400, code="invalid_title")
-        fork = _session_row(f) if (f := await sessions.get(fork_id)) else {"id": fork_id, "parent_session_id": source_id}
-        return web.json_response({"object": "hermes.session", "session": self._session_response(fork)}, status=201)
+        from gateway.platforms.api_server_portal_identity import handle_fork_session
+        return await handle_fork_session(self, request)
 
     async def _prepare_session_chat(self, request: web.Request) -> tuple:
         """Shared prelude for /api/sessions/{id}/chat[/stream]: header/body validation, then
@@ -2972,7 +2932,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
         def _delta(delta: str) -> None:
             if delta:
-                events.enqueue("assistant.delta", {"message_id": message_id, "delta": delta})
+                events.enqueue("assistant.delta", {"message_id": message_id, "delta": __import__("gateway.portal_dm_parity", fromlist=["portal_stream_delta"]).portal_stream_delta(delta)})
 
         def _tool_progress(event_type: str, tool_name: str | None = None, preview: str | None = None, args=None, **kwargs) -> None:
             if event_type == "reasoning.available":
@@ -2989,7 +2949,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # as its own typed event — never folded into ``assistant.completed`` (#67580).
             if isinstance(text, str) and text.strip():
                 events.enqueue("assistant.commentary", {
-                    "message_id": message_id, "text": text, "already_streamed": bool(already_streamed)})
+                    "message_id": message_id, "text": __import__("gateway.portal_dm_parity", fromlist=["portal_outbound_text"]).portal_outbound_text(text), "already_streamed": bool(already_streamed)})
 
         approval_notify = self._register_session_stream_approval(run_id, events, message_id)
 
@@ -3017,10 +2977,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 status, fields = _api_runs.terminal_run_status(result if is_dict else {})
                 await queue.put(_event_payload("assistant.completed", {
                     "session_id": effective_session_id, "message_id": message_id,
-                    "content": final_response, **fields, "runtime": effective_runtime}))
+                    "content": portal_stream_completed(final_response, result, session_id), **fields, "runtime": effective_runtime}))
                 await queue.put(_event_payload(f"run.{status}", {
                     "session_id": effective_session_id, "message_id": message_id, **fields,
-                    "messages": turn_messages, "usage": usage, "runtime": effective_runtime}))
+                    "messages": turn_messages, "usage": usage, "runtime": effective_runtime,
+                    **({"code": result.get("code"), "message": result.get("error")} if is_dict and result.get("portal_refusal") else {})}))
                 self._set_run_status(
                     run_id, status, session_id=effective_session_id,
                     # The reply text, so a caller whose stream died can still read it from
@@ -3082,9 +3043,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         self._run_approval_sessions[run_id] = run_id
 
         def _approval_notify(approval_data: dict[str, Any]) -> None:
-            event = _approval_request_event(run_id, approval_data, message_id=message_id)
-            self._set_run_status(run_id, "waiting_for_approval", last_event="approval.request", approval=event)
-            events.enqueue("approval.request", event)  # executor thread -> loop hop inside
+            enqueue_session_stream_control(self, run_id, events, message_id, approval_data, _approval_request_event)
         return _approval_notify
 
     async def _drain_session_stream_task_on_disconnect(
@@ -3403,19 +3362,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @staticmethod
     def _bind_api_server_session(
         *, chat_id: str = "", session_key: str = "", session_id: str = "", profile: str = "",
-        session_history_delivery: str = "") -> list:
-        """Bind an API turn with push disabled and history delivery default-denied.
-
-        Only routes whose continuation reads SessionDB may pass "1". An omitted
-        declaration or fingerprint-derived identity keeps delegation synchronous.
-
-        ``profile`` is the ``/p/<profile>/`` prefix serving the request (``""`` = default). It must
-        reach ``HERMES_SESSION_PROFILE``: the persistent-Docker container key is derived from it, so an
-        unbound profile collapses every profile's turns onto the default sandbox (#96370)."""
-        from gateway.session_context import set_session_vars
-        return set_session_vars(
-            platform="api_server", chat_id=chat_id, session_key=session_key, session_id=session_id,
-            profile=profile, async_delivery=False, cron_session="", session_history_delivery=session_history_delivery)
+        session_history_delivery: str = "", portal_caller: Any = None) -> list:
+        """Bind an API turn. ``profile`` is the ``/p/<profile>/`` prefix (``""`` = default)."""
+        from gateway.platforms.api_server_portal_identity import bind_api_server_session
+        return bind_api_server_session(
+            chat_id=chat_id, session_key=session_key, session_id=session_id, profile=profile,
+            session_history_delivery=session_history_delivery, portal_caller=portal_caller)
 
     def _turn_runtime_metadata(
         self, agent: Any, *, route: Optional[dict[str, Any]], requested_runtime: Optional[dict[str, Any]],
@@ -3482,7 +3434,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             if isinstance(result, dict):
                 result["runtime"] = runtime
             usage["runtime"] = runtime
-        return result, usage
+        return stamp_portal_hr_rule(result), usage
 
     async def _run_agent(
         self, user_message: str, conversation_history: list[dict[str, str]],
@@ -3534,7 +3486,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 approval_notify_callback=approval_notify_callback, approval_session_key=approval_session_key, stop_on_cancel=stop_on_cancel)
         loop = asyncio.get_running_loop()
         # ContextVars do not follow run_in_executor threads: capture here, re-enter in _run().
-        request_profile = _api_request_profile.get()
+        from gateway.platforms.api_server_portal_identity import current_caller
+        request_profile, portal_caller = _api_request_profile.get(), current_caller()
 
         def _run():
             from gateway.session_context import clear_session_vars
@@ -3542,7 +3495,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 tokens = self._bind_api_server_session(
                     chat_id=session_id or "", session_key=gateway_session_key or session_id or "",
                     session_id=session_id or "", profile=request_profile or "",
-                    session_history_delivery=session_history_delivery)
+                    session_history_delivery=session_history_delivery, portal_caller=portal_caller)
                 agent = None
                 from agent.notification_presentation import notification_turn
                 from gateway.warning_notifications import diagnostic_turn_muted
@@ -3729,6 +3682,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     def _api_key_passes_startup_guard(self) -> bool:
         """Return True when API_SERVER_KEY is present and strong enough to start."""
+        from gateway.platforms.api_server_portal_listener import portal_only_bind_refusal
+        if portal_only_bind_refusal(self):
+            logger.error("[%s] Refusing to start: portal-only listener binds loopback only.", self.name)
+            return False
         if not self._api_key:
             logger.error(
                 "[%s] Refusing to start: API_SERVER_KEY is required for the API server, "
@@ -3787,9 +3744,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return False
         try:
             from gateway.platforms.api_server_config_guard import config_unavailable_middleware
+            from gateway.platforms.api_server_portal_identity import portal_scope_middleware
             mws = [mw for mw in (  # the config guard outermost: entering a profile scope reads config
-                config_unavailable_middleware, self._make_profile_prefix_middleware(), cors_middleware,
-                body_limit_middleware, security_headers_middleware) if mw is not None]
+                config_unavailable_middleware, self._make_profile_prefix_middleware(), portal_scope_middleware,
+                cors_middleware, body_limit_middleware, security_headers_middleware) if mw is not None]
             self._app = web.Application(middlewares=mws, client_max_size=MAX_REQUEST_BYTES)
             assert self._app is not None
             # Native routes + multiplex /p/<profile>/ mirrors (the prefix middleware validates and
@@ -3828,10 +3786,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             install_plugin_route_dispatcher(self._app, self)  # innermost, and there for plugins loaded later
             self._runner = web.AppRunner(self._app)
             await self._runner.setup()
-# Bind directly instead of probing 127.0.0.1 first — the old single-family pre-probe raced the
-            # real bind and reported a TIME_WAIT socket as "in use" (#10297), failing gateway restarts for
-            # up to ~60s. Platform-dependent SO_REUSEADDR and the macOS TIME_WAIT rebind live in
-            # start_tcp_site; the loop below covers a predecessor still holding the port for a moment.
+            # Bind directly; start_tcp_site owns SO_REUSEADDR and the TIME_WAIT rebind.
             try:
                 # aiohttp registers a site with its runner before binding, so a failed start leaves the
                 # site registered: rebuild the runner per attempt rather than reach into its internals.
@@ -3922,5 +3877,4 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return await send_clarify(self, chat_id=chat_id, clarify_id=clarify_id)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
-        """Return basic info about the API server."""
         return {"name": "API Server", "type": "api", "host": self._host, "port": self._port}

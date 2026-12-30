@@ -437,7 +437,8 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
 def _coerced(name: str, executor: InlineToolExecutor) -> InlineToolExecutor:
     def _exec(agent, args: dict, ctx: InlineToolContext) -> Any:
         from tools.context import hosted_tool_refusal
-        if refusal := hosted_tool_refusal(name):  # the table is an execution primitive: same allowlist
+        from tools.portal_allowlist import portal_tool_refusal
+        if refusal := hosted_tool_refusal(name) or portal_tool_refusal(name):
             return json.dumps({"error": refusal}, ensure_ascii=False)
         return call_with_arg_checks(
             registry.get_entry(name), coerce_tool_args(name, args), lambda checked: executor(agent, checked, ctx))

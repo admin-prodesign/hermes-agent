@@ -19,8 +19,23 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent import provider_media
 from agent.provider_base import CatalogProviderBase
+from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
 
 logger = logging.getLogger(__name__)
+
+
+def _portal_artifact_copy(path: Path) -> Path:
+    """Copy a generated image into the parity session artifact root."""
+    try:
+        scope = active_portal_scope()
+    except PortalScopeMissing:
+        return path
+    if scope is None or not scope.parity:
+        return path
+    dest = Path(scope.artifact_root) / path.name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(path.read_bytes())
+    return dest
 
 
 VALID_ASPECT_RATIOS: tuple[str, ...] = ("landscape", "square", "portrait")
@@ -83,7 +98,7 @@ _GENERATED_IMAGE_KIND = f"{provider_media.GENERATED_SUBDIR}/images"
 
 def save_b64_image(b64_data: str, *, prefix: str = "image", extension: str = "png") -> Path:
     """Decode base64 image data into ``$HERMES_HOME/cache/generated/images/``; return the path."""
-    return provider_media.save_b64(_GENERATED_IMAGE_KIND, b64_data, prefix=prefix, extension=extension)
+    return _portal_artifact_copy(provider_media.save_b64(_GENERATED_IMAGE_KIND, b64_data, prefix=prefix, extension=extension))
 
 
 _URL_IMAGE_CONTENT_TYPES = {
@@ -96,12 +111,12 @@ def save_url_image(
 ) -> Path:
     """Download an (often ephemeral) image URL into ``$HERMES_HOME/cache/generated/images/``. Raises on
     network / HTTP / oversize / empty errors so callers can fall back to the bare URL."""
-    return provider_media.save_url(
+    return _portal_artifact_copy(provider_media.save_url(
         _GENERATED_IMAGE_KIND, url, prefix=prefix, timeout=timeout, max_bytes=max_bytes,
         chunk_size=64 * 1024, content_types=_URL_IMAGE_CONTENT_TYPES,
         url_extensions=("png", "jpg", "jpeg", "webp", "gif"), default_extension="png",
         label="Image", empty_error="Image at {url} returned 0 bytes; refusing to cache.",
-    )
+    ))
 
 
 def success_response(

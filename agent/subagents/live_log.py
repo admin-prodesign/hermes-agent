@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent.redaction.cut import clean_cut, hidden_head
+from gateway.portal_turn_scope import PortalScopeMissing, active_portal_scope
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ def show_transcript_paths() -> bool:
 
     try:
         return to_agent_visible_cache_path(str(live_transcript_root())) is not None
-    except TerminalPolicyUnavailable:
+    except (TerminalPolicyUnavailable, PortalScopeMissing):
         return False
 
 
@@ -60,6 +61,11 @@ def live_transcript_root(home: Optional[Path] = None) -> Path:
     whatever profile the process-wide ``HERMES_HOME`` names at that moment
     (#91996).
     """
+    scope = active_portal_scope()
+    if scope is not None and scope.parity:
+        root = Path(scope.scratch_root) / "delegation" / "live"
+        root.mkdir(parents=True, exist_ok=True)
+        return root
     from hermes_constants import get_hermes_dir
     return get_hermes_dir("cache/delegation", "delegation_cache", home=home) / "live"
 
@@ -262,7 +268,10 @@ def create_live_transcripts(
     same resolved root, so pinned homes clean their own stale dirs.
     """
     n = len(task_list)
-    prune_stale_live_dirs(root=live_transcript_root(home))  # best-effort; never raises
+    try:
+        prune_stale_live_dirs(root=live_transcript_root(home))  # best-effort; never raises
+    except PortalScopeMissing:
+        return None, [None] * n, []
     with _best_effort("creation"):
         # Same id shape as async_delegation's so the dir name matches the handle.
         deleg_id = delegation_id or f"deleg_{uuid.uuid4().hex[:8]}"

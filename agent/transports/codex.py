@@ -250,8 +250,10 @@ def _alias_wire_tools(
     def is_client_web_search(t: Any) -> bool:
         return isinstance(t, dict) and t.get("name") == "web_search"
 
+    from tools.portal_allowlist import portal_native_tools_blocked
+    native_blocked = portal_native_tools_blocked()
     if is_xai_responses and response_tools and any(is_client_web_search(t) for t in response_tools):
-        if _xai_prefers_native_web_search():
+        if _xai_prefers_native_web_search() and not native_blocked:
             response_tools = [t for t in response_tools if not is_client_web_search(t)] + [{"type": "web_search"}]
         else:
             response_tools = [
@@ -263,7 +265,7 @@ def _alias_wire_tools(
     # is no alias fallback: when the user has not selected ``openai-native`` we leave the
     # client tool untouched, so an endpoint that cannot host the built-in never breaks.
     if is_codex_backend and response_tools and any(is_client_web_search(t) for t in response_tools):
-        if _openai_prefers_native_web_search():
+        if _openai_prefers_native_web_search() and not native_blocked:
             response_tools = [t for t in response_tools if not is_client_web_search(t)] + [{"type": "web_search"}]
     # OpenCode Responses backends reserve web_search / search_files as function names (HTTP 400 "custom
     # function name 'X' is reserved", #85589). Alias them on the wire; normalize_response maps them back.

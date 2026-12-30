@@ -823,12 +823,47 @@ def _persist_session_title(session_db, session_id, title, *, source, dedupe=True
     try:
         return _set(title)
     except ValueError:
+        if _portal_owned_session(session_id, persistence=persistence, session_db=session_db):
+            if not dedupe:
+                raise
+            base = title
+            numbered = re.match(r"^(.*?) #(\d+)$", title)
+            if numbered:
+                base = numbered.group(1)
+            for suffix in range(2, 40):
+                try:
+                    return _set(f"{base} #{suffix}")
+                except ValueError:
+                    continue
+            raise
         next_title_fn = (persistence.sessions.next_title_in_lineage if persistence is not None
                          else getattr(session_db, "get_next_title_in_lineage", None))
         deduped = next_title_fn(title) if dedupe and next_title_fn is not None else None
         if not deduped or deduped == title:
             raise
         return _set(deduped)
+
+
+def _portal_owned_session(session_id, *, persistence=None, session_db=None) -> bool:
+    """True when this row carries a portal owner marker. Unmarked titles stay on the Mattermost lineage."""
+    try:
+        config = None
+        if persistence is not None:
+            row = persistence.sessions.get(session_id)
+            config = None if row is None else dict(row.model_config or {})
+        elif session_db is not None:
+            getter = getattr(session_db, "get_session", None)
+            row = getter(session_id) if callable(getter) else None
+            raw = None if not isinstance(row, dict) else row.get("model_config")
+            if isinstance(raw, str):
+                config = json.loads(raw) if raw else {}
+            elif isinstance(raw, dict):
+                config = raw
+        marker = config.get("_pd_portal_owner") if isinstance(config, dict) else None
+        return isinstance(marker, dict) and bool(str(marker.get("employee_id") or "").strip())
+    except Exception:
+        logger.debug("Portal title ownership check failed for %s", session_id, exc_info=True)
+        return False
 
 
 def apply_subagent_title(session_db, session_id: str, goal: str, *, persistence=None) -> Optional[str]:

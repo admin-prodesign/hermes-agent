@@ -408,7 +408,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
                   enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
                   validate_deferred_after_revival: bool = False, tool_policy_checked: bool = False,
-                  policy_blocks: Optional[list[str]] = None, approved: Optional[ApprovalSnapshot] = None) -> Any:
+                  policy_blocks: Optional[list[str]] = None, approved: Optional[ApprovalSnapshot] = None,
+                  agent: Any = None) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
     with the approval observability context bound for the duration.
 
@@ -419,6 +420,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     approval: the call middleware passes on must still be that one."""
     dispatch_kwargs: dict[str, Any] = {
         "task_id": ids.task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id}
+    if agent is not None:
+        dispatch_kwargs["parent_agent"] = agent
     if function_name == "execute_code":
         dispatch_kwargs["turn_id"] = ids.turn_id
         # Prefer the caller's list so subagents can't overwrite the parent's
@@ -530,6 +533,7 @@ def handle_function_call(
     skip_tool_execution_middleware: bool = False, tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None,
     enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
     conversation_id: Optional[str] = None, tool_policy_checked: bool = False,
+    agent: Any = None,
 ) -> str:
     """Route a tool call through hooks/middleware to the registry; returns a JSON string.
 
@@ -540,127 +544,131 @@ def handle_function_call(
     bridge catalog to this session's grant (None = unrestricted). tool_policy_checked: the agent
     loop already enforced ``approvals.tools`` on the final args (never forwarded to a bridged tool).
     """
-    received_args = copy.deepcopy(function_args)
-    function_args = coerce_tool_args(function_name, function_args)
-    # The caller cleared the args it passed; a coercion rewrite here must be judged again.
-    tool_policy_checked = tool_policy_checked and function_args == received_args
-    if not isinstance(function_args, dict):
-        function_args = {}
-    trace = list(tool_request_middleware_trace or [])
-    function_name = _LEGACY_TOOL_ALIASES.get(function_name, function_name)
-    ids = CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id)
-    start = time.monotonic()
-    if refusal := tool_context.hosted_tool_refusal(function_name):
-        # Callers outside the agent loop (execute_code RPC, the session kernel, the MCP bridge,
-        # connector batches) meet the same allowlist before bridges, connectors or the registry.
-        return tool_error(refusal)
-
-    def _emit(result: Any, **extra: Any) -> Any:
-        """Emit post_tool_call with this call's identity fields; returns *result*."""
-        _emit_post_tool_call_hook(function_name=function_name, function_args=function_args, result=result,
-                                  **asdict(ids), middleware_trace=list(trace), **extra)
-        return result
-
-    # Tool Search bridge: tool_search / tool_describe are catalog reads handled
-    # inline; tool_call is unwrapped so every downstream hook (pre/post, edit
-    # approval, guardrails) sees the real tool name, never the bridge.
-    if function_name in {"tool_search", "tool_describe"}:
-        _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
-                                 middleware_trace=trace)
-    bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
-    if bridged is not None:
-        result, underlying = bridged
-        if underlying is None:
-            return _emit(result, duration_ms=_elapsed_ms(start))
-        from tools.connectors import CONNECTOR_BATCH_SENTINEL  # health: allow PLC0415 -- lazy surface; does not load dispatch
-        if underlying[0] == CONNECTOR_BATCH_SENTINEL:
-            from tools.connectors import dispatch_connector_batch  # health: allow PLC0415 -- connector batches only
-            return _emit(dispatch_connector_batch(
-                underlying[1]["calls"], ids, user_task=user_task,
-                enabled_tools=enabled_tools, middleware_trace=trace,
-                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-            ), duration_ms=_elapsed_ms(start))
-        # The caller's skip_* flags describe the WRAPPER call it already policed, never the
-        # underlying tool: forwarding them left the real tool with no pre_tool_call hook,
-        # no request middleware and no execution middleware at all. Same rule as the
-        # connector batch re-dispatch (tools/connectors/dispatch.py).
-        underlying_name, underlying_args, needs_validation = underlying
-        validate_token = _validate_deferred_after_revival.set(needs_validation)
-        try:
-            return handle_function_call(
-                underlying_name, underlying_args, **asdict(ids), user_task=user_task, enabled_tools=enabled_tools,
-                skip_pre_tool_call_hook=False, skip_tool_request_middleware=False,
-                skip_tool_execution_middleware=False, tool_request_middleware_trace=list(trace),
-                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-            )
-        finally:
-            _validate_deferred_after_revival.reset(validate_token)
-
-    from tools.connectors import is_connector_name
-    from tools.connectors.gateway.names import parse_connector_name
-    if function_name == "manage_connections" or is_connector_name(function_name):
-        if "manage_connections" not in _select_tool_names(enabled_toolsets, disabled_toolsets, quiet_mode=True):
-            return _emit(tool_error("Connectors are not available in this session."))
-        if is_connector_name(function_name) and parse_connector_name(function_name) is None:
-            return _emit(tool_error("Malformed connector tool name; expected connectors__<connector>__{tool}."))
-
-    original_args = dict(function_args)
-    if receipt := fenced_refusal(ids.session_id, function_name, original_args):
-        return _emit(receipt, status="blocked", error_type="effect_fence", error_message=receipt)
-    if not skip_tool_request_middleware:
-        try:
-            function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
-        except middleware.SdkMiddlewareError as refusal:
-            return _emit(tool_error(refusal, error_type="invalid_arguments"), status="blocked",
-                         error_type="invalid_arguments", error_message=str(refusal))
-
+    from gateway.portal_turn_scope import release_portal_dispatch_rebind  # health: allow PLC0415 -- turn scope imports tool modules
     try:
-        if function_name in _AGENT_LOOP_TOOLS:
-            return tool_error(f"{function_name} must be handled by the agent loop")
-
-        with approvals_checked() as approved_effects:
-            function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook,
-                                                          ids, trace)
-        if blocked is not None:
-            result, error_type, error_message = blocked
-            return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
-        # Frozen the moment the approval clears, before any observer below can touch function_args in place.
-        # The agent loop's gate ran before this call (hook skipped here) and bound its own.
-        approved = ApprovalSnapshot.of(function_name, function_args, approved_effects) or enforced(function_name)
-        # Always emit on_tool_start here after _pre_dispatch_guards approves (including ACP edit approval);
-        # outer executors skip their own emit for calls routed through handle_function_call.
-        _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
-                                 middleware_trace=trace)
-
-        # Any non-read/search tool resets the consecutive-read-loop counter.
-        if function_name not in _READ_SEARCH_TOOLS:
-            try:
-                from tools.builtin.files.tracking import notify_other_tool_call
-                notify_other_tool_call(task_id or "default")
-            except Exception:
-                pass  # file_tools may not be loaded yet
-
-        # duration_ms (monotonic) is exposed to post_tool_call / transform_tool_result.
+        received_args = copy.deepcopy(function_args)
+        function_args = coerce_tool_args(function_name, function_args)
+        # The caller cleared the args it passed; a coercion rewrite here must be judged again.
+        tool_policy_checked = tool_policy_checked and function_args == received_args
+        if not isinstance(function_args, dict):
+            function_args = {}
+        trace = list(tool_request_middleware_trace or [])
+        function_name = _LEGACY_TOOL_ALIASES.get(function_name, function_name)
+        ids = CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id)
         start = time.monotonic()
-        if function_name == "execute_code" and enabled_tools is not None:
-            enabled_tools = _execute_code_tool_names(enabled_tools, enabled_toolsets, disabled_toolsets)
-        policy_blocks: list[str] = []
-        result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
-                               enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
-                               enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-                               validate_deferred_after_revival=_validate_deferred_after_revival.get(),
-                               tool_policy_checked=tool_policy_checked, policy_blocks=policy_blocks,
-                               approved=approved)
-        duration_ms = _elapsed_ms(start)
-        if policy_blocks:
-            return _emit(result, duration_ms=duration_ms, status="blocked", error_type="tool_policy_block",
-                         error_message=policy_blocks[0])
-        _emit(result, duration_ms=duration_ms)
-        return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)
+        if refusal := tool_context.tool_dispatch_refusal(function_name, agent)[0]:
+            # Callers outside the agent loop (execute_code RPC, the session kernel, the MCP bridge,
+            # connector batches) meet the same allowlist before bridges, connectors or the registry.
+            return tool_error(refusal)
 
-    except Exception as e:
-        from storage_user_copy import error_type_name
-        error_msg = f"Error executing {function_name}: {e!s}"
-        logger.exception(error_msg)
-        return _emit(tool_error(_sanitize_tool_error(error_msg)), duration_ms=_elapsed_ms(start),
-                     status="error", error_type=error_type_name(e), error_message=str(e))
+        def _emit(result: Any, **extra: Any) -> Any:
+            """Emit post_tool_call with this call's identity fields; returns *result*."""
+            _emit_post_tool_call_hook(function_name=function_name, function_args=function_args, result=result,
+                                      **asdict(ids), middleware_trace=list(trace), **extra)
+            return result
+
+        # Tool Search bridge: tool_search / tool_describe are catalog reads handled
+        # inline; tool_call is unwrapped so every downstream hook (pre/post, edit
+        # approval, guardrails) sees the real tool name, never the bridge.
+        if function_name in {"tool_search", "tool_describe"}:
+            _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
+                                     middleware_trace=trace)
+        bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
+        if bridged is not None:
+            result, underlying = bridged
+            if underlying is None:
+                return _emit(result, duration_ms=_elapsed_ms(start))
+            from tools.connectors import CONNECTOR_BATCH_SENTINEL  # health: allow PLC0415 -- lazy surface; does not load dispatch
+            if underlying[0] == CONNECTOR_BATCH_SENTINEL:
+                from tools.connectors import dispatch_connector_batch  # health: allow PLC0415 -- connector batches only
+                return _emit(dispatch_connector_batch(
+                    underlying[1]["calls"], ids, user_task=user_task,
+                    enabled_tools=enabled_tools, middleware_trace=trace,
+                    enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+                ), duration_ms=_elapsed_ms(start))
+            # The caller's skip_* flags describe the WRAPPER call it already policed, never the
+            # underlying tool: forwarding them left the real tool with no pre_tool_call hook,
+            # no request middleware and no execution middleware at all. Same rule as the
+            # connector batch re-dispatch (tools/connectors/dispatch.py).
+            underlying_name, underlying_args, needs_validation = underlying
+            validate_token = _validate_deferred_after_revival.set(needs_validation)
+            try:
+                return handle_function_call(
+                    underlying_name, underlying_args, **asdict(ids), user_task=user_task, enabled_tools=enabled_tools,
+                    skip_pre_tool_call_hook=False, skip_tool_request_middleware=False,
+                    skip_tool_execution_middleware=False, tool_request_middleware_trace=list(trace),
+                    enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+                )
+            finally:
+                _validate_deferred_after_revival.reset(validate_token)
+
+        from tools.connectors import is_connector_name
+        from tools.connectors.gateway.names import parse_connector_name
+        if function_name == "manage_connections" or is_connector_name(function_name):
+            if "manage_connections" not in _select_tool_names(enabled_toolsets, disabled_toolsets, quiet_mode=True):
+                return _emit(tool_error("Connectors are not available in this session."))
+            if is_connector_name(function_name) and parse_connector_name(function_name) is None:
+                return _emit(tool_error("Malformed connector tool name; expected connectors__<connector>__{tool}."))
+
+        original_args = dict(function_args)
+        if receipt := fenced_refusal(ids.session_id, function_name, original_args):
+            return _emit(receipt, status="blocked", error_type="effect_fence", error_message=receipt)
+        if not skip_tool_request_middleware:
+            try:
+                function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
+            except middleware.SdkMiddlewareError as refusal:
+                return _emit(tool_error(refusal, error_type="invalid_arguments"), status="blocked",
+                             error_type="invalid_arguments", error_message=str(refusal))
+
+        try:
+            if function_name in _AGENT_LOOP_TOOLS:
+                return tool_error(f"{function_name} must be handled by the agent loop")
+
+            with approvals_checked() as approved_effects:
+                function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook,
+                                                              ids, trace)
+            if blocked is not None:
+                result, error_type, error_message = blocked
+                return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
+            # Frozen the moment the approval clears, before any observer below can touch function_args in place.
+            # The agent loop's gate ran before this call (hook skipped here) and bound its own.
+            approved = ApprovalSnapshot.of(function_name, function_args, approved_effects) or enforced(function_name)
+            # Always emit on_tool_start here after _pre_dispatch_guards approves (including ACP edit approval);
+            # outer executors skip their own emit for calls routed through handle_function_call.
+            _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
+                                     middleware_trace=trace)
+
+            # Any non-read/search tool resets the consecutive-read-loop counter.
+            if function_name not in _READ_SEARCH_TOOLS:
+                try:
+                    from tools.builtin.files.tracking import notify_other_tool_call
+                    notify_other_tool_call(task_id or "default")
+                except Exception:
+                    pass  # file_tools may not be loaded yet
+
+            # duration_ms (monotonic) is exposed to post_tool_call / transform_tool_result.
+            start = time.monotonic()
+            if function_name == "execute_code" and enabled_tools is not None:
+                enabled_tools = _execute_code_tool_names(enabled_tools, enabled_toolsets, disabled_toolsets)
+            policy_blocks: list[str] = []
+            result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
+                                   enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
+                                   enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+                                   validate_deferred_after_revival=_validate_deferred_after_revival.get(),
+                                   tool_policy_checked=tool_policy_checked, policy_blocks=policy_blocks,
+                                   approved=approved, agent=agent)
+            duration_ms = _elapsed_ms(start)
+            if policy_blocks:
+                return _emit(result, duration_ms=duration_ms, status="blocked", error_type="tool_policy_block",
+                             error_message=policy_blocks[0])
+            _emit(result, duration_ms=duration_ms)
+            return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)
+
+        except Exception as e:
+            from storage_user_copy import error_type_name
+            error_msg = f"Error executing {function_name}: {e!s}"
+            logger.exception(error_msg)
+            return _emit(tool_error(_sanitize_tool_error(error_msg)), duration_ms=_elapsed_ms(start),
+                         status="error", error_type=error_type_name(e), error_message=str(e))
+    finally:
+        release_portal_dispatch_rebind()

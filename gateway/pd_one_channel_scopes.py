@@ -155,6 +155,12 @@ def resolve_pd_one_channel_scope(
     Mattermost deployments are unaffected.
     """
 
+    from gateway.pd_one_dm_identity import current_dm_authority
+    authority = current_dm_authority()
+    if authority is not None and authority.parity:
+        platform_key = "mattermost"
+        channel_id = channel_id or "_default"
+        user_id = user_id or authority.user_id
     if platform_key != "mattermost" or not channel_id:
         return None
     scopes = _mattermost_scope_map(user_config)
