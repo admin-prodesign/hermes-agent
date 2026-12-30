@@ -91,21 +91,6 @@ def _fix_title_geometry(shape: Any) -> None:
         ext.set('cy', '1143000')
 
 
-def _ensure_source_page_label(slide: Any, source_index: int, *, slide_width: int, slide_height: int) -> None:
-    from pptx.util import Pt
-
-    label = f'原稿第 {source_index} 頁'
-    for shape in slide.shapes:
-        if getattr(shape, 'has_text_frame', False) and label in (shape.text_frame.text or ''):
-            return
-    box_w = int(Pt(200))
-    box_h = int(Pt(28))
-    left = max(int(Pt(12)), slide_width - box_w - int(Pt(24)))
-    top = slide_height - box_h - int(Pt(18))
-    box = slide.shapes.add_textbox(left, top, box_w, box_h)
-    box.text_frame.text = label
-
-
 def _body_lines(spec: dict[str, Any]) -> list[str]:
     lines = spec.get('lines')
     if isinstance(lines, list):
@@ -208,12 +193,6 @@ def build_picture_deck(
                 slide.shapes.title.text = title
                 _fix_title_geometry(slide.shapes.title)
         _fill_body(slide, _body_lines(spec))
-        _ensure_source_page_label(
-            slide,
-            slide_index,
-            slide_width=int(presentation.slide_width),
-            slide_height=int(presentation.slide_height),
-        )
     helper.finish_authoring(presentation)
     save_receipt = save_presentation(presentation, output)
     src_hashes = source_png_hashes or source_slide_png_hashes(source)

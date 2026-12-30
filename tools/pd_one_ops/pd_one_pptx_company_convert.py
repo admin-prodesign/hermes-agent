@@ -20,7 +20,11 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from tools.pd_one_ops import pd_one_pptx_reflow as reflow_mod
+from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
+from pptx.oxml.ns import qn
+
 from tools.pd_one_ops.pd_one_pptx_ops import (
+    DEFAULT_FOOTER_TEXT,
     INPUT_ROOTS,
     OUTPUT_ROOTS,
     _is_within,
@@ -69,7 +73,13 @@ SAMPLE_SUBTITLE_STRINGS = (
     '週會 Weekly review · 內部使用 Internal',
 )
 SOURCE_PAGE_RE = re.compile(r'原稿第\s*\d+\s*頁')
+SOURCE_ORIGIN_RE = re.compile(r'來源：第\s*\d+\s*頁')
+SOURCE_MARK_RE = re.compile(r'(?:原稿第\s*\d+\s*頁|來源：第\s*\d+\s*頁)')
+DECORATIVE_CARD_INDEX_RE = re.compile(r'^\s*0?[1-3]\s*$')
 PROCESS_LINE_RE = re.compile(r'^\s*\[\?\]')
+PROCUREMENT_TITLE_MARK = '成本差異與採購優化策略建議'
+PROCUREMENT_VALUE_MARKERS = ('15.3', '12.57', '16.39', '8.62', '66萬', '7032E3', 'A-300P')
+SLIDE_NUM_LITERAL_PLACEHOLDER = '<#>'
 A_T_RE = re.compile(r'<a:t>([^<]*)</a:t>')
 PIC_RE = re.compile(r'<p:pic\b')
 CHART_FRAME_RE = re.compile(r'<p:graphicFrame\b')
@@ -298,6 +308,8 @@ def _clean_paragraph_text(text: str) -> str:
             continue
         if line in SAMPLE_SUBTITLE_STRINGS:
             continue
+        if DECORATIVE_CARD_INDEX_RE.match(line):
+            continue
         lines.append(line)
     return '\n'.join(lines)
 
@@ -316,50 +328,43 @@ def _apply_text_cleanup(shape: Any) -> None:
                 paragraph.text = cleaned
 
 
-def _scrub_source_page_from_footer_placeholders(slide: Any) -> bool:
-    """Keep company footer text; never leave 原稿第 on the footer placeholder line."""
-    from pptx.enum.shapes import PP_PLACEHOLDER
+def _scrub_source_marks_from_text(text: str) -> str:
+    cleaned = SOURCE_MARK_RE.sub('', text or '')
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    return cleaned
 
-    from tools.pd_one_ops.pd_one_pptx_ops import DEFAULT_FOOTER_TEXT
 
-    changed = False
-    for shape in slide.shapes:
-        if not getattr(shape, 'is_placeholder', False):
-            continue
-        ph = shape.placeholder_format.type
-        if ph not in {PP_PLACEHOLDER.FOOTER, PP_PLACEHOLDER.DATE}:
+def _shape_text_is_source_mark_only(shape: Any) -> bool:
+    if not getattr(shape, 'has_text_frame', False):
+        return False
+    raw = (shape.text_frame.text or '').strip()
+    if not raw:
+        return False
+    stripped = _scrub_source_marks_from_text(raw)
+    return not stripped
+
+
+def _scrub_source_page_marks(slide: Any) -> int:
+    """Remove source-page notes from the slide; never add or keep 原稿第 / 來源：第."""
+    removed = 0
+    for shape in list(slide.shapes):
+        if _shape_text_is_source_mark_only(shape):
+            shape._element.getparent().remove(shape._element)
+            removed += 1
             continue
         if not getattr(shape, 'has_text_frame', False):
             continue
         text = shape.text_frame.text or ''
-        if not SOURCE_PAGE_RE.search(text):
+        if not SOURCE_MARK_RE.search(text):
             continue
-        cleaned = SOURCE_PAGE_RE.sub('', text).strip()
+        cleaned = _scrub_source_marks_from_text(text)
+        ph = shape.placeholder_format.type if getattr(shape, 'is_placeholder', False) else None
         if ph == PP_PLACEHOLDER.FOOTER:
             shape.text_frame.text = cleaned if cleaned else DEFAULT_FOOTER_TEXT
         else:
             shape.text_frame.text = cleaned
-        changed = True
-    return changed
-
-
-def _ensure_source_page_label(slide: Any, source_index: int, *, slide_width: int, slide_height: int) -> None:
-    from pptx.util import Pt
-
-    label = f'原稿第 {source_index} 頁'
-    for shape in slide.shapes:
-        if getattr(shape, 'has_text_frame', False) and label in (shape.text_frame.text or ''):
-            return
-    box_w = int(Pt(200))
-    box_h = int(Pt(28))
-    left = max(int(Pt(12)), slide_width - box_w - int(Pt(24)))
-    top = slide_height - box_h - int(Pt(18))
-    box = slide.shapes.add_textbox(left, top, box_w, box_h)
-    tf = box.text_frame
-    tf.text = label
-    for paragraph in tf.paragraphs:
-        for run in paragraph.runs:
-            run.font.size = Pt(14)
+        removed += 1
+    return removed
 
 
 def _pull_on_canvas(slide: Any, *, slide_width: int, slide_height: int) -> None:
@@ -376,6 +381,113 @@ def _pull_on_canvas(slide: Any, *, slide_width: int, slide_height: int) -> None:
             shape.left = max(0, max_x - shape.width)
         if shape.top + shape.height > max_y:
             shape.top = max(0, max_y - shape.height)
+
+
+def _insert_slide_after(prs: Any, slide_index: int, layout: Any) -> Any:
+    new_slide = prs.slides.add_slide(layout)
+    sld_id_lst = prs.slides._sldIdLst
+    new_id = sld_id_lst[-1]
+    sld_id_lst.remove(new_id)
+    sld_id_lst.insert(slide_index + 1, new_id)
+    return new_slide
+
+
+def _visual_bounds(shape: Any) -> tuple[int, int, int, int]:
+    return (int(shape.left), int(shape.top), int(shape.width), int(shape.height))
+
+
+def _bounds_overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+    a_left, a_top, a_w, a_h = a
+    b_left, b_top, b_w, b_h = b
+    return not (
+        a_left + a_w <= b_left
+        or b_left + b_w <= a_left
+        or a_top + a_h <= b_top
+        or b_top + b_h <= a_top
+    )
+
+
+def _slide_visual_shapes(slide: Any) -> list[Any]:
+    shapes: list[Any] = []
+    for shape in slide.shapes:
+        if shape.shape_type in {MSO_SHAPE_TYPE.PICTURE, MSO_SHAPE_TYPE.CHART}:
+            shapes.append(shape)
+    shapes.sort(key=lambda s: (int(s.top), int(s.left)))
+    return shapes
+
+
+def _move_shape_to_slide(shape: Any, dest_slide: Any) -> None:
+    element = shape._element
+    element.getparent().remove(element)
+    dest_slide.shapes._spTree.insert(2, element)
+
+
+def _split_one_overlapping_visual(prs: Any, slide_index: int) -> bool:
+    """Move one overlapping picture or chart onto a continuation slide."""
+    slide = prs.slides[slide_index]
+    visuals = _slide_visual_shapes(slide)
+    for index in range(len(visuals) - 1):
+        upper = visuals[index]
+        for lower in visuals[index + 1 :]:
+            if not _bounds_overlap(_visual_bounds(upper), _visual_bounds(lower)):
+                continue
+            new_slide = _insert_slide_after(prs, slide_index, slide.slide_layout)
+            if slide.shapes.title is not None and new_slide.shapes.title is not None:
+                new_slide.shapes.title.text = slide.shapes.title.text
+                _fix_title_geometry(new_slide.shapes.title)
+            _move_shape_to_slide(lower, new_slide)
+            return True
+    return False
+
+
+def _split_overlapping_visuals(prs: Any) -> int:
+    splits = 0
+    index = 0
+    while index < len(prs.slides):
+        if _split_one_overlapping_visual(prs, index):
+            splits += 1
+            continue
+        index += 1
+    return splits
+
+
+def _clear_subtitle_title_duplicate(slide: Any) -> None:
+    title_text = ''
+    if slide.shapes.title is not None and getattr(slide.shapes.title, 'has_text_frame', False):
+        title_text = (slide.shapes.title.text or '').strip()
+    if not title_text:
+        return
+    for shape in slide.shapes:
+        if not getattr(shape, 'is_placeholder', False):
+            continue
+        ph = shape.placeholder_format.type
+        if ph != PP_PLACEHOLDER.SUBTITLE:
+            continue
+        if not getattr(shape, 'has_text_frame', False):
+            continue
+        sub = (shape.text_frame.text or '').strip()
+        if sub == title_text:
+            shape.text_frame.text = ''
+
+
+def _refresh_slide_number_fields(prs: Any) -> None:
+    for index, slide in enumerate(prs.slides, start=1):
+        num = str(index)
+        for fld in slide._element.iter(qn('a:fld')):
+            if (fld.get('type') or '').lower() != 'slidenum':
+                continue
+            for node in fld.iter(qn('a:t')):
+                node.text = num
+        for shape in slide.shapes:
+            if not getattr(shape, 'has_text_frame', False):
+                continue
+            for paragraph in shape.text_frame.paragraphs:
+                for run in paragraph.runs:
+                    if run.text and SLIDE_NUM_LITERAL_PLACEHOLDER in run.text:
+                        run.text = run.text.replace(SLIDE_NUM_LITERAL_PLACEHOLDER, num)
+        for node in slide._element.iter(qn('a:t')):
+            if node.text and SLIDE_NUM_LITERAL_PLACEHOLDER in node.text:
+                node.text = node.text.replace(SLIDE_NUM_LITERAL_PLACEHOLDER, num)
 
 
 def _shape_has_vert_text(shape: Any) -> bool:
@@ -417,7 +529,7 @@ def _primary_body_shape(slide: Any) -> Any | None:
     for shape in slide.shapes:
         if getattr(shape, 'has_text_frame', False) and not _shape_is_title(shape):
             text = shape.text_frame.text or ''
-            if SOURCE_PAGE_RE.search(text):
+            if SOURCE_MARK_RE.search(text):
                 continue
             return shape
     return None
@@ -426,7 +538,125 @@ def _primary_body_shape(slide: Any) -> Any | None:
 def _is_source_page_label_shape(shape: Any) -> bool:
     if not getattr(shape, 'has_text_frame', False):
         return False
-    return bool(SOURCE_PAGE_RE.search(shape.text_frame.text or ''))
+    return bool(SOURCE_MARK_RE.search(shape.text_frame.text or ''))
+
+
+def _slide_has_procurement_title(slide: Any) -> bool:
+    if slide.shapes.title is not None and getattr(slide.shapes.title, 'has_text_frame', False):
+        if PROCUREMENT_TITLE_MARK in (slide.shapes.title.text or ''):
+            return True
+    for shape in slide.shapes:
+        if not getattr(shape, 'has_text_frame', False):
+            continue
+        if PROCUREMENT_TITLE_MARK in (shape.text_frame.text or ''):
+            return True
+    return False
+
+
+def _procurement_lines_from_source_xml(slide_xml: str) -> list[str]:
+    title = _source_slide_title(slide_xml)
+    lines = list(_source_body_lines(slide_xml))
+    known = {line.strip() for line in lines}
+    for chunk in A_T_RE.findall(slide_xml):
+        for raw in chunk.splitlines():
+            line = raw.strip()
+            if not line or line == title:
+                continue
+            if reflow_mod._clean_title(line) == title:
+                continue
+            if reflow_mod._is_brand_or_footer_text(line):
+                continue
+            if reflow_mod._is_gallery_demo_text(line):
+                continue
+            if any(frag in line for frag in WORKER_NOTE_FRAGMENTS):
+                continue
+            if line in known:
+                continue
+            lines.append(line)
+            known.add(line)
+    return lines
+
+
+def _replenish_procurement_strategy_slides(prs: Any, source: Path) -> int:
+    slides_xml = _read_slide_xmls(source)
+    rebuilt = 0
+    for offset, slide in enumerate(prs.slides):
+        source_index = _slide_source_index(slide, offset + 1)
+        src_xml = ''
+        if 1 <= source_index <= len(slides_xml):
+            _, src_xml = slides_xml[source_index - 1]
+        from_source = PROCUREMENT_TITLE_MARK in _source_slide_title(src_xml) if src_xml else False
+        if not from_source and not _slide_has_procurement_title(slide):
+            continue
+        pictures = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        wanted = _procurement_lines_from_source_xml(src_xml) if src_xml else []
+        if not pictures and not wanted:
+            continue
+        for shape in pictures:
+            shape._element.getparent().remove(shape._element)
+        if not wanted:
+            if pictures:
+                rebuilt += 1
+            continue
+        have = _visible_body_lines(slide)
+        missing = [line for line in wanted if line not in have]
+        if missing:
+            _append_body_lines(slide, missing)
+        if pictures or missing:
+            rebuilt += 1
+    return rebuilt
+
+
+def _strip_template_demo_shapes(slide: Any) -> int:
+    removed = 0
+    for shape in list(slide.shapes):
+        if not getattr(shape, 'has_text_frame', False):
+            continue
+        if reflow_mod._is_gallery_demo_text(shape.text_frame.text or ''):
+            shape._element.getparent().remove(shape._element)
+            removed += 1
+    return removed
+
+
+def _slide_content_fingerprint(slide: Any) -> str:
+    title = ''
+    if slide.shapes.title is not None and getattr(slide.shapes.title, 'has_text_frame', False):
+        title = (slide.shapes.title.text or '').strip()
+    body = '\n'.join(_visible_body_lines(slide))
+    pic_bits: list[str] = []
+    for shape in slide.shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+            pic_bits.append(f'{int(shape.left)},{int(shape.top)},{int(shape.width)},{int(shape.height)}')
+    chart_bits: list[str] = []
+    for shape in slide.shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.CHART:
+            chart_bits.append(f'{int(shape.left)},{int(shape.top)},{int(shape.width)},{int(shape.height)}')
+    return f'{title}\n{body}\npics:{";".join(sorted(pic_bits))}:charts:{";".join(sorted(chart_bits))}'
+
+
+def _remove_slide_at(prs: Any, index: int) -> None:
+    slide_id = prs.slides._sldIdLst[index]
+    prs.part.drop_rel(slide_id.rId)
+    prs.slides._sldIdLst.remove(slide_id)
+
+
+def _prune_duplicate_tail_slides(prs: Any, source_slide_count: int) -> int:
+    if source_slide_count < 1:
+        return 0
+    removed = 0
+    index = source_slide_count
+    while index < len(prs.slides):
+        fingerprint = _slide_content_fingerprint(prs.slides[index])
+        duplicate = any(
+            fingerprint == _slide_content_fingerprint(prs.slides[earlier])
+            for earlier in range(index)
+        )
+        if not duplicate:
+            index += 1
+            continue
+        _remove_slide_at(prs, index)
+        removed += 1
+    return removed
 
 
 def _source_body_lines(slide_xml: str) -> list[str]:
@@ -511,7 +741,7 @@ def _slide_source_index(slide: Any, fallback: int) -> int:
     for shape in slide.shapes:
         if not getattr(shape, 'has_text_frame', False):
             continue
-        match = SOURCE_PAGE_RE.search(shape.text_frame.text or '')
+        match = SOURCE_MARK_RE.search(shape.text_frame.text or '')
         if match:
             digits = re.search(r'(\d+)', match.group(0))
             if digits:
@@ -530,7 +760,7 @@ def _body_bottom(slide: Any) -> int:
     return bottom
 
 
-def _split_overflow_slide(prs: Any, slide_index: int, *, source_index: int) -> bool:
+def _split_overflow_slide(prs: Any, slide_index: int) -> bool:
     """Move trailing body paragraphs to a continuation slide when content crosses the footer band."""
     from pptx.util import Pt
 
@@ -569,12 +799,6 @@ def _split_overflow_slide(prs: Any, slide_index: int, *, source_index: int) -> b
         new_slide.shapes.title.text = slide.shapes.title.text
         _fix_title_geometry(new_slide.shapes.title)
     _append_body_lines(new_slide, overflow)
-    _ensure_source_page_label(
-        new_slide,
-        source_index,
-        slide_width=int(prs.slide_width),
-        slide_height=int(prs.slide_height),
-    )
     return True
 
 
@@ -610,8 +834,7 @@ def _preserve_source_text_and_split(
             lines_replenished += len(missing)
     idx = 0
     while idx < len(prs.slides):
-        source_index = _slide_source_index(prs.slides[idx], idx + 1)
-        if _split_overflow_slide(prs, idx, source_index=source_index):
+        if _split_overflow_slide(prs, idx):
             slides_split += 1
             idx += 1
         idx += 1
@@ -644,7 +867,9 @@ def repair_company_presentation(
     skip_title_restore_slides: set[int] | None = None,
 ) -> dict[str, Any]:
     preserve_meta: dict[str, Any] = {}
+    procurement_rebuilt = 0
     if source is not None:
+        procurement_rebuilt = _replenish_procurement_strategy_slides(prs, source)
         preserve_meta = _preserve_source_text_and_split(
             prs,
             source,
@@ -653,11 +878,14 @@ def repair_company_presentation(
     titles_fixed = 0
     notes_stripped = 0
     vertical_reset = 0
+    demo_shapes_removed = 0
     slide_width = int(prs.slide_width)
     slide_height = int(prs.slide_height)
+    visual_splits = _split_overlapping_visuals(prs)
     for slide_index, slide in enumerate(prs.slides, start=1):
+        _clear_subtitle_title_duplicate(slide)
+        demo_shapes_removed += _strip_template_demo_shapes(slide)
         vertical_reset += _reset_top_band_vertical_titles(slide, slide_height=slide_height)
-        source_index = min(slide_index, source_slide_count)
         for shape in list(slide.shapes):
             if _shape_is_title(shape):
                 _apply_text_cleanup(shape)
@@ -675,17 +903,17 @@ def repair_company_presentation(
                 _set_font_floor(shape, is_title=False)
         _raise_overlapping_body(slide)
         _pull_on_canvas(slide, slide_width=slide_width, slide_height=slide_height)
-        _scrub_source_page_from_footer_placeholders(slide)
-        _ensure_source_page_label(
-            slide,
-            source_index,
-            slide_width=slide_width,
-            slide_height=slide_height,
-        )
+        _scrub_source_page_marks(slide)
+    tail_slides_pruned = _prune_duplicate_tail_slides(prs, source_slide_count)
+    _refresh_slide_number_fields(prs)
     return {
         'titles_repaired': titles_fixed,
         'notes_stripped': notes_stripped,
         'vertical_titles_reset': vertical_reset,
+        'visual_splits': visual_splits,
+        'procurement_slides_rebuilt': procurement_rebuilt,
+        'template_demo_shapes_removed': demo_shapes_removed,
+        'duplicate_tail_slides_pruned': tail_slides_pruned,
         **preserve_meta,
     }
 
@@ -1211,8 +1439,15 @@ def _evaluate_stress_fixture(name: str, converted: Path, source: Path) -> tuple[
 
     if name == 'overlapping_pictures':
         prs = Presentation(str(converted))
-        pics = [s for s in prs.slides[0].shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
-        return (len(pics) >= 2, f'picture_count={len(pics)}')
+        picture_total = 0
+        for slide in prs.slides:
+            pics = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+            picture_total += len(pics)
+            for left_idx in range(len(pics)):
+                for right_idx in range(left_idx + 1, len(pics)):
+                    if _bounds_overlap(_visual_bounds(pics[left_idx]), _visual_bounds(pics[right_idx])):
+                        return (False, 'overlapping pictures on one slide')
+        return (picture_total >= 2, f'picture_count={picture_total}')
 
     if name == 'words_plus_picture':
         blob = _collect_visible_text(Presentation(str(converted)))
