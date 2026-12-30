@@ -1514,20 +1514,20 @@ class MattermostAdapter(BasePlatformAdapter):
         logger.info("Mattermost: skipped auto-heading after empty/invalid utility response")
         return None
 
-    async def _maybe_auto_heading_thread_root(self, post: dict[str, Any], channel_type_raw: str) -> None:
+    async def _maybe_auto_heading_thread_root(
+        self, post: dict[str, Any], _channel_type_raw: str,
+    ) -> None:
         """Best-effort: when a Mattermost thread gets a reply, title its root post.
 
-        Skips roots whose first Markdown heading is already bilingual. If the root
-        already starts with a non-bilingual Markdown heading, keeps that source
-        heading text unchanged and asks the utility agent to add a translation.
-        Otherwise prepends a new level-5 bilingual heading while preserving the
-        original root body. The edit is gated by config/env and runs before
-        mention-gating so passive thread replies can improve titles without
-        invoking the main agent.
+        Applies to open channels and direct-message threads. Skips roots whose first
+        Markdown heading is already bilingual. If the root already starts with a
+        non-bilingual Markdown heading, keeps that source heading text unchanged and
+        asks the utility agent to add a translation. Otherwise prepends a new
+        level-5 bilingual heading while preserving the original root body. The edit
+        is gated by config/env and runs before mention-gating so passive thread
+        replies can improve titles without invoking the main agent.
         """
         if not self._auto_thread_root_heading_enabled():
-            return
-        if channel_type_raw == "D":
             return
         channel_id = str(post.get("channel_id") or "").strip()
         if self._auto_thread_root_heading_channel_disabled(channel_id):
