@@ -9,13 +9,13 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Callable
 
+from tools.pd_one_ops.pd_one_safe_ops_part0 import find_bin
 from tools.pd_one_ops.site_config import profile_root, resolve_configured_path
 
 DEFAULT_APP_ID = "f2073120-8c2e-4930-b13c-105838c5e4c3"
@@ -121,7 +121,7 @@ def _repair_pdone_desktop_browser_profile_ownership(
         return False
     if _any_process_uses_user_data_dir(user_data_dir):
         return False
-    docker = shutil.which("docker")
+    docker = find_bin("docker")
     if not docker:
         return False
     getuid = getattr(os, "getuid", None)
