@@ -15,8 +15,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from tools.pd_one_ops.appsheet_credentials import (
+    remove_appsheet_env_file,
+    write_appsheet_env_file,
+)
 from tools.pd_one_ops.appsheet_record_ops import AppSheetClient
-from tools.pd_one_ops.pd_one_safe_ops_mcp_part0 import APPSHEET_ENV_FILES
 
 import it_meeting_progress_summary_packet as packet
 
@@ -110,11 +113,14 @@ class LiveSources:
 
     def find(self, table: str, selector: str) -> list[Any]:
         if self._client is None:
-            env = APPSHEET_ENV_FILES()["deployed"]
-            kwargs: dict[str, str] = {}
-            if _SCHEMA.is_file():
-                kwargs["schema_map_file"] = str(_SCHEMA)
-            self._client = AppSheetClient(str(env), **kwargs)
+            env_file = write_appsheet_env_file("deployed")
+            try:
+                kwargs: dict[str, str] = {}
+                if _SCHEMA.is_file():
+                    kwargs["schema_map_file"] = str(_SCHEMA)
+                self._client = AppSheetClient(str(env_file), **kwargs)
+            finally:
+                remove_appsheet_env_file(env_file)
         return self._client.find(table, selector)
 
     def post_audit(self, channel_id: str, lookback_days: int) -> dict[str, Any]:

@@ -7,7 +7,10 @@ import logging
 import re
 from typing import Any, Callable
 
+from tools.pd_one_ops.appsheet_credentials import appsheet_client as build_appsheet_client
 from tools.pd_one_ops.pd_one_google_group_member_ops import ALLOWED_MM_CHANNEL_IDS
+from tools.pd_one_ops.pd_one_safe_ops_mcp_part0 import APPSHEET_SCHEMA_MAP
+from tools.pd_one_ops.pd_one_safe_ops_mcp_part1 import _load_appsheet_record_ops_module
 
 ANDY_USER_ID = "5nak6m7nmf8kudbrwbtccazbgc"
 APPSHEET_MANAGE_APP_ID = "f2073120-8c2e-4930-b13c-105838c5e4c3"
@@ -334,12 +337,9 @@ def execute_appsheet_user_access(
             "dry_run": bool(dry_run),
             "execution": None,
         }
-    from tools.pd_one_ops.pd_one_safe_ops_mcp_part0 import APPSHEET_ENV_FILES, APPSHEET_SCHEMA_MAP
-    from tools.pd_one_ops.pd_one_safe_ops_mcp_part1 import _load_appsheet_record_ops_module
-
     module = _load_appsheet_record_ops_module()
-    client = appsheet_client or module.AppSheetClient(
-        str(APPSHEET_ENV_FILES()["deployed"]), str(APPSHEET_SCHEMA_MAP()),
+    client = appsheet_client or build_appsheet_client(
+        module, "deployed", str(APPSHEET_SCHEMA_MAP()),
     )
     plan = build_plan(
         client,

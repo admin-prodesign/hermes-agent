@@ -295,15 +295,16 @@ def test_appsheet_table_probe_parses_and_safe_env_joins_paths(monkeypatch, capsy
     probe = APPSHEET_TABLE_PROBE()
     probe.parent.mkdir(parents=True, exist_ok=True)
     probe.write_text("# placeholder probe\n", encoding="utf-8")
-    env_file = APPSHEET_ENV_FILES()["prototype"]
-    env_file.parent.mkdir(parents=True, exist_ok=True)
-    env_file.write_text("APPSHEET_APP_ID=placeholder\n", encoding="utf-8")
+    monkeypatch.setenv("PDONE_APPSHEET_PROTOTYPE_APP_ID", "prototype-app-id")
+    monkeypatch.setenv("PDONE_APPSHEET_PROTOTYPE_APP_ACCESS_KEY", "prototype-access-key")
 
     seen = {}
 
     def fake_run(cmd, **kwargs):
         seen["cmd"] = list(cmd)
         seen["path"] = (kwargs.get("env") or {}).get("PATH")
+        env_file = Path(cmd[cmd.index("--env-file") + 1])
+        seen["env_text"] = env_file.read_text(encoding="utf-8")
         payload = json.dumps({"rows": [{"name": "placeholder"}], "row_count": 1})
         return subprocess.CompletedProcess(cmd, 0, stdout=payload + "\n", stderr="")
 
@@ -318,6 +319,9 @@ def test_appsheet_table_probe_parses_and_safe_env_joins_paths(monkeypatch, capsy
     assert seen["cmd"][2:4] == ["PlaceholderTable", "Name eq 'placeholder'"]
     assert isinstance(seen["path"], str)
     assert "PosixPath" not in seen["path"]
+    assert "APP_ID=prototype-app-id" in seen["env_text"]
+    assert "legacy-openclaw" not in seen["cmd"][-1]
     printed = capsys.readouterr().out
     assert "PlaceholderTable" in printed
     assert "placeholder" in printed
+    assert "prototype-access-key" not in printed

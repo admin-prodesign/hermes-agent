@@ -1,6 +1,11 @@
 from __future__ import annotations
 __all__ = ['_apps_script_file', '_apps_script_patch_plan', '_apps_script_project', '_apps_script_registered_projects', '_apps_script_stage_file_plan', '_apps_script_syntax_check', '_apps_script_verify', '_appsheet_hr_employee_compare_value', '_appsheet_hr_employee_plan', '_appsheet_hr_employee_subset', '_appsheet_quote', '_case_payload', '_execute_bulk_create_cases', '_find_case_by_id', '_find_case_by_parent_and_title', '_load_appsheet_record_ops_module', '_plan_bulk_create_cases', '_push_apps_script_content', '_safe_staged_source_path', '_validate_bulk_case_payload', 'apps_script_project_ops', 'appsheet_record_ops', 'call_function_twin', 'pd_one_3mf_slicer_inspect', 'pd_one_appsheet_definition_apply_approved', 'pd_one_appsheet_definition_inspect', 'pd_one_appsheet_hr_employee_patch', 'pd_one_appsheet_incident_morning_briefing_qa', 'pd_one_appsheet_table_probe', 'pd_one_artifact_base64_encode', 'pd_one_artifact_identity_inventory', 'pd_one_doc_build_artifact', 'pd_one_doc_detect_format', 'pd_one_doc_extract', 'pd_one_docx_body_xml_inspect', 'pd_one_docx_exact_text_patch', 'pd_one_docx_inspect', 'pd_one_docx_layout_patch', 'pd_one_docx_table_search', 'pd_one_docx_table_structure', 'pd_one_drive_acl_authorize', 'pd_one_ecrn_docx_unique_text_patch', 'pd_one_employee_watch', 'pd_one_equipment_workbook_build', 'pd_one_gateway_restart', 'pd_one_item_number_historical_sample_summary', 'pd_one_item_number_local_fixture_copy', 'pd_one_item_number_render_qa_status', 'pd_one_item_number_windows_excel_qa', 'pd_one_item_number_workflow_check', 'pd_one_item_number_xlsx_compiler', 'pd_one_json_html_artifact_build', 'pd_one_legacy_xls_inspect', 'pd_one_local_artifact_copy', 'pd_one_local_video_compose', 'pd_one_office_convert_to_pdf', 'pd_one_office_deb_contents', 'pd_one_office_docprops_inspect', 'pd_one_office_file_ops', 'pd_one_office_html_to_docx', 'pd_one_office_toolchain_status', 'pd_one_office_visual_qa', 'pd_one_origin_thread_media_deliver', 'pd_one_portal_module_change_authorize', 'pd_one_pptx', 'pd_one_pptx_company_convert', 'pd_one_pptx_exact_text_patch', 'pd_one_pptx_from_template', 'pd_one_pptx_inspect', 'pd_one_pptx_ooxml_text_inspect', 'pd_one_sip_thread_index_audit', 'pd_one_sip_thread_index_build', 'pd_one_svg_artifact_inspect', 'pd_one_svg_embed_image', 'pd_one_typhoon_automation', 'pd_one_video_frame_sample', 'pd_one_work_manual_change_authorize', 'pd_one_xlsx_workbook_inspect', 'worker_scheduling_apps_script_patch', 'worker_scheduling_setup_rules']
 import logging
+from tools.pd_one_ops.appsheet_credentials import (
+    appsheet_client,
+    remove_appsheet_env_file,
+    write_appsheet_env_file,
+)
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 import hashlib
 import importlib.util
@@ -385,7 +390,7 @@ def _execute_bulk_create_cases(payload: dict[str, Any], env_key: str) -> dict[st
     if plan['missing_required']:
         return {'status': 'error', 'error': 'missing_required', 'plan': plan}
     module = _load_appsheet_record_ops_module()
-    client = module.AppSheetClient(str(APPSHEET_ENV_FILES()[env_key]), str(APPSHEET_SCHEMA_MAP()))
+    client = appsheet_client(module, env_key, str(APPSHEET_SCHEMA_MAP()))
     created: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     readback: list[dict[str, Any]] = []
@@ -464,18 +469,22 @@ def appsheet_record_ops(request: str='', dry_run: bool=True, live_lookup: bool=T
             raise ValueError('request is too long for the bounded AppSheet record-ops wrapper')
         if not APPSHEET_RECORD_OPS().exists():
             raise FileNotFoundError(str(APPSHEET_RECORD_OPS()))
-        cmd = [sys.executable, str(APPSHEET_RECORD_OPS()), text, '--env-file', str(APPSHEET_ENV_FILES()[env_key]), '--schema-map', str(APPSHEET_SCHEMA_MAP())]
-        if live_lookup or live:
-            cmd.append('--live-lookup')
-        if live:
-            cmd.append('--execute')
-        person_id = str(requester_person_id or '').strip()
-        email = str(requester_email or '').strip()
-        if person_id:
-            cmd.extend(['--created-by', person_id])
-        if email:
-            cmd.extend(['--run-as-email', email])
-        result = _run_cmd(cmd, timeout=max(30, min(int(timeout_seconds), 900)))
+        env_file = write_appsheet_env_file(env_key)
+        try:
+            cmd = [sys.executable, str(APPSHEET_RECORD_OPS()), text, '--env-file', str(env_file), '--schema-map', str(APPSHEET_SCHEMA_MAP())]
+            if live_lookup or live:
+                cmd.append('--live-lookup')
+            if live:
+                cmd.append('--execute')
+            person_id = str(requester_person_id or '').strip()
+            email = str(requester_email or '').strip()
+            if person_id:
+                cmd.extend(['--created-by', person_id])
+            if email:
+                cmd.extend(['--run-as-email', email])
+            result = _run_cmd(cmd, timeout=max(30, min(int(timeout_seconds), 900)))
+        finally:
+            remove_appsheet_env_file(env_file)
         payload: dict[str, Any] = {'status': result.get('status'), 'dry_run': not live, 'env': env_key, 'safety': {'use_instead_of': 'execute_code/terminal AppSheet API scripts', 'live_write_requested': live, 'live_write_confirmation_required': APPSHEET_LIVE_CONFIRMATION, 'requires_chat_layer_authorization': True, 'shell_used': False}, 'result': result}
         if result.get('status') == 'ok':
             if isinstance(result.get('payload'), dict):
@@ -539,7 +548,7 @@ def pd_one_appsheet_hr_employee_patch(person_id: str, updates: dict[str, Any], d
         if env_key not in APPSHEET_ENV_FILES():
             raise ValueError(f'env must be one of: {sorted(APPSHEET_ENV_FILES())}')
         module = _load_appsheet_record_ops_module()
-        client = module.AppSheetClient(str(APPSHEET_ENV_FILES()[env_key]), str(APPSHEET_SCHEMA_MAP()))
+        client = appsheet_client(module, env_key, str(APPSHEET_SCHEMA_MAP()))
         plan, current, normalized_updates, changed_fields = _appsheet_hr_employee_plan(client, person_id, updates, expected_name_zh=expected_name_zh, expected_company_email=expected_company_email)
         live = not bool(dry_run)
         safety = {'use_instead_of': 'execute_code/terminal AppSheet API scripts', 'live_write_requested': live, 'live_write_confirmation_required': APPSHEET_LIVE_CONFIRMATION, 'requires_chat_layer_authorization': True, 'shell_used': False, 'selector_exact_person_id': True, 'allowed_update_fields_bounded': True, 'readback_verification_required': True}
