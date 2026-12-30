@@ -9,6 +9,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timezone, UTC
 from pathlib import Path
@@ -61,13 +63,95 @@ def _browser_cookie_files_readable(cookie_file: Path, key_file: Path) -> bool:
         return False
 
 
+_PDONE_BROWSER_VNC_IMAGE = "pdone/browser-vnc:latest"
+
+
+def _pdone_desktop_browser_paths() -> tuple[Path, Path, Path]:
+    user_data_dir = Path(
+        resolve_configured_path("~/.hermes/browser-profiles/pdone-desktop")
+    )
+    return (
+        user_data_dir / "Default" / "Cookies",
+        user_data_dir / "Local State",
+        user_data_dir,
+    )
+
+
+def _cmdline_names_user_data_dir(user_data_dir_arg: str, user_data_dir: Path) -> bool:
+    try:
+        return Path(user_data_dir_arg).resolve() == user_data_dir.resolve()
+    except OSError:
+        return user_data_dir_arg == str(user_data_dir)
+
+
+def _any_process_uses_user_data_dir(user_data_dir: Path) -> bool:
+    try:
+        resolved = user_data_dir.resolve()
+    except OSError:
+        return True
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        for arg in raw.split(b"\x00"):
+            if not arg.startswith(b"--user-data-dir="):
+                continue
+            value = arg.split(b"=", 1)[1].decode("utf-8", "surrogateescape")
+            if _cmdline_names_user_data_dir(value, resolved):
+                return True
+    return False
+
+
+def _repair_pdone_desktop_browser_profile_ownership(
+    user_data_dir: Path,
+    *,
+    key_file: Path,
+    expected_desktop_key: Path,
+) -> bool:
+    """Bounded chown via docker when the desktop profile exists but is not readable."""
+    try:
+        if key_file.resolve() != expected_desktop_key.resolve():
+            return False
+    except OSError:
+        return False
+    if _any_process_uses_user_data_dir(user_data_dir):
+        return False
+    docker = shutil.which("docker")
+    if not docker:
+        return False
+    uid = os.getuid()
+    gid = os.getgid()
+    proc = subprocess.run(
+        [
+            docker,
+            "run",
+            "--rm",
+            "--user",
+            "0:0",
+            "--entrypoint",
+            "chown",
+            "-v",
+            f"{user_data_dir}:/data",
+            _PDONE_BROWSER_VNC_IMAGE,
+            "-R",
+            f"{uid}:{gid}",
+            "/data",
+        ],
+        capture_output=True,
+        timeout=120,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
 def editor_cookie_paths() -> tuple[Path, Path]:
-    desktop_cookie = Path(
-        resolve_configured_path("~/.hermes/browser-profiles/pdone-desktop/Default/Cookies")
-    )
-    desktop_key = Path(
-        resolve_configured_path("~/.hermes/browser-profiles/pdone-desktop/Local State")
-    )
+    desktop_cookie, desktop_key, user_data_dir = _pdone_desktop_browser_paths()
     legacy_cookie = Path(
         resolve_configured_path(
             "~/.hermes/profiles/pdone/legacy-openclaw/browser/openclaw/user-data/Default/Cookies"
@@ -80,7 +164,26 @@ def editor_cookie_paths() -> tuple[Path, Path]:
     )
     if _browser_cookie_files_readable(desktop_cookie, desktop_key):
         return desktop_cookie, desktop_key
-    return legacy_cookie, legacy_key
+
+    desktop_cookie_exists = desktop_cookie.exists()
+    desktop_key_exists = desktop_key.exists()
+    if desktop_cookie_exists or desktop_key_exists:
+        _repair_pdone_desktop_browser_profile_ownership(
+            user_data_dir,
+            key_file=desktop_key,
+            expected_desktop_key=desktop_key,
+        )
+        if _browser_cookie_files_readable(desktop_cookie, desktop_key):
+            return desktop_cookie, desktop_key
+        raise RuntimeError(
+            "AppSheet editor browser cookie files are unreadable due to a file permission error "
+            "(not a missing editor session and not an AppSheet HTTP 401). "
+            f"Fix read access to the desktop profile key file: {desktop_key}"
+        )
+
+    if _browser_cookie_files_readable(legacy_cookie, legacy_key):
+        return legacy_cookie, legacy_key
+    return desktop_cookie, desktop_key
 
 
 def definitions_root(app_id: str) -> Path:

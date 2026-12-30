@@ -80,6 +80,63 @@ def test_editor_cookie_paths_falls_back_to_legacy_when_desktop_unreadable(tmp_pa
     assert key == legacy_key.resolve()
 
 
+def test_editor_cookie_paths_raises_when_desktop_exists_but_unreadable(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    desktop = tmp_path / "browser-profiles" / "pdone-desktop"
+    desktop_cookie = desktop / "Default" / "Cookies"
+    desktop_key = desktop / "Local State"
+    desktop_cookie.parent.mkdir(parents=True)
+    desktop_cookie.write_bytes(b"sqlite")
+    desktop_key.write_bytes(b"{}")
+    desktop_cookie.chmod(0o000)
+    desktop_key.chmod(0o000)
+    profile = tmp_path / "profiles" / "pdone"
+    legacy_cookie = (
+        profile / "legacy-openclaw/browser/openclaw/user-data/Default/Cookies"
+    )
+    legacy_key = profile / "legacy-openclaw/browser/openclaw/user-data/Local State"
+    legacy_cookie.parent.mkdir(parents=True)
+    legacy_cookie.write_bytes(b"legacy")
+    legacy_key.write_bytes(b"{}")
+    monkeypatch.setattr(ops, "_repair_pdone_desktop_browser_profile_ownership", lambda *a, **k: False)
+
+    try:
+        cookie, key = ops.editor_cookie_paths()
+    except RuntimeError as exc:
+        assert "unreadable" in str(exc)
+        assert str(desktop_key) in str(exc)
+    else:
+        assert cookie != legacy_cookie.resolve()
+        assert key != legacy_key.resolve()
+        pytest.fail(f"expected unreadable permission error, got {cookie!s} {key!s}")
+    # Cleanup so tmp_path teardown can remove mode-000 files.
+    desktop_cookie.chmod(0o700)
+    desktop_key.chmod(0o700)
+
+
+def test_editor_cookie_paths_returns_desktop_after_repair(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    desktop = tmp_path / "browser-profiles" / "pdone-desktop"
+    desktop_cookie = desktop / "Default" / "Cookies"
+    desktop_key = desktop / "Local State"
+    desktop_cookie.parent.mkdir(parents=True)
+    desktop_cookie.write_bytes(b"sqlite")
+    desktop_key.write_bytes(b"{}")
+    desktop_cookie.chmod(0o000)
+    desktop_key.chmod(0o000)
+
+    def _repair(user_data_dir, *, key_file, expected_desktop_key):
+        desktop_cookie.chmod(0o644)
+        desktop_key.chmod(0o644)
+        return True
+
+    monkeypatch.setattr(ops, "_repair_pdone_desktop_browser_profile_ownership", _repair)
+
+    cookie, key = ops.editor_cookie_paths()
+    assert cookie == desktop_cookie
+    assert key == desktop_key
+
+
 def test_load_app_401_is_clear_unauthorized():
     import requests
 
