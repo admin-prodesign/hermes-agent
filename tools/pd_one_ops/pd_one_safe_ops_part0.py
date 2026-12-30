@@ -66,6 +66,12 @@ class _PdLazyAttr:
     def __getattr__(self, name: str):
         return getattr(self._load(), name)
 from hermes_platform.resolver.core import LookupContext, locate_command
+from tools.pd_one_ops.appsheet_credentials import (
+    APPSHEET_ENV_FILES,
+    AppsheetCredentialError,
+    remove_appsheet_env_file,
+    write_appsheet_env_file,
+)
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 from terminal_backends.local import build_subprocess_env
 import argparse
@@ -178,9 +184,6 @@ def DRIVE_ACL_AUTHORIZE():
 
 def APPSHEET_TABLE_PROBE():
     return ROOT() / 'skills/appsheet-copilot/scripts/appsheet_table_probe.py'
-
-def APPSHEET_ENV_FILES():
-    return {'deployed': ROOT() / 'legacy-openclaw/workspace/projects/AppSheet/keydrop/deployed-app.env', 'prototype': ROOT() / 'legacy-openclaw/workspace/projects/AppSheet/keydrop/prototype-app.env'}
 
 def APPSHEET_INCIDENT_MORNING_BRIEFING_SENDER():
     return ROOT() / 'legacy-openclaw/workspace/tools/send_appsheet_incident_morning_briefing.py'
@@ -1209,12 +1212,17 @@ def cmd_appsheet_table_probe(args: argparse.Namespace) -> None:
     if not selector or len(selector) > 3000:
         fail('--selector is required and must be <= 3000 characters')
     env_key = str(args.env or 'prototype').strip().lower()
-    env_file = APPSHEET_ENV_FILES().get(env_key)
-    if env_file is None:
+    if env_key not in APPSHEET_ENV_FILES():
         fail(f'--env must be one of: {sorted(APPSHEET_ENV_FILES())}')
-    if not env_file.exists():
-        fail(f'AppSheet env file not found: {env_file}')
-    data = run_json([sys.executable, str(APPSHEET_TABLE_PROBE()), table, selector, '--env-file', str(env_file)], timeout=300)
+    env_file = None
+    try:
+        env_file = write_appsheet_env_file(env_key)
+    except AppsheetCredentialError as exc:
+        fail(str(exc))
+    try:
+        data = run_json([sys.executable, str(APPSHEET_TABLE_PROBE()), table, selector, '--env-file', str(env_file)], timeout=300)
+    finally:
+        remove_appsheet_env_file(env_file)
     if isinstance(data, dict):
         rows = data.get('rows') if isinstance(data.get('rows'), list) else []
         data.setdefault('capability', 'pd_one_appsheet_table_probe')

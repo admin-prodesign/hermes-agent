@@ -21,6 +21,7 @@ class _PdUnset:
 _PdUnset = _PdUnset()
 import logging
 from agent.secret_scope import get_secret
+from tools.pd_one_ops.appsheet_credentials import APPSHEET_ENV_FILES
 from tools.pd_one_ops.site_config import site_text, resolve_configured_path, external_path, profile_root, text_excludes_configured_hosts, ExternalModule, owner_display_name, repo_cli, package_file, kanban_boards_root
 from terminal_backends.local import build_subprocess_env
 import hashlib
@@ -82,8 +83,6 @@ def APPSHEET_RECORD_OPS():
 def APPSHEET_SCHEMA_MAP():
     return Path(resolve_configured_path('~/.hermes/profiles/pdone/skills/appsheet-copilot/references/prodesign-schema-map.json'))
 
-def APPSHEET_ENV_FILES():
-    return {'deployed': Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/projects/AppSheet/keydrop/deployed-app.env')), 'prototype': Path(resolve_configured_path('~/.hermes/profiles/pdone/legacy-openclaw/workspace/projects/AppSheet/keydrop/prototype-app.env'))}
 APPSHEET_LIVE_CONFIRMATION = 'RUN LIVE APPSHEET RECORD OPS'
 APPSHEET_BULK_MAX_ROWS = 25
 APPSHEET_HR_EMPLOYEE_ALLOWED_FIELDS = {'Name_ZH', 'Name_EN', 'Cell Phone', 'LINE User ID', 'Appsheet Email', 'Microsoft Account', 'Name_PINYIN', 'Employee ID', 'Company Email', 'Transport Method', 'Moped License Plate', 'Car License Plate'}

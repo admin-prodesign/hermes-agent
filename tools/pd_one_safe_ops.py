@@ -193,8 +193,11 @@ def merged_appsheet_table_probe(
 ) -> Any:
     """Probe used by the MCP server.
 
-    A selector runs the live CLI probe, then the denylist. Without one, the
-    in-process read stays so a caller that already holds rows is still filtered.
+    A selector runs the live CLI probe, then the denylist. A query with no
+    selector is a parameter error: live probes need a selector, and an empty
+    in-process result would look like the person is not on file. Without a
+    query or selector, the in-process read stays so a caller that already
+    holds rows is still filtered.
     """
     del _ignored
     if str(selector or "").strip():
@@ -202,6 +205,14 @@ def merged_appsheet_table_probe(
 
         raw = live(str(table or ""), str(selector), str(env or "prototype"))
         return _decode_probe_payload(raw)
+    if str(query or "").strip() and rows is None:
+        return {
+            "ok": False,
+            "error": (
+                "selector is required for live AppSheet probes; "
+                "query is not a supported argument"
+            ),
+        }
     return cmd_appsheet_table_probe(table, query, rows=rows)
 
 
